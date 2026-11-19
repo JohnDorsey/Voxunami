@@ -47,6 +47,7 @@ pub mod texture_pack;
 pub mod view;
 #[cfg(test)]
 mod view_reload_tests;
+mod wheel;
 mod windowed;
 
 pub use data_packs::{BodySupport, GameTexture, PackErrors, RawFile, RawPack, RawTexture};
