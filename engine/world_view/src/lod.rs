@@ -136,8 +136,9 @@ const RESELECT_MINIMUM_UPDATES: u32 = 10;
 /// working out asks about a good many cubes, and a place that moves all the time would keep a thread busy for ever.
 const WARM_RESELECT_MINIMUM_UPDATES: u32 = 60;
 
-/// How many cubes that are to come may be put on the screen in one update: each is a buffer made on the GPU.
-const SHOWN_PER_UPDATE: usize = 64;
+/// How many cubes that are to come may be put on the screen in one update: each is a buffer made on the GPU (12 to 22 us of the update). A teleport across a planet's surface
+/// waited on a limit of 64: the view settled in 4.8 s, and in 3.5 s at 128 with no more late frames; 256 and 512 did not settle it sooner.
+const SHOWN_PER_UPDATE: usize = 128;
 
 struct Override {
     node: Arc<CoarseNode>,

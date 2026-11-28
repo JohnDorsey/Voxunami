@@ -967,14 +967,14 @@ fn the_cap_of_pictures_shown_in_an_update_does_not_hold_back_pictures_that_are_h
         "the sky",
     );
 
-    // In one update after the viewer is back, more nodes are shown than the cap of an update allows to be put on the screen (64): they are moves.
+    // In one update after the viewer is back, more nodes are shown than the cap of an update allows to be put on the screen (128, `SHOWN_PER_UPDATE`): they are moves.
     let updates = view.update(GridId::MAIN, terrain, Trip::ground(), &trip.far);
     let shows = updates
         .iter()
         .filter(|update| matches!(update, MeshUpdate::ShowCoarse(_)))
         .count();
     assert!(
-        shows > 64,
+        shows > 128,
         "{shows} nodes were shown in the first update of {ground_nodes}"
     );
 }
@@ -1727,7 +1727,7 @@ fn the_budget_of_held_bricks_lets_go_of_the_oldest_and_what_is_let_go_of_is_mesh
 fn the_cap_of_pictures_shown_in_an_update_does_not_hold_back_bricks_that_are_held() {
     let trip = Trip::new();
     let terrain = trip.scene.world.main();
-    // A ball of bricks that is more than the cap of an update (64) of them with something to draw.
+    // A ball of bricks that is more than the cap of an update (128, `SHOWN_PER_UPDATE`) of them with something to draw.
     let mut view = view_of(&trip.scene, 6);
     view.hold_hidden_pictures(256 << 20);
     let mut screen = Screen::default();
@@ -1741,7 +1741,7 @@ fn the_cap_of_pictures_shown_in_an_update_does_not_hold_back_bricks_that_are_hel
     );
     let ground_bricks = screen.bricks.clone();
     assert!(
-        ground_bricks.len() > 100,
+        ground_bricks.len() > 128,
         "{} bricks are drawn",
         ground_bricks.len()
     );
