@@ -226,13 +226,10 @@ impl VoxelKind {
 
 impl<'a> MeshedBrick<'a> {
     fn new(input: &BrickNeighbourhood<'_>, table: &'a BlockTable) -> Self {
-        let blocks: Vec<u32> = input.center.blocks.iter().collect();
-        let states: Option<Vec<u32>> = input.center.states.map(|states| states.iter().collect());
+        let blocks = input.center.blocks.values();
+        let states = input.center.states.map(ChannelStorage::values);
         let state_of = |index: usize| states.as_ref().map_or(0, |states| states[index]);
-        let orientations: Option<Vec<u32>> = input
-            .center
-            .orientations
-            .map(|orientations| orientations.iter().collect());
+        let orientations = input.center.orientations.map(ChannelStorage::values);
         let orientation_of = |index: usize| {
             orientations
                 .as_ref()
@@ -300,7 +297,11 @@ impl<'a> MeshedBrick<'a> {
             }
         }
         let light = match input.center.light {
-            Some(light) => light.iter().map(|value| value.min(255) as u8).collect(),
+            Some(light) => light
+                .values()
+                .into_iter()
+                .map(|value| value.min(255) as u8)
+                .collect(),
             None => vec![FULL_LIGHT; blocks.len()],
         };
         Self {

@@ -4,6 +4,7 @@
 //! empty mesh, and the walk must tell them apart (the ray goes through the one and stops in the other).
 
 use block_models::BlockTable;
+use voxel_grid::ChannelStorage;
 use voxel_space::{BRICK_VOXEL_COUNT, LocalVoxelIndex};
 
 use crate::mesher::{BrickChannels, uniform_model};
@@ -51,11 +52,32 @@ impl BrickOccupancy {
                 return Self::Empty;
             }
         }
-        let blocks: Vec<u32> = channels.blocks.iter().collect();
-        let states: Option<Vec<u32>> = channels.states.map(|states| states.iter().collect());
-        let orientations: Option<Vec<u32>> = channels
-            .orientations
-            .map(|orientations| orientations.iter().collect());
+        // Where every voxel of the brick has one state and one orientation, what a voxel blocks is its block's, and a block that blocks in part is rare: the bits come straight
+        // from the palette.
+        let single = |channel: Option<&ChannelStorage>| {
+            channel.map_or(Some(0), ChannelStorage::uniform_value)
+        };
+        if let (Some(state), Some(orientation)) =
+            (single(channels.states), single(channels.orientations))
+        {
+            let mut words = Box::new([0u32; OCCUPANCY_WORDS]);
+            let mut in_part = false;
+            channels.blocks.bits_where(
+                |block| {
+                    let model = table.model_of(block, state, orientation);
+                    let opaque = table.is_opaque_cube(model);
+                    in_part |= !opaque && table.partial_sun_shape(model).is_some();
+                    opaque
+                },
+                &mut words,
+            );
+            if !in_part {
+                return Self::from_words(words);
+            }
+        }
+        let blocks = channels.blocks.values();
+        let states = channels.states.map(ChannelStorage::values);
+        let orientations = channels.orientations.map(ChannelStorage::values);
         let mut words = Box::new([0u32; OCCUPANCY_WORDS]);
         let mut partials = Vec::new();
         for (index, &block) in blocks.iter().enumerate() {
@@ -417,6 +439,29 @@ mod tests {
             BrickOccupancy::of(&around_air.center, &table),
             BrickOccupancy::Empty
         );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// With one state for the whole brick (the way that reads the palette), every bit is still what the table says of its voxel: random blocks, a palette of up to
+        /// all of them, and states that make the rock block whole, a slab or block in part.
+        #[test]
+        fn every_bit_of_a_brick_with_one_state_is_what_the_table_says_of_its_voxel(
+            blocks in proptest::collection::vec(prop_oneof![8 => Just(AIR), 8 => Just(STONE), 1 => Just(ROCK), 1 => Just(GLASS), 1 => Just(LEAVES)], 64),
+            run in 1usize..700,
+            state in 0u32..3,
+        ) {
+            let table = table();
+            let values: Vec<u32> = (0..BRICK_VOXEL_COUNT).map(|index| blocks[(index / run + index / 1024) % blocks.len()]).collect();
+            let states = ChannelStorage::uniform(state);
+            let storage = ChannelStorage::from_values(&values);
+            let found = BrickOccupancy::of(&BrickChannels { blocks: &storage, states: Some(&states), orientations: None, light: None }, &table);
+            for (index, &block) in values.iter().enumerate() {
+                let voxel = LocalVoxelIndex::from_index(index).unwrap();
+                prop_assert_eq!(found.blocks(voxel), blocks_by_the_table(&table, block, state), "voxel {}", index);
+            }
+        }
     }
 
     proptest! {

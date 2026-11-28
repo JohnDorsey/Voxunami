@@ -44,7 +44,7 @@ pub fn coarse_node_of_brick(
     let lights: Vec<u8> = LocalVoxelIndex::all()
         .map(|voxel| center.light_at(voxel))
         .collect();
-    let blocks: Vec<u32> = center.blocks.iter().collect();
+    let blocks = center.blocks.values();
     // The voxels that are whole cubes that hide what is behind them. Most of the voxels of a ship are one of these with the same all round them.
     let opaque: Vec<bool> = models
         .iter()
