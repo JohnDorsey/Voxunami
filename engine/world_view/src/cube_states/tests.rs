@@ -253,6 +253,29 @@ fn what_the_changes_cannot_prevent_is_found_by_the_check() {
 }
 
 #[test]
+fn the_differences_of_what_is_shown_and_wanted_are_kept_as_both_change_and_the_check_finds_one_that_is_not()
+ {
+    let set = |cubes: &[BrickCube]| cubes.iter().copied().collect::<HashSet<_>>();
+    let mut states = CubeStates::new();
+    states.show_brick(brick(5));
+    states.want(&[brick(7), brick(5)]);
+    assert_eq!(*states.going(), set(&[]));
+    assert_eq!(*states.coming(), set(&[brick(7)]));
+    states.show_brick(brick(7));
+    states.want(&[brick(7)]);
+    assert_eq!(*states.going(), set(&[brick(5)]));
+    assert_eq!(*states.coming(), set(&[]));
+    states.hide_brick(brick(7));
+    assert_eq!(*states.coming(), set(&[brick(7)]));
+    states.hide_brick(brick(5));
+    assert_eq!(*states.going(), set(&[]));
+    assert_consistent(&states);
+    states.coming.clear();
+    let problem = states.check_consistency().unwrap_err();
+    assert!(problem.contains("the differences kept"), "{problem}");
+}
+
+#[test]
 fn a_step_on_the_way_has_a_record_is_made_and_goes_when_it_is_not_one_any_more() {
     let mut states = CubeStates::new();
     states.want_with_steps(&[node(1)], &[node(2)]);

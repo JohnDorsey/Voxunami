@@ -31,5 +31,6 @@ pub use selection::{
     select_around_brick, select_nodes,
 };
 pub use swap::{
-    Refinement, Swap, intermediate_cubes, plan_progressive_swaps, plan_swaps, refinements,
+    Refinement, Swap, intermediate_cubes, plan_progressive_swaps, plan_progressive_swaps_between,
+    plan_swaps, refinements,
 };

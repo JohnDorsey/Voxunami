@@ -69,10 +69,21 @@ fn swaps_between(
     let (highest_going, highest_coming) = (highest(going), highest(coming));
 
     // A group is named by its biggest cube. A cube that something in the other set holds is in that cube's group, and one that nothing holds is the name of
-    // its own (and of the cubes it holds, if it holds any).
+    // its own (and of the cubes it holds, if it holds any). A group with a cube that comes and is not ready waits: such groups are found first, so that nothing is gathered
+    // of them (while a world loads that is nearly all of them).
+    let mut waiting: FxHashSet<BrickCube> = FxHashSet::default();
+    for &cube in coming {
+        let name = holder(cube, going, highest_going).unwrap_or(cube);
+        if !waiting.contains(&name) && !ready(cube) {
+            waiting.insert(name);
+        }
+    }
     let mut groups: FxHashMap<BrickCube, Swap> = FxHashMap::default();
     for &cube in going {
         let name = holder(cube, coming, highest_coming).unwrap_or(cube);
+        if waiting.contains(&name) {
+            continue;
+        }
         groups
             .entry(name)
             .or_insert_with(|| Swap {
@@ -84,6 +95,9 @@ fn swaps_between(
     }
     for &cube in coming {
         let name = holder(cube, going, highest_going).unwrap_or(cube);
+        if waiting.contains(&name) {
+            continue;
+        }
         groups
             .entry(name)
             .or_insert_with(|| Swap {
@@ -94,10 +108,7 @@ fn swaps_between(
             .push(cube);
     }
 
-    let mut chosen: Vec<(BrickCube, Swap)> = groups
-        .into_iter()
-        .filter(|(_, swap)| swap.add.iter().all(|&cube| ready(cube)))
-        .collect();
+    let mut chosen: Vec<(BrickCube, Swap)> = groups.into_iter().collect();
     chosen.sort_by_key(|(name, _)| order(name));
     chosen
         .into_iter()
@@ -184,12 +195,22 @@ pub fn plan_progressive_swaps<S: BuildHasher>(
     ready: impl Fn(BrickCube) -> bool,
 ) -> Vec<Swap> {
     let (going, coming) = differences(shown, wanted);
-    let mut swaps = swaps_between(&going, &coming, &ready);
+    plan_progressive_swaps_between(&going, &coming, ready)
+}
+
+/// [`plan_progressive_swaps`], of the differences: `going` is what is shown and not wanted, and `coming` what is wanted and not shown. For a view that keeps them as the two
+/// sets change.
+pub fn plan_progressive_swaps_between(
+    going: &FxHashSet<BrickCube>,
+    coming: &FxHashSet<BrickCube>,
+    ready: impl Fn(BrickCube) -> bool,
+) -> Vec<Swap> {
+    let mut swaps = swaps_between(going, coming, &ready);
     let changed: FxHashSet<BrickCube> = swaps
         .iter()
         .flat_map(|swap| swap.remove.iter().copied())
         .collect();
-    for refinement in refinements_between(&going, &coming) {
+    for refinement in refinements_between(going, coming) {
         let level = refinement.going.level();
         let steps_between = refinement
             .coming

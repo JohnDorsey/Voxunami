@@ -200,8 +200,15 @@ impl WorldPosition {
     /// The vector from `origin` to this position, in voxels. Exact for nearby positions however far both are from the grid origin (the bricks are subtracted whole),
     /// which camera-relative rendering relies on; the renderer rounds it to the `f32` the graphics card has.
     pub fn relative_to(self, origin: Self) -> [f64; 3] {
+        // (The same number to the bit as `(this - other) as f64`: both round the exact integer to the nearest. Converting from 64 bits is an instruction, from 128 a
+        // function, and this is asked for every brick of every frame.)
         let component = |this: i128, other: i128, this_offset: f64, other_offset: f64| {
-            (this - other) as f64 * EDGE + (this_offset - other_offset)
+            let bricks = this - other;
+            let bricks = match i64::try_from(bricks) {
+                Ok(small) => small as f64,
+                Err(_) => bricks as f64,
+            };
+            bricks * EDGE + (this_offset - other_offset)
         };
         [
             component(
@@ -234,6 +241,34 @@ mod tests {
 
     fn brick(x: i128, y: i128, z: i128) -> BrickCoordinate {
         BrickCoordinate::new(x, y, z)
+    }
+
+    #[test]
+    fn the_vector_between_positions_is_the_exact_brick_difference_rounded_as_a_128_bit_number_is_near_and_past_64_bits()
+     {
+        // Differences that are not exact in 53 bits, on both sides of what fits in 64 bits, and past it.
+        let huge = i128::from(i64::MAX);
+        for difference in [
+            0,
+            1,
+            -1,
+            (1 << 53) + 1,
+            -(1 << 62) - 3,
+            huge,
+            -huge - 1,
+            huge + 1,
+            -huge - 2,
+            (1 << 90) + (1 << 36) + 1,
+        ] {
+            let far = WorldPosition::new(brick(difference, 7, -7), [1.5, 0.0, 0.0]);
+            let near = WorldPosition::new(brick(0, 7, -7), [0.25, 0.0, 0.0]);
+            let expected = difference as f64 * EDGE + 1.25;
+            assert_eq!(
+                far.relative_to(near)[0].to_bits(),
+                expected.to_bits(),
+                "{difference}"
+            );
+        }
     }
 
     #[test]

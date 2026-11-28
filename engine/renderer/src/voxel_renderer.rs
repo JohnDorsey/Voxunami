@@ -580,21 +580,13 @@ impl GpuBrick {
 
     /// The ranges of quads on the faces that look away from the sun when the brick is turned by `rotation` (the sun's direction is a unit vector, in the world): what a
     /// shadow map is drawn from. Neighbouring faces' ranges are joined.
-    fn back_faces(
-        faces: &[u32; 7],
-        rotation: &[[f32; 3]; 3],
-        toward_sun: Vec3,
-    ) -> Vec<std::ops::Range<u32>> {
+    fn back_faces(faces: &[u32; 7], rotation: &[[f32; 3]; 3], toward_sun: Vec3) -> FaceRanges {
         Self::faces_where(faces, rotation, toward_sun, |facing| facing < 0.0)
     }
 
     /// The ranges of quads on the faces that look toward `toward_light` (a unit vector, in the world, up for the sky's maps): the highest thing over a column is one of them, and
     /// it is what a sky map is drawn from.
-    fn front_faces(
-        faces: &[u32; 7],
-        rotation: &[[f32; 3]; 3],
-        toward_light: Vec3,
-    ) -> Vec<std::ops::Range<u32>> {
+    fn front_faces(faces: &[u32; 7], rotation: &[[f32; 3]; 3], toward_light: Vec3) -> FaceRanges {
         Self::faces_where(faces, rotation, toward_light, |facing| facing > 0.0)
     }
 
@@ -603,7 +595,7 @@ impl GpuBrick {
         faces: &[u32; 7],
         rotation: &[[f32; 3]; 3],
         forward: Vec3,
-    ) -> Vec<std::ops::Range<u32>> {
+    ) -> FaceRanges {
         Self::faces_where(faces, rotation, forward, |cosine| cosine < EDGE_ON)
     }
 
@@ -613,8 +605,8 @@ impl GpuBrick {
         rotation: &[[f32; 3]; 3],
         direction: Vec3,
         wanted: impl Fn(f32) -> bool,
-    ) -> Vec<std::ops::Range<u32>> {
-        let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
+    ) -> FaceRanges {
+        let mut ranges = FaceRanges::default();
         for face in 0..6 {
             let (axis, sign) = (face / 2, if face % 2 == 1 { 1.0 } else { -1.0 });
             let normal = Vec3::new(rotation[0][axis], rotation[1][axis], rotation[2][axis]) * sign;
@@ -622,10 +614,7 @@ impl GpuBrick {
             if !wanted(normal.dot(direction)) || range.is_empty() {
                 continue;
             }
-            match ranges.last_mut() {
-                Some(last) if last.end == range.start => last.end = range.end,
-                _ => ranges.push(range),
-            }
+            ranges.push_joined(range);
         }
         ranges
     }
@@ -671,7 +660,7 @@ impl GpuBrick {
         faces: &[u32; 7],
         rotation: &[[f32; 3]; 3],
         toward_light: Vec3,
-    ) -> Vec<std::ops::Range<u32>> {
+    ) -> FaceRanges {
         match kind {
             MapKind::Sun => Self::back_faces(faces, rotation, toward_light),
             MapKind::Sky => Self::front_faces(faces, rotation, toward_light),
@@ -685,6 +674,51 @@ impl GpuBrick {
             .flat_map(|faces| Self::map_faces(kind, faces, rotation, toward_light))
             .map(|range| range.len())
             .sum()
+    }
+}
+
+/// At most three ranges of quads, in order (the faces of a brick are six, and neighbours that are drawn are joined, so there are
+/// never more), kept without an allocation: there are thousands of these a frame.
+#[derive(Clone, Debug, Default)]
+struct FaceRanges {
+    ranges: [std::ops::Range<u32>; 3],
+    count: usize,
+}
+
+impl FaceRanges {
+    /// A range after the ones that are there, joined to the last if it begins where that ends.
+    fn push_joined(&mut self, range: std::ops::Range<u32>) {
+        match self.ranges[..self.count].last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => {
+                self.ranges[self.count] = range;
+                self.count += 1;
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for FaceRanges {
+    type Target = [std::ops::Range<u32>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.ranges[..self.count]
+    }
+}
+
+impl IntoIterator for FaceRanges {
+    type Item = std::ops::Range<u32>;
+    type IntoIter = std::iter::Take<std::array::IntoIter<std::ops::Range<u32>, 3>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.ranges.into_iter().take(self.count)
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<Vec<std::ops::Range<u32>>> for FaceRanges {
+    fn eq(&self, other: &Vec<std::ops::Range<u32>>) -> bool {
+        **self == other[..]
     }
 }
 
@@ -1130,6 +1164,8 @@ pub struct VoxelRenderer {
     placement_layout: wgpu::BindGroupLayout,
     placements: PlacementBuffer,
     placement_stride: u64,
+    /// The bytes of the placements of the last frame, kept so that a frame does not allocate megabytes.
+    placement_bytes: Vec<u8>,
     /// Which voxels block the sun, for the walk of the sun's ray (`docs/specs/contact-trace-spec.md`), and what the graphics card holds of it: made when the first voxel that blocks
     /// the sun is told of, so that a renderer that is never told of any draws with the shader that has no walk.
     volume: Volume,
@@ -1456,6 +1492,7 @@ impl VoxelRenderer {
             placement_layout,
             placements,
             placement_stride,
+            placement_bytes: Vec::new(),
             volume: Volume::new(maximum_slots),
             contact: None,
             contact_debug: ContactDebug::Off,
@@ -2555,7 +2592,15 @@ impl VoxelRenderer {
     /// Every thing that may be drawn this frame, placed relative to the camera: the placement of a brick is computed exactly from integers, then it is only a matter of which
     /// of them the camera sees and which a shadow map wants.
     fn gather(&self, camera: &Camera, traced: &[u32; MAXIMUM_WINDOWS]) -> Gathered {
-        let mut drawables: Vec<Drawable> = Vec::new();
+        // (Sized once: thousands are gathered a frame.)
+        let mut drawables: Vec<Drawable> = Vec::with_capacity(
+            self.bricks.drawn_len()
+                + self.coarse_nodes.drawn_len()
+                + self.ship_bricks.drawn_len()
+                + self.ship_coarse_nodes.drawn_len()
+                + self.avatars.len()
+                + self.entity_boxes.len(),
+        );
         // (The number of the window a grid's faces are traced in: 0 for a grid with none.)
         // (Found once for the frame: there are a few windows, and this is asked for every brick of every ship and planet.)
         let windows: Vec<(VolumeKey, u32)> = self
@@ -3565,7 +3610,9 @@ impl VoxelRenderer {
             );
         }
         let stride = self.placement_stride as usize;
-        let mut bytes = vec![0u8; placements.len() * stride];
+        // (What is between two placements is never read, so it need not be cleared again.)
+        let bytes = &mut self.placement_bytes;
+        bytes.resize(placements.len() * stride, 0);
         for (index, placement) in placements.iter().enumerate() {
             let rotation = placement.rotation;
             // The matrix by columns, each padded to four floats.
@@ -3593,7 +3640,7 @@ impl VoxelRenderer {
                 .copy_from_slice(bytemuck::cast_slice(&[placement.volume, 0u32, 0, 0]));
         }
         if !bytes.is_empty() {
-            self.queue.write_buffer(&self.placements.buffer, 0, &bytes);
+            self.queue.write_buffer(&self.placements.buffer, 0, bytes);
         }
     }
 

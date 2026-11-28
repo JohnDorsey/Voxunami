@@ -125,6 +125,10 @@ pub(crate) enum Arrival {
 pub(crate) struct CubeStates {
     wanted: HashSet<BrickCube>,
     shown: HashSet<BrickCube>,
+    /// What is shown and not wanted, and what is wanted and not shown, kept as the two change, so that planning the swaps does not compare the two sets whole (tens of
+    /// thousands of cubes) every time something arrives.
+    going: HashSet<BrickCube>,
+    coming: HashSet<BrickCube>,
     /// The cubes that stand between what is shown and what is wanted ([`coarse_cells::intermediate_cubes`]): made and shown on the way, though they are not wanted.
     steps: HashSet<BrickCube>,
     /// The cubes of a viewpoint that is kept warm ([`CubeStates::pin`]): made, and kept held, hidden, though nothing is drawn from them. Bricks and nodes.
@@ -187,6 +191,38 @@ impl CubeStates {
         &self.wanted
     }
 
+    /// What is shown and not wanted.
+    pub(crate) fn going(&self) -> &HashSet<BrickCube> {
+        &self.going
+    }
+
+    /// What is wanted and not shown.
+    pub(crate) fn coming(&self) -> &HashSet<BrickCube> {
+        &self.coming
+    }
+
+    /// Records a cube as shown.
+    fn mark_shown(&mut self, cube: BrickCube) {
+        if self.shown.insert(cube) {
+            if self.wanted.contains(&cube) {
+                self.coming.remove(&cube);
+            } else {
+                self.going.insert(cube);
+            }
+        }
+    }
+
+    /// Records a cube as shown no more.
+    fn mark_not_shown(&mut self, cube: BrickCube) {
+        if self.shown.remove(&cube) {
+            if self.wanted.contains(&cube) {
+                self.coming.insert(cube);
+            } else {
+                self.going.remove(&cube);
+            }
+        }
+    }
+
     /// What is drawn: bricks that were shown (some with nothing to see) and nodes. They do not overlap.
     pub(crate) fn shown(&self) -> &HashSet<BrickCube> {
         &self.shown
@@ -206,6 +242,10 @@ impl CubeStates {
     pub(crate) fn want_with_steps(&mut self, cubes: &[BrickCube], steps: &[BrickCube]) {
         self.wanted = cubes.iter().copied().collect();
         self.steps = steps.iter().copied().collect();
+        self.going.clear();
+        self.going.extend(self.shown.difference(&self.wanted).copied());
+        self.coming.clear();
+        self.coming.extend(self.wanted.difference(&self.shown).copied());
         for cube in cubes.iter().chain(steps).filter(|cube| cube.level() > 0) {
             self.nodes.entry(*cube).or_insert_with(Node::new);
         }
@@ -403,12 +443,12 @@ impl CubeStates {
 
     /// A brick is shown (the mesher has the picture).
     pub(crate) fn show_brick(&mut self, cube: BrickCube) {
-        self.shown.insert(cube);
+        self.mark_shown(cube);
     }
 
     /// A brick is taken down.
     pub(crate) fn hide_brick(&mut self, cube: BrickCube) {
-        self.shown.remove(&cube);
+        self.mark_not_shown(cube);
     }
 
     /// A node is shown with the picture that was waiting, which is returned; the renderer is to be given it unless it is empty.
@@ -427,7 +467,7 @@ impl CubeStates {
             uploaded: !mesh.is_empty(),
             cost: cost_of(&mesh),
         };
-        self.shown.insert(cube);
+        self.mark_shown(cube);
         mesh
     }
 
@@ -454,7 +494,7 @@ impl CubeStates {
         };
         self.held_order.remove(&order);
         self.held_bytes -= cost;
-        self.shown.insert(cube);
+        self.mark_shown(cube);
         uploaded
     }
 
@@ -472,7 +512,7 @@ impl CubeStates {
                 Taken::Nothing
             };
         }
-        self.shown.remove(&cube);
+        self.mark_not_shown(cube);
         let node = self.nodes.get_mut(&cube).expect("it was checked");
         let Picture::OnScreen {
             version,
@@ -566,7 +606,7 @@ impl CubeStates {
 
     /// A node is taken down: returns whether the renderer had a mesh of it, which it is to be told to take down. The record is dropped if the node is not wanted.
     pub(crate) fn hide_node(&mut self, cube: BrickCube) -> bool {
-        self.shown.remove(&cube);
+        self.mark_not_shown(cube);
         let Some(node) = self.nodes.get_mut(&cube) else {
             return false;
         };
@@ -610,6 +650,8 @@ impl CubeStates {
         self.pinned.clear();
         self.wanted.clear();
         self.shown.clear();
+        self.going.clear();
+        self.coming.clear();
         self.steps.clear();
         self.nodes.clear();
         self.held_order.clear();
@@ -676,6 +718,17 @@ impl CubeStates {
             if !self.nodes.contains_key(cube) {
                 return Err(format!("{cube:?} is pinned and has no record"));
             }
+        }
+        let going: HashSet<BrickCube> = self.shown.difference(&self.wanted).copied().collect();
+        let coming: HashSet<BrickCube> = self.wanted.difference(&self.shown).copied().collect();
+        if going != self.going || coming != self.coming {
+            return Err(format!(
+                "the differences kept ({} going, {} coming) are not those of what is shown and wanted ({} and {})",
+                self.going.len(),
+                self.coming.len(),
+                going.len(),
+                coming.len()
+            ));
         }
         Ok(())
     }

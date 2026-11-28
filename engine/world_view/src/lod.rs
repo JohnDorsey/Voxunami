@@ -12,8 +12,8 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use coarse_cells::{
-    CoarseNode, DetailSettings, EditedCubes, Zoom, intermediate_cubes, plan_progressive_swaps,
-    refinements,
+    CoarseNode, DetailSettings, EditedCubes, Zoom, intermediate_cubes,
+    plan_progressive_swaps_between, refinements,
 };
 use region_octree::BrickCube;
 use terrain::{SolidBall, TerrainGenerator};
@@ -1290,7 +1290,7 @@ impl LodView {
     }
 
     fn swap(&mut self, updates: &mut Vec<MeshUpdate>) {
-        let swaps = plan_progressive_swaps(self.cubes.shown(), self.cubes.wanted(), |cube| {
+        let swaps = plan_progressive_swaps_between(self.cubes.going(), self.cubes.coming(), |cube| {
             self.is_ready(cube)
         });
         let mut shown_now = 0;

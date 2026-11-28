@@ -206,6 +206,10 @@ pub(crate) struct BrickStates {
     held_order: BTreeMap<u64, BrickCoordinate>,
     /// The number the next picture that is held is given.
     next_order: u64,
+    /// The bricks whose records changed since the mesher last asked, so that it looks at them (and the bricks beside them) again when it schedules work.
+    changed: Vec<BrickCoordinate>,
+    /// Whether any record may have changed (all were dropped, or every picture).
+    all_changed: bool,
 }
 
 impl BrickStates {
@@ -281,6 +285,17 @@ impl BrickStates {
         self.tally.generating + self.tally.meshing
     }
 
+    /// Gives what changed since the last call to `visit`, or returns false if any record may have changed.
+    pub(crate) fn take_changes(&mut self, visit: impl FnMut(BrickCoordinate)) -> bool {
+        let all = std::mem::take(&mut self.all_changed);
+        if all {
+            self.changed.clear();
+            return false;
+        }
+        self.changed.drain(..).for_each(visit);
+        true
+    }
+
     /// The bricks with their voxels loaded, in no order.
     pub(crate) fn loaded_coordinates(&self) -> impl Iterator<Item = BrickCoordinate> + '_ {
         self.records
@@ -303,6 +318,7 @@ impl BrickStates {
         coordinate: BrickCoordinate,
         change: impl FnOnce(&mut BrickState) -> R,
     ) -> R {
+        self.changed.push(coordinate);
         let state = self
             .records
             .entry(coordinate)
@@ -662,6 +678,7 @@ impl BrickStates {
             state.occupancy = None;
         }
         self.records.retain(|_, state| !state.is_idle());
+        self.all_changed = true;
         self.tally = Tally::default();
         self.held_order.clear();
         for state in self.records.values() {
@@ -680,6 +697,8 @@ impl BrickStates {
             .collect();
         displayed.sort();
         self.records.clear();
+        self.all_changed = true;
+        self.changed.clear();
         self.tally = Tally::default();
         self.held_order.clear();
         displayed

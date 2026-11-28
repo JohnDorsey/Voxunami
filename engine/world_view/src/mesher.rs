@@ -366,6 +366,72 @@ fn offsets_within(radius: i128) -> Vec<[i128; 3]> {
     offsets
 }
 
+/// Which of the load offsets a pass of [`WorldMesher::schedule_around`] need not look at again: the brick there has its voxels, and nothing can be done for it until its
+/// record or a neighbour's changes. (A position without voxels is never one: what the source says of it may change without the records saying so.) Flags by the index of
+/// the offset, for the centre they were worked out round.
+#[derive(Default)]
+struct Settled {
+    centre: Option<BrickCoordinate>,
+    flags: Vec<bool>,
+}
+
+impl Settled {
+    /// The flags for this centre: all false if they were for another.
+    fn round(&mut self, centre: BrickCoordinate, count: usize) {
+        if self.centre != Some(centre) || self.flags.len() != count {
+            self.centre = Some(centre);
+            self.flags.clear();
+            self.flags.resize(count, false);
+        }
+    }
+
+    fn forget(&mut self) {
+        self.centre = None;
+    }
+}
+
+/// Where each offset is among the load offsets.
+struct OffsetIndex {
+    reach: i128,
+    /// By `(x + reach) + side * ((y + reach) + side * (z + reach))`, with `u32::MAX` for no offset there.
+    places: Vec<u32>,
+}
+
+impl OffsetIndex {
+    fn new(offsets: &[[i128; 3]]) -> Self {
+        let reach = offsets
+            .iter()
+            .flat_map(|offset| offset.iter().map(|component| component.abs()))
+            .max()
+            .unwrap_or(0);
+        let side = (2 * reach + 1) as usize;
+        let mut index = Self {
+            reach,
+            places: vec![u32::MAX; side * side * side],
+        };
+        for (place, &offset) in offsets.iter().enumerate() {
+            let cell = index.cell(offset).expect("an offset is within the reach");
+            index.places[cell] = place as u32;
+        }
+        index
+    }
+
+    fn cell(&self, [x, y, z]: [i128; 3]) -> Option<usize> {
+        let reach = self.reach;
+        if x.abs() > reach || y.abs() > reach || z.abs() > reach {
+            return None;
+        }
+        let side = (2 * reach + 1) as usize;
+        let shifted = |component: i128| (component + reach) as usize;
+        Some(shifted(x) + side * (shifted(y) + side * shifted(z)))
+    }
+
+    fn of(&self, offset: [i128; 3]) -> Option<usize> {
+        let place = self.places[self.cell(offset)?];
+        (place != u32::MAX).then_some(place as usize)
+    }
+}
+
 /// Whether `a` is farther from `b` than `radius` bricks (a ball, not a box). Bricks are as far apart as the range of coordinates (2^116), so the squares of the
 /// distances would not fit: a distance beyond the radius along one axis is farther whatever the others are, which is checked first, and after it each is at most
 /// the radius.
@@ -403,6 +469,12 @@ pub struct WorldMesher {
     versions: HashMap<BrickCoordinate, u64>,
     /// Offsets of bricks to load: the view sphere plus a one-brick shell for neighbours.
     load_offsets: Vec<[i128; 3]>,
+    offset_index: OffsetIndex,
+    /// The positions the passes round the viewer, and round the second ball, need not look at again.
+    settled: Settled,
+    warm_settled: Settled,
+    /// What the bricks were last unloaded round: the viewer's centre, the second ball's, and the radius beyond which they go.
+    unloaded_round: Option<(BrickCoordinate, Option<BrickCoordinate>, bool, i128)>,
     /// Whether the pictures are kept until they are asked for (see [`WorldMesher::with_held_back_display`]).
     held_back: bool,
     /// Counts the pictures that have become ready, so that a coordinator can tell that there is something new.
@@ -536,6 +608,10 @@ impl WorldMesher {
             states: BrickStates::new(),
             versions: HashMap::default(),
             load_offsets: offsets_within(settings.view_radius_bricks + 1),
+            offset_index: OffsetIndex::new(&offsets_within(settings.view_radius_bricks + 1)),
+            settled: Settled::default(),
+            warm_settled: Settled::default(),
+            unloaded_round: None,
             held_back: false,
             ready_serial: 0,
             jobs,
@@ -579,6 +655,9 @@ impl WorldMesher {
         self.held_back = true;
         // The wanted bricks reach less than two bricks past the ball, and their neighbours one more.
         self.load_offsets = offsets_within(self.settings.view_radius_bricks + 3);
+        self.offset_index = OffsetIndex::new(&self.load_offsets);
+        self.settled.forget();
+        self.warm_settled.forget();
         self
     }
 
@@ -923,6 +1002,7 @@ impl WorldMesher {
             .filter(|_| self.held_back && self.states.holds_pictures())
             .map(|warm| FineRegion::new(warm, u32::try_from(view_radius).unwrap_or(0)));
 
+        let mut generated: Vec<BrickCoordinate> = Vec::new();
         while let Ok(result) = self.results.try_recv() {
             match result {
                 // As if the work had been done here: a bug in a generator is a panic of whoever asked for the brick.
@@ -936,6 +1016,7 @@ impl WorldMesher {
                     if epoch == self.epoch {
                         self.finish_in_flight(warm);
                         self.states.finish_generating(coordinate, brick);
+                        generated.push(coordinate);
                     }
                 }
                 JobResult::Meshed {
@@ -998,18 +1079,30 @@ impl WorldMesher {
             }
         }
 
-        // Unload what is out of range. A removal is reported for every displayed brick.
-        let too_far: Vec<BrickCoordinate> = self
-            .states
-            .loaded_coordinates()
-            .filter(|&coordinate| is_farther_than(coordinate, center, keep_radius))
-            .filter(|&coordinate| {
-                warm_region.is_none()
-                    || self
+        // Unload what is out of range. A removal is reported for every displayed brick. (Bricks are loaded within the range of where they were asked for from, so that unless
+        // where they are kept round has changed, only one that was generated just now can be out of it.)
+        let kept_round = (center, self.warm_centre, warm_region.is_some(), keep_radius);
+        let out_of_range = |mesher: &Self, coordinate: BrickCoordinate| {
+            is_farther_than(coordinate, center, keep_radius)
+                && (warm_region.is_none()
+                    || mesher
                         .warm_centre
-                        .is_none_or(|warm| is_farther_than(coordinate, warm, keep_radius))
-            })
-            .collect();
+                        .is_none_or(|warm| is_farther_than(coordinate, warm, keep_radius)))
+        };
+        let too_far: Vec<BrickCoordinate> = if self.unloaded_round != Some(kept_round) {
+            self.states
+                .loaded_coordinates()
+                .filter(|&coordinate| out_of_range(self, coordinate))
+                .collect()
+        } else {
+            generated
+                .into_iter()
+                .filter(|&coordinate| {
+                    self.states.data(coordinate).is_some() && out_of_range(self, coordinate)
+                })
+                .collect()
+        };
+        self.unloaded_round = Some(kept_round);
         for coordinate in too_far {
             self.states.unload(coordinate);
             self.occupancy.clear(coordinate);
@@ -1018,6 +1111,13 @@ impl WorldMesher {
                 updates.push(MeshUpdate::Remove(coordinate));
             }
         }
+
+        debug_assert!(
+            self.states
+                .loaded_coordinates()
+                .all(|coordinate| !out_of_range(self, coordinate)),
+            "a brick out of range is still loaded"
+        );
 
         self.promote_the_warm_jobs_that_are_wanted(center, &fine_region);
         let mut scheduled = self.schedule_around(source, center, &fine_region, false);
@@ -1074,7 +1174,32 @@ impl WorldMesher {
             self.workers.len() * 4
         };
         let mut scheduled = 0;
-        for &[dx, dy, dz] in &self.load_offsets {
+        self.look_again_at_what_changed();
+        let count = self.load_offsets.len();
+        if warm {
+            self.warm_settled.round(center, count);
+        } else {
+            self.settled.round(center, count);
+        }
+        for index in 0..count {
+            let [dx, dy, dz] = self.load_offsets[index];
+            if if warm {
+                self.warm_settled.flags[index]
+            } else {
+                self.settled.flags[index]
+            } {
+                debug_assert!(
+                    center
+                        .checked_offset(dx, dy, dz)
+                        .is_some_and(|coordinate| self.nothing_to_do(
+                            coordinate,
+                            [dx, dy, dz],
+                            fine_region
+                        )),
+                    "a position that is passed over has something to do"
+                );
+                continue;
+            }
             let in_flight = if warm {
                 self.warm_in_flight
             } else {
@@ -1094,6 +1219,7 @@ impl WorldMesher {
                     self.states.load(coordinate, known);
                     // No job, and yet the bricks beside it may be whole now, and are looked at again by the next update.
                     scheduled += 1;
+                    self.look_again_at_what_changed();
                     state = self.states.get(coordinate);
                 } else if !state.is_some_and(BrickState::is_generating)
                     && let Some(generator) = source.generator_for(coordinate)
@@ -1119,10 +1245,19 @@ impl WorldMesher {
             } else {
                 dx * dx + dy * dy + dz * dz <= view_radius * view_radius
             };
+            let loaded = state.is_some_and(|state| state.data().is_some());
             if !within_view || !state.is_some_and(BrickState::needs_meshing) {
+                if loaded {
+                    self.settle_position(warm, index);
+                }
                 continue;
             }
-            if let Some(snapshot) = self.snapshot_of(coordinate) {
+            let snapshot = self.snapshot_of(coordinate);
+            if snapshot.is_none() && loaded {
+                // (It waits for a neighbour's voxels, which will say that it is to be looked at again.)
+                self.settle_position(warm, index);
+            }
+            if let Some(snapshot) = snapshot {
                 let version = self.version_of(coordinate);
                 self.states.start_meshing(coordinate);
                 hand_out(
@@ -1142,6 +1277,71 @@ impl WorldMesher {
             }
         }
         scheduled
+    }
+
+    /// Records that the position of this index has nothing to do for the pass until its record or a neighbour's changes.
+    fn settle_position(&mut self, warm: bool, index: usize) {
+        if warm {
+            self.warm_settled.flags[index] = true;
+        } else {
+            self.settled.flags[index] = true;
+        }
+    }
+
+    /// Takes the settled flags off the positions of the bricks whose records changed and of the bricks beside them.
+    fn look_again_at_what_changed(&mut self) {
+        let index = &self.offset_index;
+        let sets = [&mut self.settled, &mut self.warm_settled];
+        let mut sets: Vec<&mut Settled> = sets.into_iter().filter(|set| set.centre.is_some()).collect();
+        let kept = self.states.take_changes(|coordinate| {
+            for set in &mut sets {
+                let Some(centre) = set.centre else { continue };
+                let offset = [
+                    coordinate.x() - centre.x(),
+                    coordinate.y() - centre.y(),
+                    coordinate.z() - centre.z(),
+                ];
+                for [dx, dy, dz] in [
+                    [0, 0, 0],
+                    [1, 0, 0],
+                    [-1, 0, 0],
+                    [0, 1, 0],
+                    [0, -1, 0],
+                    [0, 0, 1],
+                    [0, 0, -1],
+                ] {
+                    if let Some(place) = index.of([offset[0] + dx, offset[1] + dy, offset[2] + dz])
+                        && let Some(flag) = set.flags.get_mut(place)
+                    {
+                        *flag = false;
+                    }
+                }
+            }
+        });
+        if !kept {
+            self.settled.forget();
+            self.warm_settled.forget();
+        }
+    }
+
+    /// Whether a pass would do nothing for the brick, with the voxels it has: what a settled position must be (checked when passing over one, in a debug build).
+    fn nothing_to_do(
+        &self,
+        coordinate: BrickCoordinate,
+        [dx, dy, dz]: [i128; 3],
+        fine_region: &FineRegion,
+    ) -> bool {
+        let view_radius = self.settings.view_radius_bricks;
+        let within_view = if self.held_back {
+            fine_region.wants_brick(coordinate)
+        } else {
+            dx * dx + dy * dy + dz * dz <= view_radius * view_radius
+        };
+        let state = self.states.get(coordinate);
+        state.is_some_and(|state| state.data().is_some())
+            && (!within_view
+                || !state.is_some_and(BrickState::needs_meshing)
+                || self.snapshot_of(coordinate).is_none())
     }
 
     /// The brick and its six neighbours, if all of them are loaded.
