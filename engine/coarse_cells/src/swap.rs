@@ -28,11 +28,40 @@ fn order(cube: &BrickCube) -> (std::cmp::Reverse<u8>, [i128; 3]) {
     )
 }
 
-/// The cube of `set` that holds `cube` (and is not it), if there is one. Cubes of a set do not overlap, so there is at most one.
-fn holder(cube: BrickCube, set: &FxHashSet<BrickCube>, highest_level: u8) -> Option<BrickCube> {
-    (cube.level() + 1..=highest_level)
-        .map(|level| BrickCube::containing(cube.origin(), level))
-        .find(|candidate| set.contains(candidate))
+/// The cube of `set` that holds a cube (and is not it), if there is one, asked of many cubes: cubes of a set do not overlap, so there is at most one. The answers for the
+/// cubes above the ones asked are kept, since the cubes asked are mostly sisters and cousins that share them: a planning of a big change asks of tens of thousands.
+struct Holders<'a> {
+    set: &'a FxHashSet<BrickCube>,
+    highest_level: u8,
+    /// For a cube above one asked: what holds the cubes inside it, itself included.
+    known: FxHashMap<BrickCube, Option<BrickCube>>,
+}
+
+impl<'a> Holders<'a> {
+    fn of_set(set: &'a FxHashSet<BrickCube>) -> Self {
+        Self {
+            set,
+            highest_level: set.iter().map(|cube| cube.level()).max().unwrap_or(0),
+            known: FxHashMap::default(),
+        }
+    }
+
+    fn holder(&mut self, cube: BrickCube) -> Option<BrickCube> {
+        if cube.level() >= self.highest_level {
+            return None;
+        }
+        let parent = BrickCube::containing(cube.origin(), cube.level() + 1);
+        if let Some(&held) = self.known.get(&parent) {
+            return held;
+        }
+        let held = if self.set.contains(&parent) {
+            Some(parent)
+        } else {
+            self.holder(parent)
+        };
+        self.known.insert(parent, held);
+        held
+    }
 }
 
 /// The changes that can be made now, from what is `shown` to what is `wanted`: the groups whose cubes that come are all `ready`, and the cubes that go and
@@ -44,7 +73,7 @@ pub fn plan_swaps<S: BuildHasher>(
     ready: impl Fn(BrickCube) -> bool,
 ) -> Vec<Swap> {
     let (going, coming) = differences(shown, wanted);
-    swaps_between(&going, &coming, ready)
+    swaps_between(&going, &held_by(&coming, &going), &coming, ready)
 }
 
 /// What is shown and not wanted, and what is wanted and not shown.
@@ -58,29 +87,40 @@ fn differences<S: BuildHasher>(
     )
 }
 
-/// [`plan_swaps`], of the differences.
+/// Each cube of `coming` with the cube of `going` that holds it, if one does.
+fn held_by(
+    coming: &FxHashSet<BrickCube>,
+    going: &FxHashSet<BrickCube>,
+) -> Vec<(BrickCube, Option<BrickCube>)> {
+    let mut among_going = Holders::of_set(going);
+    coming
+        .iter()
+        .map(|&cube| (cube, among_going.holder(cube)))
+        .collect()
+}
+
+/// [`plan_swaps`], of the differences; `held` is [`held_by`] of `coming` and `going`.
 fn swaps_between(
     going: &FxHashSet<BrickCube>,
+    held: &[(BrickCube, Option<BrickCube>)],
     coming: &FxHashSet<BrickCube>,
     ready: impl Fn(BrickCube) -> bool,
 ) -> Vec<Swap> {
-    let highest =
-        |set: &FxHashSet<BrickCube>| set.iter().map(|cube| cube.level()).max().unwrap_or(0);
-    let (highest_going, highest_coming) = (highest(going), highest(coming));
+    let mut among_coming = Holders::of_set(coming);
 
     // A group is named by its biggest cube. A cube that something in the other set holds is in that cube's group, and one that nothing holds is the name of
     // its own (and of the cubes it holds, if it holds any). A group with a cube that comes and is not ready waits: such groups are found first, so that nothing is gathered
     // of them (while a world loads that is nearly all of them).
     let mut waiting: FxHashSet<BrickCube> = FxHashSet::default();
-    for &cube in coming {
-        let name = holder(cube, going, highest_going).unwrap_or(cube);
+    for &(cube, holder) in held {
+        let name = holder.unwrap_or(cube);
         if !waiting.contains(&name) && !ready(cube) {
             waiting.insert(name);
         }
     }
     let mut groups: FxHashMap<BrickCube, Swap> = FxHashMap::default();
     for &cube in going {
-        let name = holder(cube, coming, highest_coming).unwrap_or(cube);
+        let name = among_coming.holder(cube).unwrap_or(cube);
         if waiting.contains(&name) {
             continue;
         }
@@ -93,8 +133,8 @@ fn swaps_between(
             .remove
             .push(cube);
     }
-    for &cube in coming {
-        let name = holder(cube, going, highest_going).unwrap_or(cube);
+    for &(cube, holder) in held {
+        let name = holder.unwrap_or(cube);
         if waiting.contains(&name) {
             continue;
         }
@@ -135,18 +175,14 @@ pub fn refinements<S: BuildHasher>(
     wanted: &HashSet<BrickCube, S>,
 ) -> Vec<Refinement> {
     let (going, coming) = differences(shown, wanted);
-    refinements_between(&going, &coming)
+    refinements_between(&held_by(&coming, &going))
 }
 
-/// [`refinements`], of the differences.
-fn refinements_between(
-    going: &FxHashSet<BrickCube>,
-    coming: &FxHashSet<BrickCube>,
-) -> Vec<Refinement> {
-    let highest_going = going.iter().map(|cube| cube.level()).max().unwrap_or(0);
+/// [`refinements`], of the differences, given [`held_by`] of what comes and what goes.
+fn refinements_between(held: &[(BrickCube, Option<BrickCube>)]) -> Vec<Refinement> {
     let mut found: FxHashMap<BrickCube, Vec<BrickCube>> = FxHashMap::default();
-    for &cube in coming {
-        if let Some(holder) = holder(cube, going, highest_going) {
+    for &(cube, holder) in held {
+        if let Some(holder) = holder {
             found.entry(holder).or_default().push(cube);
         }
     }
@@ -205,12 +241,13 @@ pub fn plan_progressive_swaps_between(
     coming: &FxHashSet<BrickCube>,
     ready: impl Fn(BrickCube) -> bool,
 ) -> Vec<Swap> {
-    let mut swaps = swaps_between(going, coming, &ready);
+    let held = held_by(coming, going);
+    let mut swaps = swaps_between(going, &held, coming, &ready);
     let changed: FxHashSet<BrickCube> = swaps
         .iter()
         .flat_map(|swap| swap.remove.iter().copied())
         .collect();
-    for refinement in refinements_between(going, coming) {
+    for refinement in refinements_between(&held) {
         let level = refinement.going.level();
         let steps_between = refinement
             .coming
