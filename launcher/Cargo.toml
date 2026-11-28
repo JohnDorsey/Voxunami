@@ -25,6 +25,8 @@ replay.workspace = true
 voxunami_2048.workspace = true
 voxunami_cave.workspace = true
 voxunami_eels.workspace = true
+# A faster allocator for the demo's programs (the system's is slower for many threads).
+mimalloc = "0.1.52"
 # Only `voxunami_training` uses these.
 glam = "0.34.1"
 plugin_host.workspace = true

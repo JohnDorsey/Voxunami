@@ -45,6 +45,9 @@ const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const SEED: u64 = 2024;
 
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let named: Vec<String> = std::env::args().skip(1).collect();
     let wanted = |name: &str| named.is_empty() || named.iter().any(|one| one == name);
