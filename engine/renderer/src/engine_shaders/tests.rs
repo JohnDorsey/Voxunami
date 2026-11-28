@@ -72,10 +72,10 @@ fn the_text_of_every_kind_of_voxel_shader_is_what_it_was_before_the_parts_were_m
     // (Taken from the code as it was before the parts were a struct. In this merge the fingerprint is of main's own `voxel_source`, with `include_str!`, for all 40
     // kinds, the shade of faces too; the texts made from the parts were compared with it one by one and are the same to the byte.)
     // (Taken again when the voxel shader itself changed: quads are drawn with four vertices, from an index buffer; then the corner shade reads rows of bits, and the sun is not
-    // looked up behind a ball it is clear of.)
+    // looked up behind a ball it is clear of; then the discard was marked, which the shaders of meshes with no holes leave out.)
     let texts = every_text(|| None);
     assert_eq!(texts.len(), 10 * 4);
-    assert_eq!(fingerprint(&texts), 13_338_239_085_916_863_861);
+    assert_eq!(fingerprint(&texts), 1_632_263_302_425_414_209);
 }
 
 #[test]

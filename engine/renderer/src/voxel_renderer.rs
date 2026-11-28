@@ -37,7 +37,9 @@ use crate::shadow::{
     Cascade, LightBasis, MAP_LAYERS, MAXIMUM_CASCADES, SKY_CASCADES, SUN_DRIFT, half_widths,
     sky_half_widths,
 };
-use crate::shadow_maps::{ShadowPipelines, ShadowTarget, comparison_sampler, shadow_frame_layout};
+use crate::shadow_maps::{
+    Casters, ShadowPipelines, ShadowTarget, comparison_sampler, shadow_frame_layout,
+};
 use crate::sky::{Heavens, SUN_DISC_RADIUS};
 use crate::sun::{
     MAXIMUM_SUN_BALLS, SUN_DISC_SOFTNESS, SunOccluder, TWILIGHT_SOFTNESS, balls_and_ground,
@@ -571,6 +573,42 @@ struct GpuBrick {
     detailed: Option<wgpu::Buffer>,
     detailed_count: u32,
     detailed_faces: [u32; 7],
+    /// The blocks on it (palette places), which say with the palette whether it cuts holes (see [`any_cuts_holes`]).
+    blocks: Box<[u32]>,
+    /// Whether a block on it cuts holes: it is then drawn with the shaders that leave out the pixels of holes.
+    cuts_holes: bool,
+}
+
+/// The blocks on a mesh, each once (the avatar colours, which are not blocks, left out).
+fn blocks_on(mesh: &PackedBrickMesh) -> Box<[u32]> {
+    let mut found: Vec<u32> = Vec::new();
+    let materials = mesh
+        .quads
+        .iter()
+        .map(|quad| quad.material & voxel_meshing::MAXIMUM_MATERIAL)
+        .chain(
+            mesh.detailed
+                .iter()
+                .map(|quad| quad.words[3] & voxel_meshing::MAXIMUM_MATERIAL),
+        );
+    for material in materials {
+        if material < AVATAR_MATERIAL_BASE
+            && found.last() != Some(&material)
+            && !found.contains(&material)
+        {
+            found.push(material);
+        }
+    }
+    found.into_boxed_slice()
+}
+
+/// Whether one of `blocks` cuts holes, by the words of the palette (bit 17 of a picture's word: see `FacePicture::word`; the shader reads the same).
+fn any_cuts_holes(words: &[u32], blocks: &[u32]) -> bool {
+    blocks.iter().any(|&block| {
+        words
+            .get(block as usize)
+            .is_some_and(|word| word & (1 << 17) != 0)
+    })
 }
 
 impl GpuBrick {
@@ -1157,11 +1195,11 @@ pub struct VoxelRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     color_format: wgpu::TextureFormat,
-    pipeline: wgpu::RenderPipeline,
-    detailed_pipeline: wgpu::RenderPipeline,
+    /// The pipelines of the shader with no picture.
+    plain_pipelines: VoxelPipelines,
     /// The same two pipelines made with the shader that draws pictures, once some block has any (until then no pipeline reads a texture, and a renderer draws as it did
     /// before blocks had pictures). The pipeline layout is kept to make them with.
-    picture_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    picture_pipelines: Option<VoxelPipelines>,
     pictures_in_use: bool,
     pipeline_layout: wgpu::PipelineLayout,
     /// The layout of the pipelines made with the shader that draws pictures (without the walk of the sun's ray): the same, and the companion pictures (specular, normal) as the
@@ -1203,7 +1241,8 @@ pub struct VoxelRenderer {
     shadow_picture_group: wgpu::BindGroup,
     picture_shader: Option<wgpu::ShaderModule>,
     cutouts_in_use: bool,
-    cutout_shadow_pipelines: Option<(ShadowPipelines, ShadowPipelines)>,
+    /// The shadow pipelines of a world with blocks that cut holes: the sun's and the sky's, each for the meshes with holes and for those with none.
+    cutout_shadow_pipelines: Option<(CutoutShadows, CutoutShadows)>,
     placement_layout: wgpu::BindGroupLayout,
     placements: PlacementBuffer,
     placement_stride: u64,
@@ -1414,8 +1453,15 @@ impl VoxelRenderer {
             });
 
         let shader = voxel_shader(&device, false, SunWalk::None, &Shading::engine_default());
-        let (pipeline, detailed_pipeline) =
-            voxel_pipelines(&device, &pipeline_layout, &shader, color_format);
+        let plain_pipelines = VoxelPipelines::new(
+            &device,
+            &pipeline_layout,
+            &shader,
+            color_format,
+            false,
+            SunWalk::None,
+            &Shading::engine_default(),
+        );
 
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sky pipeline layout"),
@@ -1480,7 +1526,7 @@ impl VoxelRenderer {
             &shadow_frame_layout,
             &placement_layout,
             wgpu::Face::Front,
-            false,
+            Casters::Plain,
         );
         let sky_pipelines = ShadowPipelines::new(
             &device,
@@ -1488,7 +1534,7 @@ impl VoxelRenderer {
             &shadow_frame_layout,
             &placement_layout,
             wgpu::Face::Back,
-            false,
+            Casters::Plain,
         );
         let crosshair = Crosshair::new(&device, color_format);
         // The corners of the two triangles of a quad: with an index buffer the vertex stage runs once for each of the four, not for each of the six.
@@ -1508,8 +1554,7 @@ impl VoxelRenderer {
             device,
             queue,
             color_format,
-            pipeline,
-            detailed_pipeline,
+            plain_pipelines,
             picture_pipelines: None,
             pictures_in_use: false,
             pipeline_layout,
@@ -1689,7 +1734,10 @@ impl VoxelRenderer {
         let detailed = detailed_in_drawn_order(&mesh.detailed);
         let quad_face = |quad: &PackedQuad| (quad.geometry >> 25) & 7;
         let detailed_face = |quad: &PackedDetailedQuad| (quad.words[2] >> 16) & 7;
+        let blocks = blocks_on(mesh);
         GpuBrick {
+            cuts_holes: any_cuts_holes(&self.palette_words, &blocks),
+            blocks,
             quad_faces: face_starts(quads.iter().map(quad_face)),
             quads: buffer(
                 "quads",
@@ -1779,6 +1827,7 @@ impl VoxelRenderer {
         self.picture_relief = relief_of(sizes);
         self.palette_colors = colors.to_vec();
         self.palette_words = words.to_vec();
+        self.mark_holes();
         self.palette_buffer = Self::palette_buffer(
             &self.device,
             colors,
@@ -1798,23 +1847,32 @@ impl VoxelRenderer {
         }
         if let Some(shader) = &self.picture_shader {
             if self.pictures_in_use && self.picture_pipelines.is_none() {
-                self.picture_pipelines = Some(voxel_pipelines(
+                self.picture_pipelines = Some(VoxelPipelines::new(
                     &self.device,
                     &self.picture_pipeline_layout,
                     shader,
                     self.color_format,
+                    true,
+                    SunWalk::None,
+                    &self.shading,
                 ));
             }
             if self.cutouts_in_use && self.cutout_shadow_pipelines.is_none() {
                 let make = |culled| {
-                    ShadowPipelines::new(
-                        &self.device,
-                        shader,
-                        &self.shadow_picture_layout,
-                        &self.placement_layout,
-                        culled,
-                        true,
-                    )
+                    let pipelines = |casters| {
+                        ShadowPipelines::new(
+                            &self.device,
+                            shader,
+                            &self.shadow_picture_layout,
+                            &self.placement_layout,
+                            culled,
+                            casters,
+                        )
+                    };
+                    CutoutShadows {
+                        holes: pipelines(Casters::Holes),
+                        solid: pipelines(Casters::SolidAmongHoles),
+                    }
                 };
                 self.cutout_shadow_pipelines =
                     Some((make(wgpu::Face::Front), make(wgpu::Face::Back)));
@@ -1823,6 +1881,22 @@ impl VoxelRenderer {
         self.remake_frame_bind_group();
         // The maps that were drawn were drawn with other pictures, and are drawn again.
         self.terrain_version += 1;
+    }
+
+    /// Says again of every mesh held whether a block on it cuts holes, which the palette says.
+    fn mark_holes(&mut self) {
+        let words = &self.palette_words;
+        let meshes = self
+            .bricks
+            .values_mut()
+            .chain(self.ship_bricks.values_mut())
+            .chain(self.coarse_nodes.values_mut())
+            .chain(self.ship_coarse_nodes.values_mut())
+            .chain(self.avatar_meshes.iter_mut())
+            .chain(self.box_meshes.values_mut());
+        for mesh in meshes {
+            mesh.cuts_holes = any_cuts_holes(words, &mesh.blocks);
+        }
     }
 
     /// Writes this picture (and its companions) over the one at `layer` among those of the size number `class`, which is the number in the words of the palette
@@ -2366,11 +2440,14 @@ impl VoxelRenderer {
     fn make_shaders_from(&mut self, shading: Shading) -> Result<(), String> {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = voxel_shader(&self.device, false, SunWalk::None, &shading);
-        let pipelines = voxel_pipelines(
+        let pipelines = VoxelPipelines::new(
             &self.device,
             &self.pipeline_layout,
             &shader,
             self.color_format,
+            false,
+            SunWalk::None,
+            &shading,
         );
         // (The sky is lifted by the setting `scene_lift` too, so its pipeline is made again from the same text.)
         let sky = sky_pipeline(
@@ -2381,11 +2458,14 @@ impl VoxelRenderer {
         );
         let pictures = self.pictures_in_use.then(|| {
             let shader = voxel_shader(&self.device, true, SunWalk::None, &shading);
-            let pipelines = voxel_pipelines(
+            let pipelines = VoxelPipelines::new(
                 &self.device,
                 &self.picture_pipeline_layout,
                 &shader,
                 self.color_format,
+                true,
+                SunWalk::None,
+                &shading,
             );
             (shader, pipelines)
         });
@@ -2415,7 +2495,7 @@ impl VoxelRenderer {
         self.contact = contact;
         self.shading = shading;
         self.sky_pipeline = sky;
-        (self.pipeline, self.detailed_pipeline) = pipelines;
+        self.plain_pipelines = pipelines;
         match pictures {
             Some((shader, pipelines)) => {
                 self.picture_shader = Some(shader);
@@ -3311,13 +3391,13 @@ impl VoxelRenderer {
                 );
                 // (Only the faces the map keeps, the backs of things for the sun and the fronts for the sky: the others are not kept, and are not worth the vertices.)
                 let toward_light = planned.basis.toward_sun;
-                let pipelines = match (kind, cutout_pipelines) {
-                    (MapKind::Sun, None) => &self.shadow_pipelines,
-                    (MapKind::Sky, None) => &self.sky_pipelines,
-                    (MapKind::Sun, Some((sun, _))) => sun,
-                    (MapKind::Sky, Some((_, sky))) => sky,
+                let (holes, solid) = match (kind, cutout_pipelines) {
+                    (MapKind::Sun, None) => (&self.shadow_pipelines, &self.shadow_pipelines),
+                    (MapKind::Sky, None) => (&self.sky_pipelines, &self.sky_pipelines),
+                    (MapKind::Sun, Some((sun, _))) => (&sun.holes, &sun.solid),
+                    (MapKind::Sky, Some((_, sky))) => (&sky.holes, &sky.solid),
                 };
-                pass.set_pipeline(&pipelines.quads);
+                let mut bound = None;
                 for &caster in &planned.casters {
                     let mesh = self.mesh(drawables[caster].mesh);
                     let Some(quads) = &mesh.quads else {
@@ -3334,12 +3414,16 @@ impl VoxelRenderer {
                         &self.placements.bind_group,
                         &[placement_offset(caster)],
                     );
+                    if bound != Some(mesh.cuts_holes) {
+                        bound = Some(mesh.cuts_holes);
+                        pass.set_pipeline(&if mesh.cuts_holes { holes } else { solid }.quads);
+                    }
                     pass.set_vertex_buffer(0, quads.slice(..));
                     for range in ranges {
                         pass.draw_indexed(0..6, 0, range);
                     }
                 }
-                pass.set_pipeline(&pipelines.detailed);
+                let mut bound = None;
                 for &caster in &planned.casters {
                     let mesh = self.mesh(drawables[caster].mesh);
                     let Some(detailed) = &mesh.detailed else {
@@ -3356,6 +3440,10 @@ impl VoxelRenderer {
                         &self.placements.bind_group,
                         &[placement_offset(caster)],
                     );
+                    if bound != Some(mesh.cuts_holes) {
+                        bound = Some(mesh.cuts_holes);
+                        pass.set_pipeline(&if mesh.cuts_holes { holes } else { solid }.detailed);
+                    }
                     pass.set_vertex_buffer(0, detailed.slice(..));
                     for range in ranges {
                         pass.draw_indexed(0..6, 0, range);
@@ -3401,25 +3489,38 @@ impl VoxelRenderer {
             }
             // (With no distance, or no picture on any block, the pipelines that read no picture: they are cheaper, by about a tenth of a frame on an integrated GPU. And while
             // nothing is traced, the ones that have no walk of the sun's ray in them.)
-            let (whole_pipeline, detailed_pipeline) = match (&self.contact, tracing) {
+            let pipelines = match (&self.contact, tracing) {
                 (Some(contact), true) => {
                     pass.set_bind_group(2, contact.bind_group_ref(), &[]);
-                    let (whole, detailed) = contact.pipelines(with_pictures, walk);
-                    (whole, detailed)
+                    contact.pipelines(with_pictures, walk)
                 }
                 _ => match &self.picture_pipelines {
-                    Some((whole, detailed)) if with_pictures => (whole, detailed),
-                    _ => (&self.pipeline, &self.detailed_pipeline),
+                    Some(pictures) if with_pictures => pictures,
+                    _ => &self.plain_pipelines,
                 },
+            };
+            // (Each mesh is drawn with the pipelines that suit it, in the order the meshes have all the same: where two faces meet at the same depth, which is drawn first
+            // says which is seen.)
+            let mut bound = None;
+            let mut bind = |pass: &mut wgpu::RenderPass<'_>, detailed: bool, cuts_holes: bool| {
+                if bound != Some((detailed, cuts_holes)) {
+                    bound = Some((detailed, cuts_holes));
+                    let (whole_pipeline, detailed_pipeline) = pipelines.of(cuts_holes);
+                    pass.set_pipeline(if detailed {
+                        detailed_pipeline
+                    } else {
+                        whole_pipeline
+                    });
+                }
             };
             // (Only the faces of a brick that can look at the camera: the others are quads the rasteriser would throw away, after the vertex shader had run on all four of their
             // corners. The avatars and boxes are few and are drawn whole.)
-            pass.set_pipeline(whole_pipeline);
             for &index in &visible {
                 let brick = self.mesh(drawables[index].mesh);
                 let Some(quads) = &brick.quads else {
                     continue;
                 };
+                bind(&mut pass, false, brick.cuts_holes);
                 pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
                 pass.set_vertex_buffer(0, quads.slice(..));
                 looking_away_skipped += draw_quads_facing(
@@ -3429,12 +3530,12 @@ impl VoxelRenderer {
                 );
             }
             // The bricks that have blocks that do not fill their cells, with the other pipeline.
-            pass.set_pipeline(detailed_pipeline);
             for &index in &visible {
                 let brick = self.mesh(drawables[index].mesh);
                 let Some(detailed) = &brick.detailed else {
                     continue;
                 };
+                bind(&mut pass, true, brick.cuts_holes);
                 pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
                 pass.set_vertex_buffer(0, detailed.slice(..));
                 looking_away_skipped += draw_quads_facing(
@@ -3443,12 +3544,12 @@ impl VoxelRenderer {
                     seen_from(skip_faces_looking_away, along, &drawables[index].placement),
                 );
             }
-            pass.set_pipeline(whole_pipeline);
             for &index in &visible_avatars {
                 let mesh = self.mesh(drawables[index].mesh);
                 let Some(quads) = &mesh.quads else {
                     continue;
                 };
+                bind(&mut pass, false, mesh.cuts_holes);
                 pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
                 pass.set_vertex_buffer(0, quads.slice(..));
                 pass.draw_indexed(0..6, 0, 0..mesh.quad_count);
@@ -3460,16 +3561,17 @@ impl VoxelRenderer {
                 let Some(quads) = &mesh.quads else {
                     continue;
                 };
+                bind(&mut pass, false, mesh.cuts_holes);
                 pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
                 pass.set_vertex_buffer(0, quads.slice(..));
                 pass.draw_indexed(0..6, 0, 0..mesh.quad_count);
             }
-            pass.set_pipeline(detailed_pipeline);
             for &index in &visible_boxes {
                 let mesh = self.mesh(drawables[index].mesh);
                 let Some(detailed) = &mesh.detailed else {
                     continue;
                 };
+                bind(&mut pass, true, mesh.cuts_holes);
                 pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
                 pass.set_vertex_buffer(0, detailed.slice(..));
                 pass.draw_indexed(0..6, 0, 0..mesh.detailed_count);
@@ -4011,8 +4113,59 @@ pub(crate) fn voxel_shader(
     })
 }
 
+/// The statement of `voxel.wgsl` that leaves out the pixels of holes, as it is written there.
+const HOLE_STATEMENT: &str = "discard; // (Left out of the shader of the meshes with no holes.)";
+
+/// The pipelines of one kind of voxel shader, for whole-cell quads and for detailed ones. A shader that can leave a pixel out keeps a GPU from rejecting what is hidden
+/// before it shades it, so meshes with no block that cuts holes are drawn with one that cannot: in a world with leaves and glass among its blocks, 27 percent of a frame
+/// on an integrated AMD GPU. A shader that reads no picture cuts no holes (its albedo has no alpha), and has only the pipelines that cannot.
+#[derive(Debug)]
+pub(crate) struct VoxelPipelines {
+    solid: (wgpu::RenderPipeline, wgpu::RenderPipeline),
+    holes: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+}
+
+impl VoxelPipelines {
+    /// The pipelines of the kind of shader `with_pictures` and `walk` say, with `shading`; `shader` is its module as [`voxel_shader`] makes it.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        pipeline_layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        color_format: wgpu::TextureFormat,
+        with_pictures: bool,
+        walk: SunWalk,
+        shading: &Shading,
+    ) -> Self {
+        // (The same text but for the one statement, and not a line of it moves: a shader pack's errors are told by their lines.)
+        let source = voxel_source(with_pictures, walk, shading).replacen(HOLE_STATEMENT, "", 1);
+        let without_holes = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("voxel shader without holes"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        Self {
+            solid: voxel_pipelines(device, pipeline_layout, &without_holes, color_format),
+            holes: with_pictures
+                .then(|| voxel_pipelines(device, pipeline_layout, shader, color_format)),
+        }
+    }
+
+    /// The pipelines (whole-cell, detailed) that draw a mesh with a block that cuts holes, or one with none.
+    pub(crate) fn of(&self, cuts_holes: bool) -> &(wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        match &self.holes {
+            Some(holes) if cuts_holes => holes,
+            _ => &self.solid,
+        }
+    }
+}
+
+/// The shadow pipelines of one kind of map in a world with blocks that cut holes: for the meshes with holes, and for those with none.
+struct CutoutShadows {
+    holes: ShadowPipelines,
+    solid: ShadowPipelines,
+}
+
 /// The pipeline for the bricks' whole-cell quads and the one for their detailed ones, made with `shader`.
-pub(crate) fn voxel_pipelines(
+fn voxel_pipelines(
     device: &wgpu::Device,
     pipeline_layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,

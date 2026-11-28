@@ -540,7 +540,7 @@ fn fragment_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // A pixel where the picture of a block that cuts holes is clear (a hole in leaves, in a pane of glass) is not drawn: what is behind it shows. (The shadow maps
     // leave the same pixels out: `shadow_cutout_fragment` in `pictures_on.wgsl`.)
     if (picture.a < 0.5) {
-        discard;
+        discard; // (Left out of the shader of the meshes with no holes.)
     }
     // What the walk of the sun's ray finds, alone, when it is asked to be shown (`contact_debug` is in `contact_off.wgsl` or `contact_on.wgsl`, whichever the pipeline is made with).
     let debug = contact_debug(in);

@@ -2949,10 +2949,11 @@ fn shadow_failures(
     camera_cells: [f64; 3],
     probes: &[Probe],
 ) -> (Vec<String>, usize) {
+    // (Taken once two frames agree: an integrated AMD GPU through DX12 drops pixels from the first frames of a fresh renderer (`docs/test-flakes.md`).)
     renderer.set_atmosphere(shadow_atmosphere(level, sun, false));
-    let off = render(renderer, camera);
+    let off = settled(renderer, camera);
     renderer.set_atmosphere(shadow_atmosphere(level, sun, true));
-    let on = render(renderer, camera);
+    let on = settled(renderer, camera);
     let mut failures = Vec::new();
     let mut seen = 0;
     for &(cells, shadowed) in probes {
@@ -5620,6 +5621,44 @@ fn in_the_modes_that_cut_holes_the_clear_pixels_show_what_is_behind_and_an_opaqu
         assert!(
             !is_sky(at_right) && !is_green(at_right) && at_right[..3].iter().all(|&part| part < 40),
             "{name}: an opaque block has no holes: {at_right:?}"
+        );
+    }
+}
+
+/// Meshes with no block that cuts holes are drawn by shaders that leave no pixel out; which those are is said by the palette, which may change after a mesh is uploaded
+/// (a data pack read again).
+#[test]
+fn a_mesh_uploaded_before_the_palette_made_its_block_cut_holes_is_drawn_with_them() {
+    for context in contexts() {
+        let name = adapter_name(&context);
+        let opaque = half_clear_table(Transparency::Opaque);
+        let mut renderer = renderer_with_half_clear(&context, &opaque);
+        let mut blocks = vec![([16, 16, 16], 1, 0)];
+        for wall_x in 12..21 {
+            for y in 12..21 {
+                blocks.push(([wall_x, y, 14], 2, 0));
+            }
+        }
+        place_blocks_in(&mut renderer, &opaque, ORIGIN_BRICK, &blocks, None);
+        let camera = camera_aimed_at([16.75, 16.5, 30.0], [16.75, 16.5, 17.0]);
+        let before = pixel(&settled(&mut renderer, &camera), SIZE / 2, SIZE / 2);
+        assert!(!is_green(before), "{name}: no holes yet: {before:?}");
+        // The palette is given again, and now the block cuts holes; the mesh is the one that was uploaded.
+        let leaves = half_clear_table(Transparency::Leaves);
+        let picture = half_clear_picture();
+        renderer.set_palette_with_pictures(
+            &leaves.palette(),
+            &leaves.palette_pictures(),
+            &[PictureSize {
+                size: 8,
+                tiles: vec![&picture],
+                ..PictureSize::default()
+            }],
+        );
+        let after = pixel(&settled(&mut renderer, &camera), SIZE / 2, SIZE / 2);
+        assert!(
+            is_green(after),
+            "{name}: the clear half shows the wall behind: {after:?}"
         );
     }
 }

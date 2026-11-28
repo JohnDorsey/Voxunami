@@ -13,7 +13,7 @@ use crate::occupancy_volume::{
 };
 use crate::shader_pack::Shading;
 use crate::sun_boxes::{MAXIMUM_SUN_BOXES, SunBoxUniform};
-use crate::voxel_renderer::{SunWalk, voxel_pipelines, voxel_shader};
+use crate::voxel_renderer::{SunWalk, VoxelPipelines, voxel_shader};
 
 /// Where a window is, as the shader has it (`Window` in `volume_table.wgsl`).
 #[repr(C)]
@@ -73,7 +73,7 @@ pub(crate) struct ContactGpu {
     shaders: [Option<wgpu::ShaderModule>; 18],
     /// What the shaders are made with besides the engine's text: the pack's lighting, how the shaders with pictures draw their relief, and the values of the settings.
     shading: Shading,
-    pipelines: [Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 18],
+    pipelines: [Option<VoxelPipelines>; 18],
 }
 
 fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -380,7 +380,15 @@ impl ContactGpu {
         } else {
             &self.pipeline_layout
         };
-        self.pipelines[index] = Some(voxel_pipelines(device, layout, shader, color_format));
+        self.pipelines[index] = Some(VoxelPipelines::new(
+            device,
+            layout,
+            shader,
+            color_format,
+            with_pictures,
+            walk,
+            &self.shading,
+        ));
     }
 
     /// The number of the kind of shader: with the pictures or without, and what of the walk it has.
@@ -402,11 +410,7 @@ impl ContactGpu {
     }
 
     /// The pipelines of the variant with the walk; `ensure_pipelines` has made them.
-    pub(crate) fn pipelines(
-        &self,
-        with_pictures: bool,
-        walk: SunWalk,
-    ) -> &(wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    pub(crate) fn pipelines(&self, with_pictures: bool, walk: SunWalk) -> &VoxelPipelines {
         self.pipelines[Self::kind(with_pictures, walk)]
             .as_ref()
             .expect("the pipelines of the walk were made before they are used")

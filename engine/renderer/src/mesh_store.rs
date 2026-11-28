@@ -26,6 +26,11 @@ impl<K, V> Default for MeshStore<K, V> {
 }
 
 impl<K: Hash + Eq + Copy, V> MeshStore<K, V> {
+    /// Every mesh held, drawn or hidden.
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.drawn.values_mut().chain(self.hidden.values_mut())
+    }
+
     /// Puts a mesh in the store: a mesh that is there is replaced where it is (drawn or hidden, whatever `new_is_drawn` says), and one that is not is drawn if `new_is_drawn`
     /// and hidden if not. Whether the draw list changed.
     pub(crate) fn put(&mut self, key: K, value: V, new_is_drawn: bool) -> bool {
