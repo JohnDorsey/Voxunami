@@ -36,7 +36,7 @@ use voxunami_cave::content::{
     CaveContent, dev_axle_joint_id, dev_ball_joint_id, dev_command_seat_id, dev_hinge_joint_id,
     dev_rocket_engine_id,
 };
-use voxunami_cave::game::{Cave, request_block, request_block_with_state};
+use voxunami_cave::game::{Cave, request_block};
 use voxunami_cave::placement::turn_carrying;
 use voxunami_eels::game::Eels;
 use world_storage::MemoryShipFiles;
@@ -630,63 +630,88 @@ const DECK: i128 = 140;
 fn ships_and_joints() {
     use KeyCode::*;
     let mut world = World::<Cave>::new(8, [16.5, (DECK + 3) as f64, 16.5], 0.0, -45.0);
-    world.command("/fly");
     let content = CaveContent::new();
-    let seat = dev_command_seat_id().to_string();
-    let engine = dev_rocket_engine_id().to_string();
+    let registries = content.registries();
+    let blocks = registries[0].1;
+    let seat = blocks.raw_id_of(&dev_command_seat_id()).expect("seat");
+    let engine = blocks.raw_id_of(&dev_rocket_engine_id()).expect("engine");
     let down: u32 = turn_carrying(FaceDirection::PositiveY, FaceDirection::NegativeY)
         .index()
         .into();
-    // A deck with a seat and engines, built block by block as a player would.
-    for x in 12..20 {
-        for z in 8..16 {
-            request_block(
-                &mut world.player.session,
-                VoxelCoordinate::new(x, DECK, z),
-                "base_blocks:stone",
-            );
+    let (stone, wood) = (content.blocks.stone, content.blocks.wood);
+    let channel = content.block_channel();
+    let orientation = content.orientation_channel();
+    // (As a test of flying makes it: a deck with a command seat and four engines under its corners, held until its pilot sits.)
+    world.act(move |server| {
+        let grid = server
+            .create_grid(LevelIndex::MAIN, pose(12.0, DECK as f64, 8.0))
+            .expect("a ship");
+        server.set_grid_held(grid, true).expect("held");
+        let mut view = server.grid(grid).expect("the ship");
+        for x in 0..8 {
+            for z in 0..8 {
+                view.set(channel, VoxelCoordinate::new(x, 0, z), stone)
+                    .expect("a block");
+            }
         }
-        world.run(0.2);
-    }
-    request_block(
-        &mut world.player.session,
-        VoxelCoordinate::new(15, DECK + 1, 11),
-        &seat,
-    );
-    for (x, z) in [(13, 9), (18, 9), (13, 14), (18, 14)] {
-        request_block_with_state(
-            &mut world.player.session,
-            VoxelCoordinate::new(x, DECK - 1, z),
-            &engine,
-            down,
-        );
-    }
-    world.run(1.0);
-    world.command("/tp 16 144 20");
-    world.look(0.0, -50.0);
-    world.command("/ship create");
-    world.command("/ship create all");
-    world.command("/ship hold on");
+        view.set(channel, VoxelCoordinate::new(3, 1, 3), seat)
+            .expect("the seat");
+        for (x, z) in [(1, 1), (6, 1), (1, 6), (6, 6)] {
+            let at = VoxelCoordinate::new(x, -1, z);
+            view.set(channel, at, engine).expect("an engine");
+            view.set(orientation, at, down).expect("turned down");
+        }
+    });
+    world.command("/tp 16.5 141.5 11.5");
     world.run(2.0);
-    world.command("/fly");
-    world.run(2.0);
-    world.look(0.0, -60.0);
+    world.look(90.0, -32.0);
     world.command("/ship sit");
-    world.command("/ship hold off");
+    world.act(|server| {
+        let ships: Vec<GridId> = server
+            .data()
+            .grids()
+            .iter()
+            .filter(|(_, grid)| grid.terrain.is_none())
+            .map(|(id, _)| id)
+            .collect();
+        for ship in ships {
+            let _ = server.set_grid_held(ship, false);
+            let _ = server.set_grid_velocity(ship, [0.0, 25.0, 0.0], [0.0; 3]);
+        }
+    });
     world.run_holding(3.0, &[ShiftLeft]);
     world.run_looking(3.0, &[ShiftLeft, KeyW], 0.5, 0.0);
     world.run_looking(3.0, &[KeyA, KeyQ], -0.5, 0.1);
     world.run_holding(2.0, &[KeyD, KeyS, KeyE]);
     world.run_holding(2.0, &[ControlLeft]);
+    world.press(KeyM);
+    world.run(2.0);
+    world.press(Tab);
+    world.run(1.0);
+    world.press(KeyM);
     world.press(KeyU);
     world.run(2.0);
-    world.command("/ship hold on");
+    // A raft in the air, made a ship of by a command, held and let go.
+    world.act(move |server| {
+        let root = GridId::root(LevelIndex::MAIN);
+        let mut view = server.grid(root).expect("the level");
+        for x in 40..45 {
+            for z in 20..25 {
+                view.set(channel, VoxelCoordinate::new(x, 150, z), stone)
+                    .expect("a block");
+            }
+        }
+    });
     world.command("/fly");
+    world.command("/tp 42.5 154 22.5");
+    world.look(0.0, -89.0);
+    world.command("/ship create");
+    world.command("/ship hold on");
+    world.run(1.0);
+    world.command("/ship hold off");
+    world.run(3.0);
 
     // Rafts and walls that fall on the ground and each other.
-    let stone = content.blocks.stone;
-    let wood = content.blocks.wood;
-    let channel = content.block_channel();
     world.act(move |server| {
         for (index, size) in [3_i128, 5, 4, 6].into_iter().enumerate() {
             let grid = server
@@ -712,15 +737,12 @@ fn ships_and_joints() {
     world.run(6.0);
 
     // Pairs of cars with joint ends of the three kinds, facing each other and weightless, to couple.
-    let registries = content.registries();
-    let blocks = registries[0].1;
     let ends = [
         dev_ball_joint_id(),
         dev_hinge_joint_id(),
         dev_axle_joint_id(),
     ]
     .map(|id| blocks.raw_id_of(&id).expect("registered"));
-    let orientation = content.orientation_channel();
     for (index, end) in ends.into_iter().enumerate() {
         let z = 80 + index as i128 * 12;
         world.act(move |server| {
@@ -825,9 +847,9 @@ fn levels_light_and_fire() {
     world.run(4.0);
     world.command("/light classic");
     world.command("/level list");
-    world.command("/level go cave:mini_cosmos");
+    world.command("/level go voxunami_cave:mini_cosmos");
     world.run_looking(5.0, &[KeyW, ControlLeft], 2.0, 0.1);
-    world.command("/level go cave:overworld");
+    world.command("/level go voxunami_cave:overworld");
     world.command("/gamemode survival");
     world.look(0.0, -60.0);
     for _ in 0..6 {
@@ -860,7 +882,6 @@ fn eels() {
 fn merge_2048() {
     use KeyCode::*;
     let mut world = World::<Game2048>::new(6, [8.0, 12.0, 24.0], 0.0, -20.0);
-    world.command("/fly");
     for turn in 0..24 {
         world.look((turn * 37 % 360) as f64, -((10 + turn * 7 % 60) as f64));
         world.press([Digit1, Digit2, Digit3][turn % 3]);
