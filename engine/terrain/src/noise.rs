@@ -49,7 +49,13 @@ pub fn lattice_hash(seed: u64, x: i128, y: i128, z: i128) -> u64 {
 /// hash, without the wide arithmetic (which makes a hash three times as slow, and a voxel takes dozens).
 #[inline]
 pub fn lattice_hash_narrow(seed: u64, x: i64, y: i64, z: i64) -> u64 {
-    let mut hash = mix(seed);
+    hash_from(mix(seed), x, y, z)
+}
+
+/// [`lattice_hash_narrow`] from `mixed`, the seed already mixed: a noise mixes the seed of each of its octaves once, not at every corner.
+#[inline]
+fn hash_from(mixed: u64, x: i64, y: i64, z: i64) -> u64 {
+    let mut hash = mixed;
     for component in [x, y, z] {
         hash = mix(hash ^ component as u64);
     }
@@ -63,6 +69,7 @@ pub fn lattice_value(seed: u64, x: i128, y: i128, z: i128) -> f64 {
 }
 
 /// [`lattice_value`] for a point whose coordinates all fit an `i64` (see [`lattice_hash_narrow`]).
+#[cfg(test)]
 #[inline]
 pub fn lattice_value_narrow(seed: u64, x: i64, y: i64, z: i64) -> f64 {
     value_of_hash(lattice_hash_narrow(seed, x, y, z))
@@ -92,12 +99,19 @@ pub struct Octave {
     pub amplitude: f64,
 }
 
+/// The seed of octave `index` of a noise of `seed`.
+fn octave_seed(seed: u64, index: usize) -> u64 {
+    mix(seed ^ (index as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93))
+}
+
 /// A sum of octaves of value noise.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FractalNoise {
     seed: u64,
     dimensionality: Dimensionality,
     octaves: Vec<Octave>,
+    /// For each octave, its seed already mixed as the lattice hash begins ([`hash_from`]).
+    mixed_seeds: Vec<u64>,
 }
 
 impl FractalNoise {
@@ -114,10 +128,14 @@ impl FractalNoise {
                 "octave amplitude must not be negative"
             );
         }
+        let mixed_seeds = (0..octaves.len())
+            .map(|index| mix(octave_seed(seed, index)))
+            .collect();
         Self {
             seed,
             dimensionality,
             octaves,
+            mixed_seeds,
         }
     }
 
@@ -162,7 +180,7 @@ impl FractalNoise {
     }
 
     fn octave_seed(&self, index: usize) -> u64 {
-        mix(self.seed ^ (index as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93))
+        octave_seed(self.seed, index)
     }
 
     pub fn sample(&self, position: VoxelCoordinate, footprint: LevelOfDetail) -> f64 {
@@ -172,14 +190,18 @@ impl FractalNoise {
         let mut total = 0.0;
         for (index, octave) in self.octaves.iter().enumerate() {
             if Self::keeps(octave, footprint) {
-                let seed = self.octave_seed(index);
                 let unit = match narrow {
-                    Some(narrow) => {
-                        narrow.octave(seed, octave.wavelength_log2, self.dimensionality)
-                    }
-                    None => {
-                        sample_octave(seed, octave.wavelength_log2, self.dimensionality, position)
-                    }
+                    Some(narrow) => narrow.octave(
+                        self.mixed_seeds[index],
+                        octave.wavelength_log2,
+                        self.dimensionality,
+                    ),
+                    None => sample_octave(
+                        self.octave_seed(index),
+                        octave.wavelength_log2,
+                        self.dimensionality,
+                        position,
+                    ),
                 };
                 total += octave.amplitude * unit;
             }
@@ -190,9 +212,11 @@ impl FractalNoise {
     /// An empty cache for [`FractalNoise::sample_with`] of this noise.
     pub fn cache(&self) -> NoiseCache {
         NoiseCache {
-            octaves: (0..self.octaves.len())
-                .map(|index| OctaveCache {
-                    seed: self.octave_seed(index),
+            octaves: self
+                .mixed_seeds
+                .iter()
+                .map(|&mixed| OctaveCache {
+                    mixed,
                     cells: [EMPTY_CELL; 8],
                     corners: [[0.0; 8]; 8],
                 })
@@ -290,6 +314,129 @@ impl FractalNoise {
     }
 }
 
+/// The most lattice points an octave's tile holds: an octave that would need more over the rectangle is worked out sample by sample.
+const LARGEST_TILE: u64 = 1 << 13;
+
+/// The values at the lattice points of the octaves of a planar noise over a rectangle of positions, each worked out when first asked for and kept, for many samples in one
+/// small area ([`FractalNoise::sample_in`]): the places on a heightmap that the columns of a coarse node read ask for the same corners again and again. Made by
+/// [`FractalNoise::tiles`] of the noise.
+#[derive(Clone, Debug)]
+pub struct PlanarTiles {
+    octaves: Vec<Option<Tile>>,
+}
+
+/// One octave's lattice values over the rectangle, row after row of `width` along x.
+#[derive(Clone, Debug)]
+struct Tile {
+    first_x: i64,
+    first_z: i64,
+    width: u64,
+    depth: u64,
+    /// Not a number: not worked out yet (a value is in `[-1, 1)`).
+    values: Box<[f64]>,
+}
+
+impl Tile {
+    /// The value at a lattice point of the rectangle.
+    #[inline]
+    fn value(&mut self, mixed: u64, cell_x: i64, cell_z: i64, at: usize) -> f64 {
+        let held = self.values[at];
+        if !held.is_nan() {
+            return held;
+        }
+        let value = value_of_hash(hash_from(mixed, cell_x, 0, cell_z));
+        self.values[at] = value;
+        value
+    }
+}
+
+impl FractalNoise {
+    /// Tiles for samples of a planar noise whose x and z lie from `low` to `high` (both included) at `footprint`. Empty for a volumetric noise.
+    pub fn tiles(&self, low: [i64; 2], high: [i64; 2], footprint: LevelOfDetail) -> PlanarTiles {
+        let octaves = self
+            .octaves
+            .iter()
+            .map(|octave| {
+                if self.dimensionality != Dimensionality::Planar || !Self::keeps(octave, footprint)
+                {
+                    return None;
+                }
+                let shift = octave.wavelength_log2;
+                let (first_x, first_z) = (low[0] >> shift, low[1] >> shift);
+                // (The lattice points of the cells, and of the cells beyond.)
+                let width = u64::try_from((high[0] >> shift).checked_sub(first_x)?).ok()? + 2;
+                let depth = u64::try_from((high[1] >> shift).checked_sub(first_z)?).ok()? + 2;
+                let points = width
+                    .checked_mul(depth)
+                    .filter(|&points| points <= LARGEST_TILE)?;
+                Some(Tile {
+                    first_x,
+                    first_z,
+                    width,
+                    depth,
+                    values: vec![f64::NAN; points as usize].into_boxed_slice(),
+                })
+            })
+            .collect();
+        PlanarTiles { octaves }
+    }
+
+    /// [`FractalNoise::sample`], the same value to the bit, with the lattice values of `tiles` (of this noise) where they hold the sample's cell.
+    pub fn sample_in(
+        &self,
+        position: VoxelCoordinate,
+        footprint: LevelOfDetail,
+        tiles: &mut PlanarTiles,
+    ) -> f64 {
+        debug_assert_eq!(tiles.octaves.len(), self.octaves.len());
+        let Some(narrow) = NarrowPosition::of(position) else {
+            return self.sample(position, footprint);
+        };
+        let [x, _, z] = narrow.coordinates;
+        let mut total = 0.0;
+        for ((octave, &mixed), tile) in self
+            .octaves
+            .iter()
+            .zip(&self.mixed_seeds)
+            .zip(&mut tiles.octaves)
+        {
+            if !Self::keeps(octave, footprint) {
+                continue;
+            }
+            let shift = octave.wavelength_log2;
+            let unit = match tile {
+                Some(tile) => {
+                    let (cell_x, fraction_x) = split_axis_narrow(x, shift);
+                    let (cell_z, fraction_z) = split_axis_narrow(z, shift);
+                    // (Wrapping: a cell before the first is far beyond the width.)
+                    let across = cell_x.wrapping_sub(tile.first_x) as u64;
+                    let along = cell_z.wrapping_sub(tile.first_z) as u64;
+                    if across < tile.width - 1 && along < tile.depth - 1 {
+                        let at = (along * tile.width + across) as usize;
+                        let next_row = tile.width as usize;
+                        let corners = [
+                            tile.value(mixed, cell_x, cell_z, at),
+                            tile.value(mixed, cell_x + 1, cell_z, at + 1),
+                            tile.value(mixed, cell_x, cell_z + 1, at + next_row),
+                            tile.value(mixed, cell_x + 1, cell_z + 1, at + next_row + 1),
+                        ];
+                        blend_corners(
+                            Dimensionality::Planar,
+                            [fraction_x, 0.0, fraction_z],
+                            |dx, _, dz| corners[(dx + 2 * dz) as usize],
+                        )
+                    } else {
+                        narrow.octave(mixed, shift, self.dimensionality)
+                    }
+                }
+                None => narrow.octave(mixed, shift, self.dimensionality),
+            };
+            total += octave.amplitude * unit;
+        }
+        total
+    }
+}
+
 /// What [`FractalNoise::sample_with`] keeps from one sample to the next, for one noise.
 #[derive(Clone, Debug)]
 pub struct NoiseCache {
@@ -303,7 +450,8 @@ const EMPTY_CELL: [i64; 3] = [i64::MIN; 3];
 /// each once), and the values at their corners, numbered `dx + 2 dy + 4 dz`.
 #[derive(Clone, Debug)]
 struct OctaveCache {
-    seed: u64,
+    /// The octave's seed, mixed ([`hash_from`]).
+    mixed: u64,
     cells: [[i64; 3]; 8],
     corners: [[f64; 8]; 8],
 }
@@ -350,7 +498,7 @@ impl OctaveCache {
             for dy in 0..along_y {
                 for dx in 0..2i64 {
                     self.corners[slot][(dx + 2 * dy + 4 * dz) as usize] =
-                        lattice_value_narrow(self.seed, cell_x + dx, cell_y + dy, cell_z + dz);
+                        value_of_hash(hash_from(self.mixed, cell_x + dx, cell_y + dy, cell_z + dz));
                 }
             }
         }
@@ -430,9 +578,9 @@ impl NarrowPosition {
         })
     }
 
-    /// [`sample_octave`] of this position, in 64-bit arithmetic: the same value to the bit.
+    /// [`sample_octave`] of this position, in 64-bit arithmetic, of the seed `mixed` ([`hash_from`]): the same value to the bit.
     #[inline]
-    fn octave(self, seed: u64, wavelength_log2: u8, dimensionality: Dimensionality) -> f64 {
+    fn octave(self, mixed: u64, wavelength_log2: u8, dimensionality: Dimensionality) -> f64 {
         let [x, y, z] = self.coordinates;
         let (cell_x, fraction_x) = split_axis_narrow(x, wavelength_log2);
         let (cell_z, fraction_z) = split_axis_narrow(z, wavelength_log2);
@@ -443,7 +591,7 @@ impl NarrowPosition {
         blend_corners(
             dimensionality,
             [fraction_x, fraction_y, fraction_z],
-            |dx, dy, dz| lattice_value_narrow(seed, cell_x + dx, cell_y + dy, cell_z + dz),
+            |dx, dy, dz| value_of_hash(hash_from(mixed, cell_x + dx, cell_y + dy, cell_z + dz)),
         )
     }
 }
@@ -643,6 +791,59 @@ mod tests {
     /// Float rounding in the blend may exceed a bound by a few ulps.
     const TOLERANCE: f64 = 1e-9;
 
+    proptest! {
+        /// Inside and outside the rectangle the tiles were made for, at every footprint, and with rectangles too wide for the finer octaves' tiles.
+        #[test]
+        fn a_sample_with_lattice_tiles_is_the_sample_without_them(
+            seed in any::<u64>(),
+            low in [-100_000i64..100_000, -100_000i64..100_000],
+            size in [1i64..3000, 1i64..3000],
+            positions in proptest::collection::vec((-2000i64..5000, -2000i64..5000), 100),
+            detail in 0u8..12,
+        ) {
+            let noise = FractalNoise::standard(seed, Dimensionality::Planar, 10, 9, 160.0, 0.5);
+            let footprint = level(detail);
+            let mut tiles = noise.tiles(low, [low[0] + size[0], low[1] + size[1]], footprint);
+            for (across, along) in positions {
+                let position = voxel(i128::from(low[0] + across), 7, i128::from(low[1] + along));
+                // (Twice: the second time every value is kept already.)
+                for _ in 0..2 {
+                    prop_assert_eq!(
+                        noise.sample_in(position, footprint, &mut tiles).to_bits(),
+                        noise.sample(position, footprint).to_bits(),
+                        "at {:?}", position
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sample_with_tiles_is_right_for_rectangles_at_the_ends_of_the_coordinates_and_for_empty_ones()
+     {
+        let noise = FractalNoise::standard(5, Dimensionality::Planar, 10, 9, 160.0, 0.5);
+        let edge = 1i64 << 62;
+        for (low, high) in [
+            ([i64::MIN, i64::MIN], [i64::MAX, i64::MAX]),
+            ([edge - 100, -edge], [edge - 1, -edge + 100]),
+            ([0, 0], [-1, -1]),
+        ] {
+            let mut tiles = noise.tiles(low, high, level(0));
+            for position in [
+                voxel(0, 0, 0),
+                voxel(i128::from(edge) - 1, 3, -i128::from(edge)),
+                voxel(1 << 100, 0, -(1 << 100)),
+                voxel(-5, 0, 99),
+            ] {
+                assert_eq!(
+                    noise.sample_in(position, level(0), &mut tiles).to_bits(),
+                    noise.sample(position, level(0)).to_bits(),
+                    "at {position:?} over {low:?} to {high:?}"
+                );
+            }
+        }
+    }
+
     /// Every voxel of a box around cell borders at the origin, in order, with one cache: the cells are filled, used and evicted as a brick does it.
     #[test]
     fn a_cache_walked_over_a_brick_at_the_borders_of_cells_gives_every_sample_to_the_bit() {
@@ -700,7 +901,8 @@ mod tests {
             let position = VoxelCoordinate::new(x, y, z);
             if let Some(narrow) = NarrowPosition::of(position) {
                 prop_assert_eq!(
-                    narrow.octave(seed, wavelength_log2, dimensionality).to_bits(),
+                    // (The narrow path takes the seed already mixed.)
+                    narrow.octave(mix(seed), wavelength_log2, dimensionality).to_bits(),
                     sample_octave(seed, wavelength_log2, dimensionality, position).to_bits()
                 );
             } else {

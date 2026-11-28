@@ -25,7 +25,7 @@ use voxel_space::{
 
 use terrain::Interval;
 use terrain::{DensityField, Sampler, ShellCaves};
-use terrain::{Dimensionality, FractalNoise, NoiseCache, mix};
+use terrain::{Dimensionality, FractalNoise, NoiseCache, PlanarTiles, mix};
 use terrain::{SURFACE_LAYER_DEPTH, SolidBall, SurfaceLayers, TerrainGenerator};
 
 /// Voxels along an edge of the blocks a brick's bounds are asked about before its voxels (see `generate_brick`).
@@ -226,6 +226,12 @@ impl PlanetGround {
     fn blend_weights(position: [f64; 3], distance: f64) -> [f64; 3] {
         let shares = position.map(|component| component.abs() / distance);
         let greatest = shares[0].max(shares[1]).max(shares[2]);
+        // Away from the seams one face counts, with a weight of one to the bit (its weight over the square root of its own square is exactly one), and most voxels are there:
+        // no weights to work out.
+        let counts = shares.map(|share| share > greatest - BLEND_BAND);
+        if u8::from(counts[0]) + u8::from(counts[1]) + u8::from(counts[2]) == 1 {
+            return counts.map(|counts| if counts { 1.0 } else { 0.0 });
+        }
         let weights = shares.map(|share| {
             let nearness = ((share - (greatest - BLEND_BAND)) / BLEND_BAND).clamp(0.0, 1.0);
             nearness * nearness * (3.0 - 2.0 * nearness)
@@ -476,6 +482,67 @@ impl HeightsRead {
             };
         }
         slot.height
+    }
+}
+
+/// The heights of the ground over a region of space, with the lattice values of the faces' noise that the region reads kept ([`PlanarTiles`]): to the bit what
+/// [`PlanetGround::height`] gives anywhere, and far faster for the many places of a coarse node.
+pub(crate) struct RegionHeights<'ground> {
+    ground: &'ground PlanetGround,
+    /// The lowest and highest places asked about: what the faces' tiles are made to cover (a place outside is still right, only slower).
+    corners: ([f64; 3], [f64; 3]),
+    footprint: LevelOfDetail,
+    /// Made when a face is first asked.
+    faces: [Option<PlanarTiles>; 6],
+}
+
+impl<'ground> RegionHeights<'ground> {
+    pub(crate) fn new(
+        ground: &'ground PlanetGround,
+        corners: ([f64; 3], [f64; 3]),
+        footprint: LevelOfDetail,
+    ) -> Self {
+        Self {
+            ground,
+            corners,
+            footprint,
+            faces: Default::default(),
+        }
+    }
+
+    pub(crate) fn ground(&self) -> &'ground PlanetGround {
+        self.ground
+    }
+
+    /// [`PlanetGround::height`], the same value to the bit.
+    #[inline]
+    pub(crate) fn height(&mut self, position: [f64; 3], distance: f64) -> f64 {
+        let Self {
+            ground,
+            corners,
+            footprint,
+            faces,
+        } = self;
+        let footprint = *footprint;
+        ground.height_by(position, distance, |face, at| {
+            let noise = &ground.faces[face.index()];
+            let tiles = faces[face.index()].get_or_insert_with(|| {
+                let (along_low, along_high) = face.distances_along(corners.0, corners.1);
+                // (A region that reaches across the plane through the centre has no rectangle on the heightmap: no tiles.)
+                let rectangle = ground
+                    .heightmap_region(face, *corners, along_low, along_high)
+                    .and_then(|region| {
+                        let narrow = |coordinate: i128| i64::try_from(coordinate).ok();
+                        Some((
+                            [narrow(region.min().x())?, narrow(region.min().z())?],
+                            [narrow(region.max().x())?, narrow(region.max().z())?],
+                        ))
+                    });
+                let (low, high) = rectangle.unwrap_or(([0, 0], [-1, -1]));
+                noise.tiles(low, high, footprint)
+            });
+            noise.sample_in(at, footprint, tiles)
+        })
     }
 }
 
@@ -1311,6 +1378,55 @@ mod tests {
         }
     }
 
+    /// The weights as they were before the shortcut away from the seams.
+    fn blend_weights_in_full(position: [f64; 3], distance: f64) -> [f64; 3] {
+        let shares = position.map(|component| component.abs() / distance);
+        let greatest = shares[0].max(shares[1]).max(shares[2]);
+        let weights = shares.map(|share| {
+            let nearness = ((share - (greatest - BLEND_BAND)) / BLEND_BAND).clamp(0.0, 1.0);
+            nearness * nearness * (3.0 - 2.0 * nearness)
+        });
+        let norm =
+            (weights[0] * weights[0] + weights[1] * weights[1] + weights[2] * weights[2]).sqrt();
+        weights.map(|weight| weight / norm)
+    }
+
+    #[test]
+    fn the_shortcut_of_the_face_weights_gives_the_same_bits() {
+        let radius = 63_710.0;
+        let steps = 120;
+        let mut one_face = 0;
+        let mut positions = Vec::new();
+        for i in 0..=steps {
+            for j in 0..=steps {
+                for k in 0..=steps {
+                    let at = |n: i32| f64::from(n) / f64::from(steps) * 2.0 - 1.0 + 0.000_001_3;
+                    positions.push([at(i) * radius, at(j) * radius, at(k) * radius]);
+                }
+            }
+        }
+        // And places right at the width of a seam, where the shortcut starts to apply.
+        for step in -2000..=2000 {
+            let nudge = 1.0 + f64::from(step) * f64::EPSILON;
+            positions.push([radius, radius * (1.0 - BLEND_BAND) * nudge, 100.0]);
+            positions.push([-radius * (1.0 - BLEND_BAND) * nudge, radius, -radius * 0.5]);
+        }
+        for position in positions {
+            let distance =
+                (position[0] * position[0] + position[1] * position[1] + position[2] * position[2])
+                    .sqrt();
+            let weights = PlanetGround::blend_weights(position, distance);
+            let in_full = blend_weights_in_full(position, distance);
+            assert_eq!(
+                weights.map(f64::to_bits),
+                in_full.map(f64::to_bits),
+                "at {position:?}"
+            );
+            one_face += usize::from(weights.iter().filter(|&&weight| weight > 0.0).count() == 1);
+        }
+        assert!(one_face > 500_000, "{one_face}");
+    }
+
     #[test]
     fn a_coordinate_converts_to_the_same_number_as_a_conversion_of_all_128_bits() {
         let mut coordinates = vec![
@@ -1374,6 +1490,49 @@ mod tests {
                 arctangent_in_full(x).to_bits(),
                 "{x}"
             );
+        }
+    }
+
+    /// The heights over a region, kept or not, are the heights to the bit: at places inside and outside the region, on one face and on seams, and for a region that
+    /// reaches across the middle of the planet.
+    #[test]
+    fn the_heights_over_a_region_are_the_heights_to_the_bit() {
+        let ground = PlanetGround::new(&PlanetSettings::one_percent_of_earth(2024));
+        let regions = [
+            ([-500.0, 63_000.0, -500.0], [500.0, 64_500.0, 500.0], 0),
+            ([-9000.0, 60_000.0, 3000.0], [-4000.0, 66_000.0, 8000.0], 3),
+            (
+                [40_000.0, 40_000.0, -3000.0],
+                [45_000.0, 45_000.0, 3000.0],
+                2,
+            ),
+            (
+                [34_000.0, 34_000.0, 34_000.0],
+                [40_000.0, 40_000.0, 40_000.0],
+                5,
+            ),
+            ([-100.0, -100.0, -100.0], [100.0, 100.0, 100.0], 1),
+        ];
+        for (low, high, level) in regions {
+            let footprint = LevelOfDetail::new(level).unwrap();
+            let mut over_the_region = RegionHeights::new(&ground, (low, high), footprint);
+            for step in 0..4000u32 {
+                // Places through the region and a quarter of it beyond each side, in an order that jumps about.
+                let at = |axis: usize, stride: u32| {
+                    let share = f64::from(step.wrapping_mul(stride) % 1000) / 1000.0 * 1.5 - 0.25;
+                    low[axis] + share * (high[axis] - low[axis]) + 0.25
+                };
+                let position = [at(0, 619), at(1, 383), at(2, 881)];
+                let distance = (position[0] * position[0]
+                    + position[1] * position[1]
+                    + position[2] * position[2])
+                    .sqrt();
+                assert_eq!(
+                    over_the_region.height(position, distance).to_bits(),
+                    ground.height(position, distance, footprint).to_bits(),
+                    "at {position:?} of the region {low:?} to {high:?}"
+                );
+            }
         }
     }
 

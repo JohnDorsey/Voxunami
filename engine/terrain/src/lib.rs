@@ -43,7 +43,7 @@ pub use generator::{
 };
 pub use interval::Interval;
 pub use noise::{
-    Dimensionality, FractalNoise, MAXIMUM_WAVELENGTH_LOG2, NoiseCache, Octave, lattice_hash,
-    lattice_value, mix,
+    Dimensionality, FractalNoise, MAXIMUM_WAVELENGTH_LOG2, NoiseCache, Octave, PlanarTiles,
+    lattice_hash, lattice_value, mix,
 };
 pub use world_terrain::{GenerationOutcome, GeneratorId, WorldTerrain, WorldTerrainError};

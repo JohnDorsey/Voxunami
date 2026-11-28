@@ -16,7 +16,7 @@ use coarse_cells::{CELLS_PER_NODE, CoarseCell, CoarseNode, NODE_EDGE};
 use region_octree::BrickCube;
 use voxel_space::{LevelOfDetail, VoxelBox};
 
-use crate::generators::planet::PlanetGround;
+use crate::generators::planet::{PlanetGround, RegionHeights};
 use terrain::DensityField;
 use terrain::coarse_node_from_fills;
 use terrain::{SURFACE_LAYER_DEPTH, SurfaceLayers};
@@ -44,10 +44,10 @@ impl PlanetGround {
     /// last end gives. `None` if the line misses the ground there.
     fn guess_surface_along(
         &self,
+        heights: &mut RegionHeights<'_>,
         axis: usize,
         lateral: [f64; 2],
         outward_positive: bool,
-        footprint: LevelOfDetail,
     ) -> Option<f64> {
         let [first, second] = lateral_axes(axis);
         let lateral_squared = lateral[0] * lateral[0] + lateral[1] * lateral[1];
@@ -67,7 +67,7 @@ impl PlanetGround {
             position[axis] = sign * along;
             position[first] = lateral[0];
             position[second] = lateral[1];
-            height = self.height(position, reach, footprint);
+            height = heights.height(position, reach);
         }
         None
     }
@@ -86,8 +86,15 @@ fn fill_from_depth(depth: f64, width: f64) -> u8 {
     } else if depth >= width / 2.0 {
         255
     } else {
-        (((0.5 + depth / width) * 255.0).round() as u8).clamp(1, 254)
+        rounded((0.5 + depth / width) * 255.0).clamp(1, 254)
     }
+}
+
+/// `value.round() as u8` for a value from 0 to 255, without the call to the C library's `round`: half goes up, and the part after the point of a number is exact.
+#[inline]
+fn rounded(value: f64) -> u8 {
+    let whole = value as u8;
+    whole.saturating_add(u8::from(value - f64::from(whole) >= 0.5))
 }
 
 /// Where a node is and which way its columns run.
@@ -100,6 +107,9 @@ struct Frame {
     outward_positive: bool,
     /// The voxel at the lowest corner of the node, along each axis.
     origin: [i128; 3],
+    /// `origin` and `edge` as numbers (converted once: a 128-bit integer converts by a call to a library routine, and these are used at every cell asked about).
+    origin_numbers: [f64; 3],
+    edge_number: f64,
 }
 
 impl Frame {
@@ -123,6 +133,8 @@ impl Frame {
             axis,
             outward_positive: middle[axis] >= 0.0,
             origin,
+            origin_numbers: origin.map(|component| component as f64),
+            edge_number: edge as f64,
         })
     }
 
@@ -145,25 +157,56 @@ impl Frame {
     /// The position across the axis of the middle of the column with these numbers, counted from the node's (-1 and 32 are in the ring round the node).
     fn lateral(&self, i: i128, j: i128) -> [f64; 2] {
         let [first, second] = lateral_axes(self.axis);
+        // (The columns are numbered -1 to 32: they fit an `i64`.)
         [
-            self.origin[first] as f64 + (i as f64 + 0.5) * self.edge as f64,
-            self.origin[second] as f64 + (j as f64 + 0.5) * self.edge as f64,
+            self.origin_numbers[first] + (i as i64 as f64 + 0.5) * self.edge_number,
+            self.origin_numbers[second] + (j as i64 as f64 + 0.5) * self.edge_number,
         ]
     }
 
     /// The number along the axis of the cell where the first guess puts the end of the ground in the column at `lateral`; `None` if the line misses the ground.
+    #[cfg(test)]
     fn guess_cell(&self, ground: &PlanetGround, lateral: [f64; 2]) -> Option<i128> {
-        let end =
-            ground.guess_surface_along(self.axis, lateral, self.outward_positive, self.detail)?;
+        self.guess_cell_with(&mut self.heights(ground), lateral)
+    }
+
+    /// The heights of the ground over the node and the ring of columns and margin round it.
+    fn heights<'ground>(&self, ground: &'ground PlanetGround) -> RegionHeights<'ground> {
+        let [first, second] = lateral_axes(self.axis);
+        let mut low = [0.0; 3];
+        let mut high = [0.0; 3];
+        // (The columns are numbered -1 to 32 across, and their cells -MARGIN to 32 + MARGIN along.)
+        for axis in [first, second] {
+            low[axis] = self.origin_numbers[axis] - 0.5 * self.edge_number;
+            high[axis] = self.origin_numbers[axis] + 32.5 * self.edge_number;
+        }
+        low[self.axis] = self.origin_numbers[self.axis] - MARGIN as f64 * self.edge_number;
+        high[self.axis] =
+            self.origin_numbers[self.axis] + (NODE_EDGE as i128 + MARGIN) as f64 * self.edge_number;
+        RegionHeights::new(ground, (low, high), self.detail)
+    }
+
+    /// [`Frame::guess_cell`], with the lattice values kept.
+    fn guess_cell_with(&self, heights: &mut RegionHeights<'_>, lateral: [f64; 2]) -> Option<i128> {
+        let ground = heights.ground();
+        let end = ground.guess_surface_along(heights, self.axis, lateral, self.outward_positive)?;
         let signed = if self.outward_positive { end } else { -end };
-        Some(((signed - self.origin[self.axis] as f64) / self.edge as f64).floor() as i128)
+        Some(((signed - self.origin_numbers[self.axis]) / self.edge_number).floor() as i128)
     }
 
     /// How full the cell with number `m` along the axis in the column at `lateral` is, from the value of the field at its middle.
+    #[cfg(test)]
     fn cell_fill(&self, ground: &PlanetGround, lateral: [f64; 2], m: i128) -> u8 {
+        self.cell_fill_with(&mut self.heights(ground), lateral, m)
+    }
+
+    /// [`Frame::cell_fill`], with the lattice values kept.
+    fn cell_fill_with(&self, heights: &mut RegionHeights<'_>, lateral: [f64; 2], m: i128) -> u8 {
         let [first, second] = lateral_axes(self.axis);
         let mut position = [0.0; 3];
-        position[self.axis] = self.origin[self.axis] as f64 + (m as f64 + 0.5) * self.edge as f64;
+        // (A cell of a column is numbered within a few of the node's 32: it fits an `i64`.)
+        position[self.axis] =
+            self.origin_numbers[self.axis] + (m as i64 as f64 + 0.5) * self.edge_number;
         position[first] = lateral[0];
         position[second] = lateral[1];
         let distance =
@@ -173,56 +216,63 @@ impl Frame {
             // The very centre of the planet.
             return 255;
         }
-        let depth = ground.radius() + ground.height(position, distance, self.detail) - distance;
+        let radius = heights.ground().radius();
+        let depth = radius + heights.height(position, distance) - distance;
         let across = (position[0].abs() + position[1].abs() + position[2].abs()) / distance;
-        fill_from_depth(depth, self.edge as f64 * across)
+        fill_from_depth(depth, self.edge_number * across)
     }
 
     /// Fills `column` (the cells -MARGIN.. along the axis) by walking from cell `start`: asking about the cells outward until one is clearly air, and inward until
     /// one is clearly ground; the cells beyond are taken to be as those are. Returns a cell in the middle of what was walked, to start the next column from.
     fn walk(
         &self,
-        ground: &PlanetGround,
+        heights: &mut RegionHeights<'_>,
         lateral: [f64; 2],
         start: i128,
         column: &mut [u8],
     ) -> i128 {
-        let (lowest, highest) = (-MARGIN, NODE_EDGE as i128 + MARGIN - 1);
-        let slot = |m: i128| (m + MARGIN) as usize;
-        let outward = self.outward();
-        let start = start.clamp(lowest, highest);
-        column[slot(start)] = self.cell_fill(ground, lateral, start);
+        // (The walk goes by places in the column, which holds the cells from -MARGIN.)
+        let column = &mut column[..COLUMN_LENGTH];
+        let cell = |place: usize| place as i128 - MARGIN;
+        let next_of = |place: usize, positive: bool| {
+            if positive {
+                (place + 1 < COLUMN_LENGTH).then_some(place + 1)
+            } else {
+                place.checked_sub(1)
+            }
+        };
+        let start = (start.clamp(-MARGIN, NODE_EDGE as i128 + MARGIN - 1) + MARGIN) as usize;
+        column[start] = self.cell_fill_with(heights, lateral, cell(start));
 
         let mut outer = start;
         let mut steps = 0;
-        while column[slot(outer)] > 0 && steps < WALK_LIMIT {
-            let next = outer + outward;
-            if !(lowest..=highest).contains(&next) {
+        while column[outer] > 0 && steps < WALK_LIMIT {
+            let Some(next) = next_of(outer, self.outward_positive) else {
                 break;
-            }
-            column[slot(next)] = self.cell_fill(ground, lateral, next);
+            };
+            column[next] = self.cell_fill_with(heights, lateral, cell(next));
             outer = next;
             steps += 1;
         }
         let mut inner = start;
         steps = 0;
-        while column[slot(inner)] < 255 && steps < WALK_LIMIT {
-            let next = inner - outward;
-            if !(lowest..=highest).contains(&next) {
+        while column[inner] < 255 && steps < WALK_LIMIT {
+            let Some(next) = next_of(inner, !self.outward_positive) else {
                 break;
-            }
-            column[slot(next)] = self.cell_fill(ground, lateral, next);
+            };
+            column[next] = self.cell_fill_with(heights, lateral, cell(next));
             inner = next;
             steps += 1;
         }
-        for m in lowest..=highest {
-            if (m - outer) * outward > 0 {
-                column[slot(m)] = 0;
-            } else if (inner - m) * outward > 0 {
-                column[slot(m)] = 255;
-            }
+        // Beyond what was walked, the cells outward are air and those inward are ground.
+        if self.outward_positive {
+            column[outer + 1..].fill(0);
+            column[..inner].fill(255);
+        } else {
+            column[..outer].fill(0);
+            column[inner + 1..].fill(255);
         }
-        (outer + inner).div_euclid(2)
+        (cell(outer) + cell(inner)).div_euclid(2)
     }
 }
 
@@ -242,15 +292,21 @@ impl NodeColumns {
             return Some(Self::asking_every_cell_of(frame, ground));
         }
         let mut fills = vec![0u8; (COLUMNS_ACROSS * COLUMNS_ACROSS) as usize * COLUMN_LENGTH];
+        let mut heights = frame.heights(ground);
         for j in -1..=NODE_EDGE as i128 {
             // A column ends about where its neighbour's does; the first of a row is guessed.
             let mut previous: Option<i128> = None;
             for i in -1..=NODE_EDGE as i128 {
                 let lateral = frame.lateral(i, j);
-                let start = previous.or_else(|| frame.guess_cell(ground, lateral));
+                let start = previous.or_else(|| frame.guess_cell_with(&mut heights, lateral));
                 let at = (((j + 1) * COLUMNS_ACROSS + i + 1) as usize) * COLUMN_LENGTH;
                 previous = start.map(|start| {
-                    frame.walk(ground, lateral, start, &mut fills[at..at + COLUMN_LENGTH])
+                    frame.walk(
+                        &mut heights,
+                        lateral,
+                        start,
+                        &mut fills[at..at + COLUMN_LENGTH],
+                    )
                 });
             }
         }
@@ -266,11 +322,12 @@ impl NodeColumns {
     fn asking_every_cell_of(frame: Frame, ground: &PlanetGround) -> Self {
         let mut fills =
             Vec::with_capacity((COLUMNS_ACROSS * COLUMNS_ACROSS) as usize * COLUMN_LENGTH);
+        let mut heights = frame.heights(ground);
         for j in -1..=NODE_EDGE as i128 {
             for i in -1..=NODE_EDGE as i128 {
                 let lateral = frame.lateral(i, j);
                 for m in -MARGIN..NODE_EDGE as i128 + MARGIN {
-                    fills.push(frame.cell_fill(ground, lateral, m));
+                    fills.push(frame.cell_fill_with(&mut heights, lateral, m));
                 }
             }
         }
@@ -293,12 +350,17 @@ impl NodeColumns {
 
     /// The fill of every cell of the node, x fastest.
     pub(crate) fn fills(&self) -> Vec<u8> {
+        // Every cell of the node is in a column, within its length: its place is a stride along each axis from the first's.
+        let [first, second] = lateral_axes(self.frame.axis);
+        let mut stride = [1usize; 3];
+        stride[first] = COLUMN_LENGTH;
+        stride[second] = COLUMNS_ACROSS as usize * COLUMN_LENGTH;
+        let lowest = (COLUMNS_ACROSS as usize + 1) * COLUMN_LENGTH + MARGIN as usize;
         let mut fills = Vec::with_capacity(CELLS_PER_NODE);
-        for z in 0..NODE_EDGE as i128 {
-            for y in 0..NODE_EDGE as i128 {
-                for x in 0..NODE_EDGE as i128 {
-                    fills.push(self.fill([x, y, z]));
-                }
+        for z in 0..NODE_EDGE {
+            for y in 0..NODE_EDGE {
+                let row = lowest + y * stride[1] + z * stride[2];
+                fills.extend((0..NODE_EDGE).map(|x| self.fills[row + x * stride[0]]));
             }
         }
         fills
@@ -375,6 +437,29 @@ mod tests {
     use crate::generators::planet::{PlanetSettings, planet};
 
     const UNLIT: u8 = 9;
+
+    #[test]
+    fn the_rounding_of_a_fill_is_what_round_gives() {
+        let mut values = vec![
+            0.0,
+            -0.0,
+            0.5,
+            0.499_999_999_999_999_94,
+            1.5,
+            254.5,
+            255.0,
+            f64::NAN,
+        ];
+        values.extend((0..=255 * 64).map(|step| f64::from(step) / 64.0));
+        values.extend((0..255).flat_map(|whole| {
+            let half = f64::from(whole) + 0.5;
+            [half.next_down(), half, half.next_up()]
+        }));
+        values.extend((0..200_000).map(|step| f64::from(step) * 0.001_275));
+        for value in values {
+            assert_eq!(rounded(value), value.round() as u8, "{value:?}");
+        }
+    }
 
     /// A cube of the given level that holds the surface of the planet in the direction given (a direction, not a unit vector), if `radius` is where the surface is.
     fn cube_at_the_surface(direction: [f64; 3], radius: f64, level: u8) -> BrickCube {

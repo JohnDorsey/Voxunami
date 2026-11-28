@@ -287,25 +287,33 @@ pub fn coarse_node_from_fills(
     unlit: u8,
 ) -> CoarseNode {
     let air = materials.air;
-    let index = |cell: [i128; 3]| (cell[0] + 32 * cell[1] + 1024 * cell[2]) as usize;
+    // Cells are numbered within a few of the node's 32 along each axis, so `i32` arithmetic does; what lies beyond the node is asked in `i128`, as the caller numbers it.
+    let up = up.map(|component| component as i32);
+    let index =
+        |[x, y, z]: [i32; 3]| x as usize + NODE_EDGE * (y as usize + NODE_EDGE * z as usize);
     // What a cell is, inside the node or beside it.
-    let fill_at = |cell: [i128; 3]| {
+    let fill_at = |cell: [i32; 3]| {
         if cell
             .iter()
-            .all(|&component| (0..NODE_EDGE as i128).contains(&component))
+            .all(|&component| (0..NODE_EDGE as i32).contains(&component))
         {
             fills[index(cell)]
         } else {
-            fill_outside(cell)
+            fill_outside(cell.map(i128::from))
         }
     };
+    // A cell is up to 2^116 voxels across. What a cell covers is only compared with the depth of the surface layer, a few voxels of full cells, so a cell wider than 2^48 voxels
+    // counts as that wide: the comparisons come out the same.
+    let width_counted = u64::try_from(edge).map_or(u64::MAX >> 16, |edge| edge.min(u64::MAX >> 16));
+    let layers_deep = SURFACE_LAYER_DEPTH as u64 * 255;
 
     let mut cells = Vec::with_capacity(CELLS_PER_NODE);
-    for z in 0..NODE_EDGE as i128 {
-        for y in 0..NODE_EDGE as i128 {
-            for x in 0..NODE_EDGE as i128 {
+    for z in 0..NODE_EDGE as i32 {
+        for y in 0..NODE_EDGE as i32 {
+            for x in 0..NODE_EDGE as i32 {
                 let cell = [x, y, z];
-                let fill = fills[index(cell)];
+                let at = index(cell);
+                let fill = fills[at];
                 if fill == 0 {
                     cells.push(CoarseCell::empty(air, unlit));
                     continue;
@@ -315,9 +323,8 @@ pub fn coarse_node_from_fills(
                 let mixed = fill < 254;
                 let exposure = {
                     // (A cell away from the node's faces has all six beside it in the node: read straight from the fills, without asking of each whether it is.)
-                    let within = |component: i128| (1..NODE_EDGE as i128 - 1).contains(&component);
+                    let within = |component: i32| (1..NODE_EDGE as i32 - 1).contains(&component);
                     let open_sides = if within(x) && within(y) && within(z) {
-                        let at = index(cell);
                         let row = NODE_EDGE;
                         let layer = NODE_EDGE * NODE_EDGE;
                         [at - 1, at + 1, at - row, at + row, at - layer, at + layer]
@@ -344,22 +351,21 @@ pub fn coarse_node_from_fills(
                 };
                 // The layers: the surface layer if there is open air over the cell, the subsurface if the ground over it is less than the depth of the surface layer,
                 // else the deep layer. (The ground over it is counted in voxels, from the fill of the cells above.)
-                // (A cell is up to 2^116 voxels across, so this is counted in 128 bits.)
-                let mut covered = 0u128;
+                let mut covered = 0u64;
                 let over_the_cell = [x + up[0], y + up[1], z + up[2]];
                 let mut above = over_the_cell;
-                while covered < SURFACE_LAYER_DEPTH as u128 * 255 {
+                while covered < layers_deep {
                     let over = fill_at(above);
                     if over < DRAWN_FILL {
                         break;
                     }
-                    covered += edge as u128 * u128::from(over);
+                    covered += width_counted * u64::from(over);
                     above = [above[0] + up[0], above[1] + up[1], above[2] + up[2]];
                 }
                 // A cell with air in it that has air over it, or a cell the ground goes through, is the top of the ground: the surface layer.
                 let block = if covered == 0 || (mixed && fill_at(over_the_cell) < 254) {
                     materials.surface
-                } else if covered < SURFACE_LAYER_DEPTH as u128 * 255 {
+                } else if covered < layers_deep {
                     materials.subsurface
                 } else {
                     materials.deep
