@@ -7,7 +7,9 @@ use block_models::{BlockTable, ModelId, SUBDIVISIONS};
 use coarse_cells::{CELLS_PER_NODE, CoarseCell, CoarseNode, FULL_LIGHT};
 use voxel_space::{FaceDirection, LocalVoxelIndex};
 
-use crate::mesher::{BrickChannels, BrickNeighbourhood, EDGE, merge_slice, uniform_model};
+use crate::mesher::{
+    BrickChannels, BrickNeighbourhood, EDGE, merge_rows, merge_slice, uniform_model,
+};
 use crate::quad::{BrickMesh, quad_axes};
 
 /// Sub-faces in a face of a voxel (it is cut into `SUBDIVISIONS` by `SUBDIVISIONS`).
@@ -220,56 +222,80 @@ pub fn mesh_coarse_node(node: &CoarseNode, neighbours: &[Option<&CoarseNode>; 6]
         }
         return mesh_uniform_cube(cell, neighbours);
     }
-    let cells: Vec<CoarseCell> = node.cells().collect();
-    let drawn = |cell: &CoarseCell| cell.is_drawn();
+    mesh_by_rows(node, neighbours)
+}
+
+/// The cells of `node` that are cubes, as rows of bits along x: row `z * EDGE + y` has bit `x` set if the cell at `(x, y, z)` is drawn.
+fn cube_rows(node: &CoarseNode) -> [u32; EDGE * EDGE] {
+    let mut rows = [0u32; EDGE * EDGE];
+    for (index, cell) in node.cells().enumerate() {
+        rows[index / EDGE] |= u32::from(cell.is_drawn()) << (index % EDGE);
+    }
+    rows
+}
+
+/// The mesh of a node of more than one kind of cell. A face of a cube shows where the cell beside it is not a cube; which do is found a row of 32 at a time, and only the
+/// faces that show are looked at one by one (most cells are air or buried).
+fn mesh_by_rows(node: &CoarseNode, neighbours: &[Option<&CoarseNode>; 6]) -> BrickMesh {
+    let cubes = cube_rows(node);
     let mut quads = Vec::new();
+    let mut mask: Vec<Option<(u32, u8)>> = vec![None; EDGE * EDGE];
+    // Along x, y and z: how far apart two cells that differ by one are in a node.
+    let strides = [1, EDGE, EDGE * EDGE];
     for face in FaceDirection::ALL {
         let axis = face.axis();
         let (u_axis, v_axis) = quad_axes(face);
-        let step = face.offset();
-        let mut mask: Vec<Option<(u32, u8)>> = vec![None; EDGE * EDGE];
-        for slice in 0..EDGE {
-            let mut any = false;
-            for v in 0..EDGE {
-                for u in 0..EDGE {
-                    let mut at = [0usize; 3];
-                    at[axis] = slice;
-                    at[u_axis] = u;
-                    at[v_axis] = v;
-                    let cell =
-                        &cells[LocalVoxelIndex::new(at[0] as u8, at[1] as u8, at[2] as u8).index()];
-                    let mut key = None;
-                    if drawn(cell) {
-                        let next = [0, 1, 2].map(|a| at[a] as i128 + step[a]);
-                        let beside =
-                            if next.iter().all(|&c| (0..EDGE as i128).contains(&c)) {
-                                drawn(
-                                    &cells[LocalVoxelIndex::new(
-                                        next[0] as u8,
-                                        next[1] as u8,
-                                        next[2] as u8,
-                                    )
-                                    .index()],
-                                )
-                            } else {
-                                neighbours[usize::from(face.index())].is_some_and(|other| {
-                                    let wrapped = next.map(|c| c.rem_euclid(EDGE as i128) as u8);
-                                    drawn(&other.cell(LocalVoxelIndex::new(
-                                        wrapped[0], wrapped[1], wrapped[2],
-                                    )))
-                                })
-                            };
-                        if !beside {
-                            key = Some((cell.block, cell.light));
-                        }
-                    }
-                    any |= key.is_some();
-                    mask[v * EDGE + u] = key;
+        let toward_high = face.is_positive();
+        // The cubes of the node beside this face, for what is against the cells of this node's side.
+        let beside = neighbours[usize::from(face.index())].map(cube_rows);
+        let beside_row = |y: usize, z: usize| beside.as_ref().map_or(0, |rows| rows[z * EDGE + y]);
+        // The faces that show, by the slice they lie in: for each, rows of bits along u for each v.
+        let mut shown = [[0u32; EDGE]; EDGE];
+        let mut slices = 0u32;
+        for z in 0..EDGE {
+            for y in 0..EDGE {
+                let row = cubes[z * EDGE + y];
+                if row == 0 {
+                    continue;
+                }
+                // The cubes against this face of each cell of the row.
+                let covered = match (axis, toward_high) {
+                    (0, true) => (row >> 1) | ((beside_row(y, z) & 1) << (EDGE - 1)),
+                    (0, false) => (row << 1) | (beside_row(y, z) >> (EDGE - 1)),
+                    (1, true) if y + 1 < EDGE => cubes[z * EDGE + y + 1],
+                    (1, true) => beside_row(0, z),
+                    (1, false) if y > 0 => cubes[z * EDGE + y - 1],
+                    (1, false) => beside_row(EDGE - 1, z),
+                    (_, true) if z + 1 < EDGE => cubes[(z + 1) * EDGE + y],
+                    (_, true) => beside_row(y, 0),
+                    (_, false) if z > 0 => cubes[(z - 1) * EDGE + y],
+                    (_, false) => beside_row(y, EDGE - 1),
+                };
+                let mut left = row & !covered;
+                while left != 0 {
+                    let x = left.trailing_zeros() as usize;
+                    left &= left - 1;
+                    let at = [x, y, z];
+                    shown[at[axis]][at[v_axis]] |= 1 << at[u_axis];
+                    slices |= 1 << at[axis];
                 }
             }
-            if any {
-                merge_slice(face, slice, &mut mask, &mut quads);
+        }
+        while slices != 0 {
+            let slice = slices.trailing_zeros() as usize;
+            slices &= slices - 1;
+            for (v, &row) in shown[slice].iter().enumerate() {
+                let mut left = row;
+                while left != 0 {
+                    let u = left.trailing_zeros() as usize;
+                    left &= left - 1;
+                    let index = slice * strides[axis] + u * strides[u_axis] + v * strides[v_axis];
+                    let cell =
+                        node.cell(LocalVoxelIndex::from_index(index).expect("a cell of the node"));
+                    mask[v * EDGE + u] = Some((cell.block, cell.light));
+                }
             }
+            merge_rows(face, slice, &mut mask, &shown[slice], &mut quads);
         }
     }
     BrickMesh {
@@ -897,6 +923,99 @@ mod tests {
     /// The cells of a node, all of them given one at a time so that it is not kept as one.
     fn spelled_out(cell: CoarseCell) -> CoarseNode {
         CoarseNode::Cells(vec![cell; CELLS_PER_NODE].into_boxed_slice())
+    }
+
+    /// [`mesh_coarse_node`] of a node of more than one kind of cell, as it was before it worked by rows of bits: cell by cell, face by face. This stays as it was written.
+    fn mesh_cell_by_cell(node: &CoarseNode, neighbours: &[Option<&CoarseNode>; 6]) -> BrickMesh {
+        let cells: Vec<CoarseCell> = node.cells().collect();
+        let drawn = |cell: &CoarseCell| cell.is_drawn();
+        let mut quads = Vec::new();
+        for face in FaceDirection::ALL {
+            let axis = face.axis();
+            let (u_axis, v_axis) = quad_axes(face);
+            let step = face.offset();
+            let mut mask: Vec<Option<(u32, u8)>> = vec![None; EDGE * EDGE];
+            for slice in 0..EDGE {
+                let mut any = false;
+                for v in 0..EDGE {
+                    for u in 0..EDGE {
+                        let mut at = [0usize; 3];
+                        at[axis] = slice;
+                        at[u_axis] = u;
+                        at[v_axis] = v;
+                        let cell = &cells
+                            [LocalVoxelIndex::new(at[0] as u8, at[1] as u8, at[2] as u8).index()];
+                        let mut key = None;
+                        if drawn(cell) {
+                            let next = [0, 1, 2].map(|a| at[a] as i128 + step[a]);
+                            let beside = if next.iter().all(|&c| (0..EDGE as i128).contains(&c)) {
+                                drawn(
+                                    &cells[LocalVoxelIndex::new(
+                                        next[0] as u8,
+                                        next[1] as u8,
+                                        next[2] as u8,
+                                    )
+                                    .index()],
+                                )
+                            } else {
+                                neighbours[usize::from(face.index())].is_some_and(|other| {
+                                    let wrapped = next.map(|c| c.rem_euclid(EDGE as i128) as u8);
+                                    drawn(&other.cell(LocalVoxelIndex::new(
+                                        wrapped[0], wrapped[1], wrapped[2],
+                                    )))
+                                })
+                            };
+                            if !beside {
+                                key = Some((cell.block, cell.light));
+                            }
+                        }
+                        any |= key.is_some();
+                        mask[v * EDGE + u] = key;
+                    }
+                }
+                if any {
+                    merge_slice(face, slice, &mut mask, &mut quads);
+                }
+            }
+        }
+        BrickMesh {
+            quads,
+            detailed: Vec::new(),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_node_meshed_by_rows_of_bits_is_the_mesh_made_cell_by_cell(
+            seed in any::<u64>(),
+            density in 0u64..=8,
+            sides in proptest::array::uniform6(0u8..4),
+            regions in any::<bool>(),
+        ) {
+            let node_at = |salt: u64| {
+                node_of(|x, y, z| {
+                    let (a, b, c) = if regions { (x / 5, y / 3, z / 7) } else { (x, y, z) };
+                    let choice = scrambled(seed ^ salt, a, b, c);
+                    if choice % 8 < density {
+                        cube(1 + (choice >> 8) as u32 % 3, (choice >> 16) as u8 % 3 * 80)
+                    } else {
+                        sky((choice >> 24) as u8 % 2 * 7)
+                    }
+                })
+            };
+            let node = node_at(0);
+            let others: Vec<CoarseNode> = (1..=6).map(node_at).collect();
+            let solid = CoarseNode::uniform(cube(STONE, 3));
+            let neighbours: [Option<&CoarseNode>; 6] = std::array::from_fn(|side| match sides[side] {
+                0 => None,
+                1 => Some(&solid),
+                _ => Some(&others[side]),
+            });
+            prop_assume!(node.uniform_cell().is_none());
+            prop_assert_eq!(mesh_coarse_node(&node, &neighbours), mesh_cell_by_cell(&node, &neighbours));
+        }
     }
 
     proptest! {

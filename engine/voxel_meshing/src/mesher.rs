@@ -505,7 +505,7 @@ impl<'a> MeshedBrick<'a> {
 }
 
 /// As [`merge_slice`], looking only where a bit of `rows` (one row of bits along `u` for each `v`) says a cell may be set.
-fn merge_rows(
+pub(crate) fn merge_rows(
     face: FaceDirection,
     slice: usize,
     mask: &mut [Option<(u32, u8)>],
