@@ -13,6 +13,11 @@ path = "src/lib.rs"
 name = "voxunami"
 path = "src/main.rs"
 
+# Scripted play that trains the demo's profile-guided build. Not shipped.
+[[bin]]
+name = "voxunami_training"
+path = "src/bin/voxunami_training.rs"
+
 [dependencies]
 game_shell.workspace = true
 namespaced_id.workspace = true
@@ -20,6 +25,15 @@ replay.workspace = true
 voxunami_2048.workspace = true
 voxunami_cave.workspace = true
 voxunami_eels.workspace = true
+# Only `voxunami_training` uses these.
+glam = "0.34.1"
+plugin_host.workspace = true
+renderer.workspace = true
+server.workspace = true
+transport.workspace = true
+voxel_space.workspace = true
+wgpu = "30.0.1"
+world_storage.workspace = true
 
 [dev-dependencies]
 protocol.workspace = true

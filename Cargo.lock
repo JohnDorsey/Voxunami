@@ -1492,13 +1492,21 @@ name = "launcher"
 version = "0.0.0"
 dependencies = [
  "game_shell",
+ "glam 0.34.1",
  "namespaced_id",
+ "plugin_host",
  "protocol",
+ "renderer",
  "replay",
  "serde_json",
+ "server",
+ "transport",
+ "voxel_space",
  "voxunami_2048",
  "voxunami_cave",
  "voxunami_eels",
+ "wgpu",
+ "world_storage",
 ]
 
 [[package]]
