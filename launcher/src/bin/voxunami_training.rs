@@ -106,6 +106,9 @@ struct World<G: GameDefinition> {
     actions: Arc<Mutex<VecDeque<Action>>>,
     player: Player<G>,
     frames: u64,
+    /// How much of each stretch of play is played: the profile needs the paths run, not for long.
+    pace: f64,
+    started: Instant,
 }
 
 impl<G: GameDefinition> World<G> {
@@ -127,15 +130,25 @@ impl<G: GameDefinition> World<G> {
         .expect("the server starts");
         server.set_ship_settings(ShipSettings::everywhere());
         let connection: Box<dyn Connection> = Box::new(connector.connect().expect("connects"));
-        let player = Player::new(connection, view_radius, position, yaw, pitch, 1, &mut || {
-            server.step();
-        });
+        let player = Player::new(
+            connection,
+            view_radius,
+            position,
+            yaw,
+            pitch,
+            1,
+            &mut || {
+                server.step();
+            },
+        );
         let mut world = Self {
             server,
             connector,
             actions,
             player,
             frames: 0,
+            pace: 0.6,
+            started: Instant::now(),
         };
         world.run(1.0);
         world
@@ -143,10 +156,10 @@ impl<G: GameDefinition> World<G> {
 
     /// Runs for this many seconds of game time (sixty frames a second, a server tick every other frame).
     fn run(&mut self, seconds: f64) {
-        let frames = (seconds * 60.0) as u64;
+        let frames = ((seconds * 60.0 * self.pace).round() as u64).max(1);
         for _ in 0..frames {
             self.frames += 1;
-            if self.frames % 2 == 0 {
+            if self.frames.is_multiple_of(2) {
                 self.server.step();
             }
             self.player.frame();
@@ -164,12 +177,17 @@ impl<G: GameDefinition> World<G> {
     fn run_looking(&mut self, seconds: f64, keys: &[KeyCode], yaw: f64, pitch: f64) {
         let frames = (seconds * 60.0) as u64;
         self.player.keys = keys.iter().copied().collect();
+        let frames = ((frames as f64 * self.pace).round() as u64).max(1);
         for _ in 0..frames {
             self.player
                 .session
                 .camera
                 .look_by(yaw / frames as f64, pitch / frames as f64);
-            self.run(1.0 / 60.0);
+            self.frames += 1;
+            if self.frames.is_multiple_of(2) {
+                self.server.step();
+            }
+            self.player.frame();
         }
         self.player.keys.clear();
     }
@@ -177,8 +195,10 @@ impl<G: GameDefinition> World<G> {
     fn command(&mut self, text: &str) {
         self.player.session.send_command(text);
         self.run(0.3);
+        let at = self.started.elapsed().as_secs_f64();
+        println!("  {at:7.1} s  {text}");
         for reply in self.player.session.take_command_replies() {
-            println!("  {text} -> {}", reply.lines().next().unwrap_or(""));
+            println!("             -> {}", reply.lines().next().unwrap_or(""));
         }
     }
 
@@ -255,7 +275,7 @@ impl<G: GameDefinition> Player<G> {
             Mode::Playing,
             view_radius,
             start,
-            || step(),
+            &mut *step,
         )
         .expect("joins");
         session.enable_level_detail();
@@ -264,7 +284,8 @@ impl<G: GameDefinition> Player<G> {
         if let Some(detail) = G::grid_detail() {
             session.enable_grid_detail(detail);
         }
-        let context = GraphicsContext::headless(AdapterPreference::HighPerformance).expect("a graphics adapter");
+        let context = GraphicsContext::headless(AdapterPreference::HighPerformance)
+            .expect("a graphics adapter");
         let mut renderer = VoxelRenderer::new(&context, wgpu::TextureFormat::Rgba8UnormSrgb);
         configure_renderer(
             &mut renderer,
@@ -275,7 +296,7 @@ impl<G: GameDefinition> Player<G> {
         session.set_viewport_height(HEIGHT);
         session.set_viewport_width(WIDTH);
         session.send_pose();
-        let updates = session.settle(|| step()).expect("loads");
+        let updates = session.settle(&mut *step).expect("loads");
         apply_updates(&mut renderer, updates);
         apply_occupancy(&mut renderer, &mut session);
         let now = Instant::now();
@@ -304,15 +325,14 @@ impl<G: GameDefinition> Player<G> {
         let seconds = now.duration_since(self.last_frame).as_secs_f64().min(0.1);
         self.last_frame = now;
         if G::server_moves_players() {
-            if let Some(message) = G::movement_message(&self.keys, &self.session.camera) {
-                if self.last_movement.as_ref() != Some(&message)
-                    || now.duration_since(self.last_movement_sent) >= Duration::from_millis(100)
-                {
-                    self.session
-                        .send_game_message(message.0.clone(), message.1.clone());
-                    self.last_movement = Some(message);
-                    self.last_movement_sent = now;
-                }
+            if let Some(message) = G::movement_message(&self.keys, &self.session.camera)
+                && (self.last_movement.as_ref() != Some(&message)
+                    || now.duration_since(self.last_movement_sent) >= Duration::from_millis(100))
+            {
+                self.session
+                    .send_game_message(message.0.clone(), message.1.clone());
+                self.last_movement = Some(message);
+                self.last_movement_sent = now;
             }
             let _ = self.session.advance().expect("the server is there");
             let tick = self.session.client().world().world_clock();
@@ -328,7 +348,7 @@ impl<G: GameDefinition> Player<G> {
             }
         } else {
             self.move_camera(seconds);
-            if self.frames % 3 == 0 {
+            if self.frames.is_multiple_of(3) {
                 self.session.send_pose();
             }
             let _ = self.session.advance().expect("the server is there");
@@ -407,8 +427,7 @@ impl<G: GameDefinition> Player<G> {
         if held(KeyCode::ShiftLeft) {
             vertical -= 1.0;
         }
-        let speed = 20.0
-            * if held(KeyCode::ControlLeft) { 4.0 } else { 1.0 };
+        let speed = 20.0 * if held(KeyCode::ControlLeft) { 4.0 } else { 1.0 };
         let camera = &mut self.session.camera;
         camera.move_relative(movement.normalize_or_zero() * speed * seconds);
         camera.move_in_world(DVec3::Y * vertical * speed * seconds);
@@ -445,7 +464,10 @@ fn walk_and_build() {
     world.command("/tp");
     world.player.session.send_chat("hello everyone");
     world.run(0.5);
-    println!("  {}", world.player.session.client_command(".help").lines().count());
+    println!(
+        "  {}",
+        world.player.session.client_command(".help").lines().count()
+    );
     println!("  {}", world.player.session.client_command(".time noon"));
     println!("  {}", world.player.session.client_command(".ambient 30"));
     world.run_looking(5.0, &[KeyW, ControlLeft], 2.5, 0.2);
@@ -471,9 +493,15 @@ fn fly_far_and_look() {
     // The map: gone round, zoomed in and out, locked on things, and the camera let go.
     world.press(KeyM);
     for step in 0..180 {
-        world.player.session.orbit_by(0.05, if step < 90 { 0.004 } else { -0.004 });
+        world
+            .player
+            .session
+            .orbit_by(0.05, if step < 90 { 0.004 } else { -0.004 });
         if step % 45 == 0 {
-            world.player.session.orbit_zoom(if step < 90 { 3.0 } else { 0.2 });
+            world
+                .player
+                .session
+                .orbit_zoom(if step < 90 { 3.0 } else { 0.2 });
         }
         world.run(1.0 / 20.0);
     }
@@ -487,12 +515,21 @@ fn fly_far_and_look() {
     println!("  {}", world.player.session.client_command(".shadows off"));
     world.run(1.0);
     println!("  {}", world.player.session.client_command(".shadows on"));
-    println!("  {}", world.player.session.client_command(".pixelshadows on"));
+    println!(
+        "  {}",
+        world.player.session.client_command(".pixelshadows on")
+    );
     world.run(2.0);
-    println!("  {}", world.player.session.client_command(".pixelshadows off"));
+    println!(
+        "  {}",
+        world.player.session.client_command(".pixelshadows off")
+    );
     println!("  {}", world.player.session.client_command(".time 18:00"));
     world.run(2.0);
-    println!("  {}", world.player.session.client_command(".time midnight"));
+    println!(
+        "  {}",
+        world.player.session.client_command(".time midnight")
+    );
     world.run(2.0);
 }
 
@@ -501,7 +538,13 @@ fn pose(x: f64, y: f64, z: f64) -> GridPose {
 }
 
 /// Runs `frames` frames and says the times of their parts: the mean, and the 95th percentile of the whole frame's work on the CPU.
-fn measure<G: GameDefinition>(world: &mut World<G>, label: &str, frames: u64, keys: &[KeyCode], turn: f64) {
+fn measure<G: GameDefinition>(
+    world: &mut World<G>,
+    label: &str,
+    frames: u64,
+    keys: &[KeyCode],
+    turn: f64,
+) {
     world.player.timings = Some(Vec::with_capacity(frames as usize));
     world.player.keys = keys.iter().copied().collect();
     for _ in 0..frames {
@@ -536,6 +579,7 @@ fn bench() {
     use KeyCode::*;
     let started = Instant::now();
     let mut world = World::<Cave>::new(12, [16.5, 140.0, 16.5], 0.0, -20.0);
+    world.pace = 1.0;
     println!("loaded in {:.2} s", started.elapsed().as_secs_f64());
     world.command("/fly");
     world.run(3.0);
@@ -639,8 +683,12 @@ fn ships_and_joints() {
     // Pairs of cars with joint ends of the three kinds, facing each other and weightless, to couple.
     let registries = content.registries();
     let blocks = registries[0].1;
-    let ends = [dev_ball_joint_id(), dev_hinge_joint_id(), dev_axle_joint_id()]
-        .map(|id| blocks.raw_id_of(&id).expect("registered"));
+    let ends = [
+        dev_ball_joint_id(),
+        dev_hinge_joint_id(),
+        dev_axle_joint_id(),
+    ]
+    .map(|id| blocks.raw_id_of(&id).expect("registered"));
     let orientation = content.orientation_channel();
     for (index, end) in ends.into_iter().enumerate() {
         let z = 80 + index as i128 * 12;
@@ -819,7 +867,7 @@ fn network() {
         .collect();
     for step in 0..900_u32 {
         for (index, player) in players.iter_mut().enumerate() {
-            player.keys = if (step / 120 + index as u32) % 2 == 0 {
+            player.keys = if (step / 120 + index as u32).is_multiple_of(2) {
                 [KeyW].into_iter().collect()
             } else {
                 [KeyS, KeyD, Space].into_iter().collect()

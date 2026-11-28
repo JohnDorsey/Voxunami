@@ -176,6 +176,24 @@ impl Shape {
     ///
     /// Panics if a box is empty or leaves the voxel.
     pub fn from_boxes(boxes: &[ShapeBox]) -> Self {
+        // (A block table asks for the same few shapes, turned every way, thousands of times, and measuring one takes thousands of looks at its sub-cells: what was made
+        // of the same boxes before is given again.)
+        static MADE: std::sync::LazyLock<
+            std::sync::Mutex<std::collections::HashMap<Vec<ShapeBox>, Shape>>,
+        > = std::sync::LazyLock::new(Default::default);
+        let made = || {
+            MADE.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(shape) = made().get(boxes) {
+            return shape.clone();
+        }
+        let shape = Self::measured_from(boxes);
+        made().insert(boxes.to_vec(), shape.clone());
+        shape
+    }
+
+    fn measured_from(boxes: &[ShapeBox]) -> Self {
         let mut occupied = [0u64; SUBDIVISIONS];
         for shape_box in boxes {
             for axis in 0..3 {

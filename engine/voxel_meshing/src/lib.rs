@@ -19,6 +19,8 @@ mod coarse;
 mod mesher;
 mod occupancy;
 mod quad;
+#[cfg(test)]
+mod reference_mesher;
 
 pub use coarse::{coarse_node_of_brick, mesh_coarse_node};
 pub use mesher::{BrickChannels, BrickNeighbourhood, mesh_brick};

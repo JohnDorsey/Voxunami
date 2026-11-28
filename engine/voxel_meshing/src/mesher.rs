@@ -150,12 +150,78 @@ struct MeshedBrick<'a> {
     /// What each voxel is drawn as: its block, or for a block with colours for its states, the
     /// colour of its state (see [`BlockTable::material_of`]).
     materials: Vec<u32>,
-    /// For a voxel whose block gives faces colours of their own, what each face is drawn as (see [`BlockTable::face_materials`]).
-    face_materials: Vec<Option<[u32; 6]>>,
+    /// The sets of colours of their own that faces of voxels have (see [`BlockTable::face_materials`]), and for each voxel which set, counting from 1; 0 for none.
+    /// (`face_set_of` is empty when no voxel has any: almost no block gives its faces colours.)
+    face_sets: Vec<[u32; 6]>,
+    face_set_of: Vec<u16>,
     models: Vec<ModelId>,
     light: Vec<u8>,
+    columns: Columns,
+    /// Whether any voxel is solid and not a whole opaque cube.
+    has_partial: bool,
     /// Indexed by [`FaceDirection::index`].
     layers: [Layer; 6],
+}
+
+/// Bits of the voxels of a brick in columns along each axis: for the axis, at `v * 32 + u` (`u` and `v` the quad axes of its faces), bit `s` is the voxel at `s` along it.
+struct Columns {
+    /// The whole opaque cubes.
+    opaque: [Vec<u32>; 3],
+    /// The voxels that hide everything behind their face toward the low end of the axis, and toward the high end: the faces that look at them from there are not drawn.
+    hides_toward_low: [Vec<u32>; 3],
+    hides_toward_high: [Vec<u32>; 3],
+}
+
+/// What meshing needs of a voxel's block, state and orientation.
+#[derive(Clone, Copy)]
+struct VoxelKind {
+    model: ModelId,
+    material: u32,
+    face_set: u16,
+    opaque: bool,
+    partial: bool,
+    /// Bit `face index`: it hides everything behind that face, and is not see-through.
+    hides: u8,
+}
+
+impl VoxelKind {
+    fn of(
+        table: &BlockTable,
+        [block, state, orientation]: [u32; 3],
+        face_sets: &mut Vec<[u32; 6]>,
+    ) -> Self {
+        let model = table.model_of(block, state, orientation);
+        let face_set = table
+            .face_materials(block, state, orientation)
+            .map_or(0, |materials| {
+                let place = face_sets
+                    .iter()
+                    .position(|held| *held == materials)
+                    .unwrap_or_else(|| {
+                        face_sets.push(materials);
+                        face_sets.len() - 1
+                    });
+                u16::try_from(place + 1)
+                    .expect("a brick has fewer sets of face colours than voxels")
+            });
+        let opaque = table.is_opaque_cube(model);
+        let mut hides = 0;
+        if !table.is_sight_through(model) {
+            for face in FaceDirection::ALL {
+                if table.hides_fully(model, face) {
+                    hides |= 1 << face.index();
+                }
+            }
+        }
+        Self {
+            model,
+            material: table.material_of(block, state),
+            face_set,
+            opaque,
+            partial: table.is_solid(model) && !opaque,
+            hides,
+        }
+    }
 }
 
 impl<'a> MeshedBrick<'a> {
@@ -172,23 +238,67 @@ impl<'a> MeshedBrick<'a> {
                 .as_ref()
                 .map_or(0, |orientations| orientations[index])
         };
-        let models = blocks
-            .iter()
-            .enumerate()
-            .map(|(index, &block)| table.model_of(block, state_of(index), orientation_of(index)))
-            .collect();
-        let materials = blocks
-            .iter()
-            .enumerate()
-            .map(|(index, &block)| table.material_of(block, state_of(index)))
-            .collect();
-        let face_materials = blocks
-            .iter()
-            .enumerate()
-            .map(|(index, &block)| {
-                table.face_materials(block, state_of(index), orientation_of(index))
-            })
-            .collect();
+        let faces_of_axis: [[u8; 2]; 3] = std::array::from_fn(|axis| {
+            let face = |positive: bool| {
+                FaceDirection::ALL
+                    .into_iter()
+                    .find(|face| face.axis() == axis && face.is_positive() == positive)
+                    .expect("each axis has two faces")
+                    .index()
+            };
+            [face(false), face(true)]
+        });
+        let column_set = || std::array::from_fn(|_| vec![0u32; EDGE * EDGE]);
+        let mut columns = Columns {
+            opaque: column_set(),
+            hides_toward_low: column_set(),
+            hides_toward_high: column_set(),
+        };
+        let mut models = Vec::with_capacity(blocks.len());
+        let mut materials = Vec::with_capacity(blocks.len());
+        let mut face_sets = Vec::new();
+        let mut face_set_of = Vec::new();
+        let mut has_partial = false;
+        // (A brick is runs of the same, so that what is worked out for a voxel serves the next ones.)
+        let mut last: Option<([u32; 3], VoxelKind)> = None;
+        for (index, &block) in blocks.iter().enumerate() {
+            let key = [block, state_of(index), orientation_of(index)];
+            let kind = match last {
+                Some((held, kind)) if held == key => kind,
+                _ => {
+                    let kind = VoxelKind::of(table, key, &mut face_sets);
+                    last = Some((key, kind));
+                    kind
+                }
+            };
+            models.push(kind.model);
+            materials.push(kind.material);
+            if kind.face_set != 0 {
+                if face_set_of.is_empty() {
+                    face_set_of = vec![0; blocks.len()];
+                }
+                face_set_of[index] = kind.face_set;
+            }
+            has_partial |= kind.partial;
+            if kind.opaque || kind.hides != 0 {
+                // The voxel at x, y, z is at index x + 32 y + 1024 z; along each axis its column is in the quad axes of the axis.
+                let (x, y, z) = (index % EDGE, index / EDGE % EDGE, index / (EDGE * EDGE));
+                let places = [(z * EDGE + y, x), (x * EDGE + z, y), (y * EDGE + x, z)];
+                for (axis, (column, along)) in places.into_iter().enumerate() {
+                    let bit = 1u32 << along;
+                    if kind.opaque {
+                        columns.opaque[axis][column] |= bit;
+                    }
+                    let [low, high] = faces_of_axis[axis];
+                    if kind.hides >> low & 1 == 1 {
+                        columns.hides_toward_low[axis][column] |= bit;
+                    }
+                    if kind.hides >> high & 1 == 1 {
+                        columns.hides_toward_high[axis][column] |= bit;
+                    }
+                }
+            }
+        }
         let light = match input.center.light {
             Some(light) => light.iter().map(|value| value.min(255) as u8).collect(),
             None => vec![FULL_LIGHT; blocks.len()],
@@ -196,9 +306,12 @@ impl<'a> MeshedBrick<'a> {
         Self {
             table,
             materials,
-            face_materials,
+            face_sets,
+            face_set_of,
             models,
             light,
+            columns,
+            has_partial,
             layers: std::array::from_fn(|index| {
                 let face = FaceDirection::from_index(index as u8).expect("six faces");
                 Layer::of(input.neighbours[index].as_ref(), face, table)
@@ -208,9 +321,11 @@ impl<'a> MeshedBrick<'a> {
 
     /// What the `face` of the voxel at this index is drawn as: the face's own colour if the block gives it one, else the voxel's.
     fn material_of_face(&self, index: usize, face: FaceDirection) -> u32 {
-        match self.face_materials[index] {
-            Some(materials) => materials[usize::from(face.index())],
-            None => self.materials[index],
+        match self.face_set_of.get(index) {
+            Some(&set) if set != 0 => {
+                self.face_sets[usize::from(set) - 1][usize::from(face.index())]
+            }
+            _ => self.materials[index],
         }
     }
 
@@ -251,30 +366,52 @@ impl<'a> MeshedBrick<'a> {
     fn mesh_whole_faces(&self, face: FaceDirection, quads: &mut Vec<Quad>) {
         let axis = face.axis();
         let (u_axis, v_axis) = quad_axes(face);
+        // For each slice, the voxels whose face may show, as a row of bits along `u` for each `v`: the opaque cubes whose voxel in front (in this brick) does not hide
+        // all of what looks at it. (The voxel in front of the last of a column is in the next brick, and is looked at in turn.)
+        let mut rows = vec![0u32; EDGE * EDGE];
+        for v in 0..EDGE {
+            for u in 0..EDGE {
+                let column = v * EDGE + u;
+                let opaque = self.columns.opaque[axis][column];
+                if opaque == 0 {
+                    continue;
+                }
+                let hidden = if face.is_positive() {
+                    self.columns.hides_toward_low[axis][column] >> 1
+                } else {
+                    self.columns.hides_toward_high[axis][column] << 1
+                };
+                let mut open = opaque & !hidden;
+                while open != 0 {
+                    let slice = open.trailing_zeros() as usize;
+                    open &= open - 1;
+                    rows[slice * EDGE + v] |= 1 << u;
+                }
+            }
+        }
         let mut mask: Vec<Option<(u32, u8)>> = vec![None; EDGE * EDGE];
-        for slice in 0..EDGE {
+        for (slice, row_of) in rows.as_chunks::<EDGE>().0.iter().enumerate() {
             let mut any = false;
-            for v in 0..EDGE {
-                for u in 0..EDGE {
+            for (v, &row) in row_of.iter().enumerate() {
+                let mut left = row;
+                while left != 0 {
+                    let u = left.trailing_zeros() as usize;
+                    left &= left - 1;
                     let mut p = [0usize; 3];
                     p[axis] = slice;
                     p[u_axis] = u;
                     p[v_axis] = v;
                     let index = local(p).index();
-                    let mut key = None;
-                    let model = self.models[index];
-                    if self.table.is_opaque_cube(model) {
-                        let (front, light) = self.in_front(p, face);
-                        if self.hidden_by(model, front, face) != u64::MAX {
-                            key = Some((self.material_of_face(index, face), light));
-                        }
+                    let (front, light) = self.in_front(p, face);
+                    if self.hidden_by(self.models[index], front, face) != u64::MAX {
+                        mask[v * EDGE + u] = Some((self.material_of_face(index, face), light));
+                        any = true;
                     }
-                    any |= key.is_some();
-                    mask[v * EDGE + u] = key;
                 }
             }
             if any {
-                merge_slice(face, slice, &mut mask, quads);
+                // (Merging takes every cell that was set, and leaves the mask empty for the next slice.)
+                merge_rows(face, slice, &mut mask, row_of, quads);
             }
         }
     }
@@ -298,6 +435,9 @@ impl<'a> MeshedBrick<'a> {
     /// again on the same plane looking the other way, lit by its own voxel, so that it is drawn to someone inside the voxel, whom the faces looking out would not
     /// show (the far side of a leaf block, seen through a hole in the near side).
     fn mesh_partial_blocks(&self, detailed: &mut Vec<DetailedQuad>) {
+        if !self.has_partial {
+            return;
+        }
         let eighths = SUBDIVISIONS as u16;
         for z in 0..EDGE {
             for y in 0..EDGE {
@@ -364,6 +504,70 @@ impl<'a> MeshedBrick<'a> {
     }
 }
 
+/// As [`merge_slice`], looking only where a bit of `rows` (one row of bits along `u` for each `v`) says a cell may be set.
+fn merge_rows(
+    face: FaceDirection,
+    slice: usize,
+    mask: &mut [Option<(u32, u8)>],
+    rows: &[u32; EDGE],
+    quads: &mut Vec<Quad>,
+) {
+    for (v0, &row) in rows.iter().enumerate() {
+        let mut left = row;
+        while left != 0 {
+            let u0 = left.trailing_zeros() as usize;
+            left &= left - 1;
+            if mask[v0 * EDGE + u0].is_some() {
+                take_rectangle(face, slice, mask, [u0, v0], quads);
+            }
+        }
+    }
+}
+
+/// Takes the rectangle of equal cells that begins at `[u0, v0]` out of the mask, as wide as it can be and then as high, and adds its quad.
+fn take_rectangle(
+    face: FaceDirection,
+    slice: usize,
+    mask: &mut [Option<(u32, u8)>],
+    [u0, v0]: [usize; 2],
+    quads: &mut Vec<Quad>,
+) -> usize {
+    let axis = face.axis();
+    let (u_axis, v_axis) = quad_axes(face);
+    let key = mask[v0 * EDGE + u0].expect("a rectangle begins at a set cell");
+    let mut width = 1;
+    while u0 + width < EDGE && mask[v0 * EDGE + u0 + width] == Some(key) {
+        width += 1;
+    }
+    let mut height = 1;
+    'grow: while v0 + height < EDGE {
+        for u in u0..u0 + width {
+            if mask[(v0 + height) * EDGE + u] != Some(key) {
+                break 'grow;
+            }
+        }
+        height += 1;
+    }
+    for v in v0..v0 + height {
+        for u in u0..u0 + width {
+            mask[v * EDGE + u] = None;
+        }
+    }
+    let mut origin = [0u8; 3];
+    origin[axis] = slice as u8;
+    origin[u_axis] = u0 as u8;
+    origin[v_axis] = v0 as u8;
+    quads.push(Quad {
+        origin,
+        width: width as u8,
+        height: height as u8,
+        face,
+        material: key.0,
+        light: key.1,
+    });
+    width
+}
+
 /// Covers the set cells of `mask` with maximal rectangles of equal material and brightness, clearing
 /// it as it goes.
 pub(crate) fn merge_slice(
@@ -372,46 +576,14 @@ pub(crate) fn merge_slice(
     mask: &mut [Option<(u32, u8)>],
     quads: &mut Vec<Quad>,
 ) {
-    let axis = face.axis();
-    let (u_axis, v_axis) = quad_axes(face);
     for v0 in 0..EDGE {
         let mut u0 = 0;
         while u0 < EDGE {
-            let Some(key) = mask[v0 * EDGE + u0] else {
+            if mask[v0 * EDGE + u0].is_none() {
                 u0 += 1;
                 continue;
-            };
-            let mut width = 1;
-            while u0 + width < EDGE && mask[v0 * EDGE + u0 + width] == Some(key) {
-                width += 1;
             }
-            let mut height = 1;
-            'grow: while v0 + height < EDGE {
-                for u in u0..u0 + width {
-                    if mask[(v0 + height) * EDGE + u] != Some(key) {
-                        break 'grow;
-                    }
-                }
-                height += 1;
-            }
-            for v in v0..v0 + height {
-                for u in u0..u0 + width {
-                    mask[v * EDGE + u] = None;
-                }
-            }
-            let mut origin = [0u8; 3];
-            origin[axis] = slice as u8;
-            origin[u_axis] = u0 as u8;
-            origin[v_axis] = v0 as u8;
-            quads.push(Quad {
-                origin,
-                width: width as u8,
-                height: height as u8,
-                face,
-                material: key.0,
-                light: key.1,
-            });
-            u0 += width;
+            u0 += take_rectangle(face, slice, mask, [u0, v0], quads);
         }
     }
 }
@@ -427,6 +599,7 @@ mod tests {
     use voxel_space::BRICK_VOXEL_COUNT;
 
     use super::*;
+    use crate::reference_mesher::mesh_brick_reference;
 
     const AIR: u32 = 0;
     const STONE: u32 = 1;
@@ -488,6 +661,118 @@ mod tests {
             Some(&leaves),
             Some(&backs_only),
         ])
+    }
+
+    /// A table of every kind of block meshing treats in its own way: air, a whole cube, a block with shapes by its state, glass, a block coloured by its state, leaves,
+    /// a block that shows its back faces and not its inner ones, a cube and a slab that colour a face.
+    fn every_kind_table() -> BlockTable {
+        let yellow = block_models::color_from_bytes([255, 216, 0]);
+        let air = BlockDefinition::air();
+        let cube = BlockDefinition::cube([0.5; 3]);
+        let rock = BlockDefinition::cube([0.4; 3]).with_shapes(vec![
+            Shape::full(),
+            Shape::half(FaceDirection::NegativeY),
+            Shape::half(FaceDirection::PositiveY),
+            Shape::stair(FaceDirection::PositiveX),
+        ]);
+        let glass = BlockDefinition::cube([0.7; 3]).with_sight_through(true);
+        let numbered =
+            BlockDefinition::cube([0.3; 3]).with_state_colors(vec![[0.1; 3], [0.2; 3], [0.3; 3]]);
+        let leaves = BlockDefinition::cube([0.1, 0.5, 0.2])
+            .with_sight_through(true)
+            .with_transparency(Transparency::Leaves);
+        let backs_only = BlockDefinition::cube([0.6; 3])
+            .with_sight_through(true)
+            .with_transparency(Transparency::Glass);
+        let port =
+            BlockDefinition::cube([0.3; 3]).with_face_colors(&[(FaceDirection::PositiveX, yellow)]);
+        let slab_port = BlockDefinition::cube([0.35; 3])
+            .with_shapes(vec![Shape::half(FaceDirection::NegativeY)])
+            .with_face_colors(&[(FaceDirection::PositiveY, yellow)]);
+        BlockTable::from_definitions(&[
+            Some(&air),
+            Some(&cube),
+            Some(&rock),
+            Some(&glass),
+            Some(&numbered),
+            Some(&leaves),
+            Some(&backs_only),
+            Some(&port),
+            Some(&slab_port),
+        ])
+    }
+
+    /// A brick of a terrain-like mixture: regions of one block (`coarse` voxels on a side), with a share of single voxels of any block, states, orientations and light.
+    fn mixed_channels(seed: u64, coarse: usize, odd_percent: u64) -> [ChannelStorage; 4] {
+        let hash = |x: usize, y: usize, z: usize, salt: u64| {
+            let mut mixed = seed ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            for part in [x as u64, y as u64, z as u64] {
+                mixed = (mixed ^ part).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                mixed ^= mixed >> 31;
+            }
+            mixed
+        };
+        let channel = |salt: u64, kinds: u64, regional: bool| {
+            let mut values = vec![0; BRICK_VOXEL_COUNT];
+            for z in 0..EDGE {
+                for y in 0..EDGE {
+                    for x in 0..EDGE {
+                        let odd = hash(x, y, z, salt + 1) % 100 < odd_percent;
+                        let value = if odd || !regional {
+                            hash(x, y, z, salt)
+                        } else {
+                            hash(x / coarse, y / coarse, z / coarse, salt)
+                        };
+                        values[local([x, y, z]).index()] = (value % kinds) as u32;
+                    }
+                }
+            }
+            ChannelStorage::from_values(&values)
+        };
+        // (Blocks 9 and 10 are beyond the table: what it does not know.)
+        [
+            channel(10, 11, true),
+            channel(20, 5, true),
+            channel(30, 24, true),
+            channel(40, 4, true),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_mesher_makes_the_same_quads_in_the_same_order_as_it_did(
+            seed in any::<u64>(),
+            coarse in 1usize..9,
+            odd_percent in 0u64..30,
+            has_states in any::<bool>(),
+            has_orientations in any::<bool>(),
+            has_light in any::<bool>(),
+            neighbours_there in 0u8..64,
+        ) {
+            let table = every_kind_table();
+            let center = mixed_channels(seed, coarse, odd_percent);
+            let around: Vec<[ChannelStorage; 4]> = (0..6u64)
+                .map(|face| mixed_channels(seed.wrapping_add(face + 1), coarse, odd_percent))
+                .collect();
+            fn view(channels: &[ChannelStorage; 4], states: bool, orientations: bool, light: bool) -> BrickChannels<'_> {
+                BrickChannels {
+                    blocks: &channels[0],
+                    states: states.then_some(&channels[1]),
+                    orientations: orientations.then_some(&channels[2]),
+                    light: light.then_some(&channels[3]),
+                }
+            }
+            let input = BrickNeighbourhood {
+                center: view(&center, has_states, has_orientations, has_light),
+                neighbours: std::array::from_fn(|face| {
+                    (neighbours_there >> face & 1 == 1)
+                        .then(|| view(&around[face], has_states, has_orientations, has_light))
+                }),
+            };
+            prop_assert_eq!(mesh_brick(&input, &table), mesh_brick_reference(&input, &table));
+        }
     }
 
     fn leafy_mesh(blocks: &ChannelStorage, light: Option<&ChannelStorage>) -> BrickMesh {

@@ -1057,6 +1057,338 @@ struct SizedTarget {
     view: wgpu::TextureView,
 }
 
+/// How many bricks of a picture, or casters of its shadow maps, make it worth encoding them on a thread of their own: a thread costs some tens of microseconds, a
+/// brick a few.
+const PARTS_FROM: usize = 600;
+
+/// The meshes a frame draws, by drawable.
+#[derive(Clone, Copy)]
+struct MeshLookup<'a> {
+    bricks: &'a MeshStore<BrickCoordinate, GpuBrick>,
+    ship_bricks: &'a MeshStore<(GridId, BrickCoordinate), GpuBrick>,
+    coarse_nodes: &'a MeshStore<BrickCube, GpuBrick>,
+    ship_coarse_nodes: &'a MeshStore<(GridId, BrickCube), GpuBrick>,
+    avatars: &'a [GpuBrick],
+    boxes: &'a HashMap<(u32, [u8; 3], EntityShape), GpuBrick>,
+}
+
+impl<'a> MeshLookup<'a> {
+    fn held(&self, key: HeldMesh) -> &'a GpuBrick {
+        match key {
+            HeldMesh::Brick(coordinate) => self.bricks.drawn(&coordinate).expect(DRAWN),
+            HeldMesh::GridBrick(grid, coordinate) => {
+                self.ship_bricks.drawn(&(grid, coordinate)).expect(DRAWN)
+            }
+            HeldMesh::Node(cube) => self.coarse_nodes.drawn(&cube).expect(DRAWN),
+            HeldMesh::GridNode(grid, cube) => {
+                self.ship_coarse_nodes.drawn(&(grid, cube)).expect(DRAWN)
+            }
+        }
+    }
+
+    fn mesh(&self, key: MeshKey) -> &'a GpuBrick {
+        match key {
+            MeshKey::Held(held) => self.held(held),
+            MeshKey::Avatar(color) => &self.avatars[color],
+            MeshKey::Box(key) => &self.boxes[&key],
+        }
+    }
+}
+
+/// What encoding a frame's draws needs of the renderer, apart from the rest of it, so that threads can share it. (The renderer as a whole cannot be shared: the window of
+/// voxels that block the sun keeps a cell that only its owner may touch.)
+struct Drawing<'a> {
+    device: &'a wgpu::Device,
+    meshes: MeshLookup<'a>,
+    placements: &'a wgpu::BindGroup,
+    placement_stride: u64,
+    drawables: &'a [Drawable],
+    slots: &'a Slots,
+    shadow_views: &'a [wgpu::TextureView],
+    frame_stride: u64,
+    shadow_group: &'a wgpu::BindGroup,
+    sun_map_pipelines: &'a ShadowPipelines,
+    sky_map_pipelines: &'a ShadowPipelines,
+    color_view: &'a wgpu::TextureView,
+    depth_view: &'a wgpu::TextureView,
+    clear: wgpu::Color,
+    frame_group: &'a wgpu::BindGroup,
+    companion_group: Option<&'a wgpu::BindGroup>,
+    contact_group: Option<&'a wgpu::BindGroup>,
+    whole_pipeline: &'a wgpu::RenderPipeline,
+    detailed_pipeline: &'a wgpu::RenderPipeline,
+    sky_pipeline: Option<&'a wgpu::RenderPipeline>,
+    skip_faces_looking_away: bool,
+    along: Option<Vec3>,
+}
+
+/// What a thread gave back, or its panic in this one.
+fn joined<T>(job: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    job.join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+impl Drawing<'_> {
+    /// Where the placement of this drawable is in the buffer of them.
+    fn placement_offset(&self, index: usize) -> u32 {
+        (u64::from(self.slots.get(index)) * self.placement_stride) as u32
+    }
+
+    fn encoder(&self, label: &str) -> wgpu::CommandEncoder {
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+    }
+
+    /// Encodes the maps of the sun and of the sky that are drawn again this frame.
+    fn shadow_maps(&self, plan: &ShadowPlan) -> wgpu::CommandBuffer {
+        let mut encoder = self.encoder("shadow maps");
+        let sun_maps = plan
+            .cascades
+            .iter()
+            .enumerate()
+            .map(|(index, planned)| (MapKind::Sun, index, planned));
+        let sky_maps = plan
+            .sky
+            .iter()
+            .enumerate()
+            .map(|(index, planned)| (MapKind::Sky, index, planned));
+        for (kind, index, planned) in sun_maps.chain(sky_maps) {
+            if !planned.drawn {
+                continue;
+            }
+            let layer = kind.first_layer() + index;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_views[layer],
+                    depth_ops: Some(wgpu::Operations {
+                        // (Depth grows toward the light: 0 is as far from it as the map goes, where nothing is.)
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let frame_offset = ((layer as u64 + 1) * self.frame_stride) as u32;
+            pass.set_bind_group(0, self.shadow_group, &[frame_offset]);
+            // (Only the faces the map keeps, the backs of things for the sun and the fronts for the sky: the others are not kept, and are not worth the vertices.)
+            let toward_light = planned.basis.toward_sun;
+            let pipelines = match kind {
+                MapKind::Sun => self.sun_map_pipelines,
+                MapKind::Sky => self.sky_map_pipelines,
+            };
+            pass.set_pipeline(&pipelines.quads);
+            for &caster in &planned.casters {
+                let mesh = self.meshes.mesh(self.drawables[caster].mesh);
+                let Some(quads) = &mesh.quads else {
+                    continue;
+                };
+                let rotation = &self.drawables[caster].placement.rotation;
+                let ranges = GpuBrick::map_faces(kind, &mesh.quad_faces, rotation, toward_light);
+                if ranges.is_empty() {
+                    continue;
+                }
+                pass.set_bind_group(1, self.placements, &[self.placement_offset(caster)]);
+                pass.set_vertex_buffer(0, quads.slice(..));
+                for range in ranges {
+                    pass.draw(0..6, range);
+                }
+            }
+            pass.set_pipeline(&pipelines.detailed);
+            for &caster in &planned.casters {
+                let mesh = self.meshes.mesh(self.drawables[caster].mesh);
+                let Some(detailed) = &mesh.detailed else {
+                    continue;
+                };
+                let rotation = &self.drawables[caster].placement.rotation;
+                let ranges =
+                    GpuBrick::map_faces(kind, &mesh.detailed_faces, rotation, toward_light);
+                if ranges.is_empty() {
+                    continue;
+                }
+                pass.set_bind_group(1, self.placements, &[self.placement_offset(caster)]);
+                pass.set_vertex_buffer(0, detailed.slice(..));
+                for range in ranges {
+                    pass.draw(0..6, range);
+                }
+            }
+        }
+        encoder.finish()
+    }
+
+    /// A pass of the picture, with what every draw of it is bound to: the first clears the picture, the others draw over what is there; the last lets go of the depth.
+    fn picture_pass<'encoder>(
+        &self,
+        encoder: &'encoder mut wgpu::CommandEncoder,
+        first: bool,
+        last: bool,
+    ) -> wgpu::RenderPass<'encoder> {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("voxel pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: self.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: if first {
+                        wgpu::LoadOp::Clear(self.clear)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: self.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    // (Depth is reversed: 0 is as far as can be.)
+                    load: if first {
+                        wgpu::LoadOp::Clear(0.0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: if last {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, self.frame_group, &[]);
+        if let Some(group) = self.companion_group {
+            pass.set_bind_group(3, group, &[]);
+        }
+        if let Some(group) = self.contact_group {
+            pass.set_bind_group(2, group, &[]);
+        }
+        pass
+    }
+
+    /// The whole quads of these bricks, with the pipeline for them: how many quads were left out. (Only the faces of a brick that can look at the camera: the others are
+    /// quads the rasteriser would throw away, after the vertex shader had run on all four of their corners.)
+    fn whole_quads(&self, pass: &mut wgpu::RenderPass<'_>, bricks: &[usize]) -> usize {
+        let mut skipped = 0;
+        pass.set_pipeline(self.whole_pipeline);
+        for &index in bricks {
+            let brick = self.meshes.mesh(self.drawables[index].mesh);
+            let Some(quads) = &brick.quads else {
+                continue;
+            };
+            pass.set_bind_group(1, self.placements, &[self.placement_offset(index)]);
+            pass.set_vertex_buffer(0, quads.slice(..));
+            skipped += draw_quads_facing(
+                pass,
+                &brick.quad_faces,
+                seen_from(
+                    self.skip_faces_looking_away,
+                    self.along,
+                    &self.drawables[index].placement,
+                ),
+            );
+        }
+        skipped
+    }
+
+    /// The first part of the picture: the whole quads of the nearest bricks.
+    fn first_part(&self, bricks: &[usize]) -> (wgpu::CommandBuffer, usize) {
+        let mut encoder = self.encoder("the near part of a voxel frame");
+        let skipped = {
+            let mut pass = self.picture_pass(&mut encoder, true, false);
+            self.whole_quads(&mut pass, bricks)
+        };
+        (encoder.finish(), skipped)
+    }
+
+    /// The rest of the picture: the whole quads after the first `split` bricks, and everything else, avatars and boxes drawn whole. (With `split` 0 it is the whole
+    /// picture.)
+    fn rest(
+        &self,
+        visible: &[usize],
+        split: usize,
+        visible_avatars: &[usize],
+        visible_boxes: &[usize],
+        crosshair: Option<&Crosshair>,
+        overlay: &Overlay,
+    ) -> (wgpu::CommandBuffer, usize) {
+        let mut encoder = self.encoder("voxel frame");
+        let mut looking_away_skipped;
+        {
+            let mut pass = self.picture_pass(&mut encoder, split == 0, true);
+            looking_away_skipped = self.whole_quads(&mut pass, &visible[split..]);
+            // The bricks that have blocks that do not fill their cells, with the other pipeline.
+            pass.set_pipeline(self.detailed_pipeline);
+            for &index in visible {
+                let brick = self.meshes.mesh(self.drawables[index].mesh);
+                let Some(detailed) = &brick.detailed else {
+                    continue;
+                };
+                pass.set_bind_group(1, self.placements, &[self.placement_offset(index)]);
+                pass.set_vertex_buffer(0, detailed.slice(..));
+                looking_away_skipped += draw_quads_facing(
+                    &mut pass,
+                    &brick.detailed_faces,
+                    seen_from(
+                        self.skip_faces_looking_away,
+                        self.along,
+                        &self.drawables[index].placement,
+                    ),
+                );
+            }
+            pass.set_pipeline(self.whole_pipeline);
+            for &index in visible_avatars {
+                let mesh = self.meshes.mesh(self.drawables[index].mesh);
+                let Some(quads) = &mesh.quads else {
+                    continue;
+                };
+                pass.set_bind_group(1, self.placements, &[self.placement_offset(index)]);
+                pass.set_vertex_buffer(0, quads.slice(..));
+                pass.draw(0..6, 0..mesh.quad_count);
+            }
+            // Boxes: the faces that fill a cell, then the ones that do not (a box is all of the second kind unless
+            // it is a whole voxel).
+            for &index in visible_boxes {
+                let mesh = self.meshes.mesh(self.drawables[index].mesh);
+                let Some(quads) = &mesh.quads else {
+                    continue;
+                };
+                pass.set_bind_group(1, self.placements, &[self.placement_offset(index)]);
+                pass.set_vertex_buffer(0, quads.slice(..));
+                pass.draw(0..6, 0..mesh.quad_count);
+            }
+            pass.set_pipeline(self.detailed_pipeline);
+            for &index in visible_boxes {
+                let mesh = self.meshes.mesh(self.drawables[index].mesh);
+                let Some(detailed) = &mesh.detailed else {
+                    continue;
+                };
+                pass.set_bind_group(1, self.placements, &[self.placement_offset(index)]);
+                pass.set_vertex_buffer(0, detailed.slice(..));
+                pass.draw(0..6, 0..mesh.detailed_count);
+            }
+            // The sky last, over the pixels nothing was drawn at (the depth is still the clear value, 0): what is drawn is a few of the pixels, where drawing it first was all of them.
+            if let Some(sky) = self.sky_pipeline {
+                pass.set_bind_group(0, self.frame_group, &[]);
+                pass.set_pipeline(sky);
+                pass.draw(0..3, 0..1);
+            }
+            if let Some(crosshair) = crosshair {
+                crosshair.draw(&mut pass);
+            }
+            overlay.draw(&mut pass);
+        }
+        (encoder.finish(), looking_away_skipped)
+    }
+}
+
 /// The corners, relative to the camera, of the box that holds what an orthographic camera sees: as wide and high as its picture, and along the way it looks from the nearest to
 /// the farthest of the things seen (`spheres`: the middle relative to the camera and the radius of each), within its near and far planes. `None` for a perspective camera.
 fn box_seen(
@@ -2568,24 +2900,18 @@ impl VoxelRenderer {
         frame
     }
 
-    fn brick_of(&self, key: HeldMesh) -> &GpuBrick {
-        match key {
-            HeldMesh::Brick(coordinate) => self.bricks.drawn(&coordinate).expect(DRAWN),
-            HeldMesh::GridBrick(grid, coordinate) => {
-                self.ship_bricks.drawn(&(grid, coordinate)).expect(DRAWN)
-            }
-            HeldMesh::Node(cube) => self.coarse_nodes.drawn(&cube).expect(DRAWN),
-            HeldMesh::GridNode(grid, cube) => {
-                self.ship_coarse_nodes.drawn(&(grid, cube)).expect(DRAWN)
-            }
-        }
+    fn mesh(&self, key: MeshKey) -> &GpuBrick {
+        self.mesh_lookup().mesh(key)
     }
 
-    fn mesh(&self, key: MeshKey) -> &GpuBrick {
-        match key {
-            MeshKey::Held(held) => self.brick_of(held),
-            MeshKey::Avatar(color) => &self.avatar_meshes[color],
-            MeshKey::Box(key) => &self.box_meshes[&key],
+    fn mesh_lookup(&self) -> MeshLookup<'_> {
+        MeshLookup {
+            bricks: &self.bricks,
+            ship_bricks: &self.ship_bricks,
+            coarse_nodes: &self.coarse_nodes,
+            ship_coarse_nodes: &self.ship_coarse_nodes,
+            avatars: &self.avatar_meshes,
+            boxes: &self.box_meshes,
         }
     }
 
@@ -3193,250 +3519,122 @@ impl VoxelRenderer {
         self.crosshair.set_screen_size(&self.queue, size);
         self.overlay.set_screen_size(&self.queue, size);
 
-        let depth_view = &self
-            .depth
-            .as_ref()
-            .expect("depth target was just created")
-            .view;
         let [red, green, blue] = lifted_color(
             srgb_to_linear_color(self.atmosphere.sky_color),
             self.shading.settings.scene_lift(),
         );
-        let placement_offset =
-            |index: usize| (u64::from(slots.get(index)) * self.placement_stride) as u32;
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("voxel frame"),
-            });
-        // The shadow maps first: the sun's view of what is near the camera, a map for each cascade that something is looked up in; and the terrain seen from straight above.
-        if let Some(plan) = &shadows {
-            let sun_maps = plan
-                .cascades
+        // (With no distance, or no picture on any block, the pipelines that read no picture: they are cheaper, by about a tenth of a frame on an integrated GPU. And while
+        // nothing is traced, the ones that have no walk of the sun's ray in them.)
+        let (whole_pipeline, detailed_pipeline, contact_group) = match (&self.contact, tracing) {
+            (Some(contact), true) => {
+                let (whole, detailed) = contact.pipelines(with_pictures, walk);
+                (whole, detailed, Some(contact.bind_group_ref()))
+            }
+            _ => match &self.picture_pipelines {
+                Some((whole, detailed)) if with_pictures => (whole, detailed, None),
+                _ => (&self.pipeline, &self.detailed_pipeline, None),
+            },
+        };
+        // (Blocks that cut holes cast shadows with holes: their pipelines read the pictures, and are used only while such blocks are in the palette and pictures are
+        // drawn at all; otherwise the maps are drawn as they always were.)
+        let cutout_pipelines = match &self.cutout_shadow_pipelines {
+            Some(pipelines) if self.cutouts_in_use && self.picture_distance > 0.0 => {
+                Some(pipelines)
+            }
+            _ => None,
+        };
+        let drawing = Drawing {
+            device: &self.device,
+            meshes: self.mesh_lookup(),
+            placements: &self.placements.bind_group,
+            placement_stride: self.placement_stride,
+            drawables: &drawables,
+            slots: &slots,
+            shadow_views: &self.shadow_target.layer_views,
+            frame_stride: self.frame_stride,
+            shadow_group: if cutout_pipelines.is_some() {
+                &self.shadow_picture_group
+            } else {
+                &self.shadow_frame_group
+            },
+            sun_map_pipelines: cutout_pipelines.map_or(&self.shadow_pipelines, |(sun, _)| sun),
+            sky_map_pipelines: cutout_pipelines.map_or(&self.sky_pipelines, |(_, sky)| sky),
+            color_view,
+            depth_view: &self
+                .depth
+                .as_ref()
+                .expect("depth target was just created")
+                .view,
+            clear: wgpu::Color {
+                r: f64::from(red),
+                g: f64::from(green),
+                b: f64::from(blue),
+                a: 1.0,
+            },
+            frame_group: &self.frame_bind_group,
+            companion_group: with_pictures.then_some(&self.companion_group),
+            contact_group,
+            whole_pipeline,
+            detailed_pipeline,
+            sky_pipeline: (!self.atmosphere.heavens.is_empty()).then_some(&self.sky_pipeline),
+            skip_faces_looking_away,
+            along,
+        };
+        // The commands of the shadow maps and of the first half of the picture are encoded on threads of their own while this one encodes the rest: encoding the thousands
+        // of draws is much of what a frame costs the processor. They are submitted in the order they were always drawn in, so the picture is the same.
+        let casters: usize = shadows.as_ref().map_or(0, |plan| {
+            plan.cascades
                 .iter()
-                .enumerate()
-                .map(|(index, planned)| (MapKind::Sun, index, planned));
-            let sky_maps = plan
-                .sky
-                .iter()
-                .enumerate()
-                .map(|(index, planned)| (MapKind::Sky, index, planned));
-            for (kind, index, planned) in sun_maps.chain(sky_maps) {
-                if !planned.drawn {
-                    continue;
-                }
-                let layer = kind.first_layer() + index;
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("shadow pass"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.shadow_target.layer_views[layer],
-                        depth_ops: Some(wgpu::Operations {
-                            // (Depth grows toward the light: 0 is as far from it as the map goes, where nothing is.)
-                            load: wgpu::LoadOp::Clear(0.0),
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                .chain(&plan.sky)
+                .filter(|planned| planned.drawn)
+                .map(|planned| planned.casters.len())
+                .sum()
+        });
+        let split = if visible.len() >= PARTS_FROM {
+            visible.len() / 2
+        } else {
+            0
+        };
+        let crosshair = self.crosshair_enabled.then_some(&self.crosshair);
+        let overlay = &self.overlay;
+        let (shadow_commands, first_commands, (rest_commands, rest_skipped)) =
+            std::thread::scope(|scope| {
+                let drawing = &drawing;
+                let shadow_job = shadows
+                    .as_ref()
+                    .filter(|_| casters >= PARTS_FROM)
+                    .map(|plan| scope.spawn(move || drawing.shadow_maps(plan)));
+                let first_job = (split > 0).then(|| {
+                    let first = &visible[..split];
+                    scope.spawn(move || drawing.first_part(first))
                 });
-                let frame_offset = ((layer as u64 + 1) * self.frame_stride) as u32;
-                // (Blocks that cut holes cast shadows with holes: their pipelines read the pictures, and are used only while such blocks are in the palette and pictures are
-                // drawn at all; otherwise the maps are drawn as they always were.)
-                let cutout_pipelines = match &self.cutout_shadow_pipelines {
-                    Some(pipelines) if self.cutouts_in_use && self.picture_distance > 0.0 => {
-                        Some(pipelines)
-                    }
-                    _ => None,
-                };
-                pass.set_bind_group(
-                    0,
-                    if cutout_pipelines.is_some() {
-                        &self.shadow_picture_group
-                    } else {
-                        &self.shadow_frame_group
-                    },
-                    &[frame_offset],
+                // (A few casters are not worth a thread.)
+                let few = shadows
+                    .as_ref()
+                    .filter(|_| casters > 0 && casters < PARTS_FROM)
+                    .map(|plan| drawing.shadow_maps(plan));
+                let rest = drawing.rest(
+                    &visible,
+                    split,
+                    &visible_avatars,
+                    &visible_boxes,
+                    crosshair,
+                    overlay,
                 );
-                // (Only the faces the map keeps, the backs of things for the sun and the fronts for the sky: the others are not kept, and are not worth the vertices.)
-                let toward_light = planned.basis.toward_sun;
-                let pipelines = match (kind, cutout_pipelines) {
-                    (MapKind::Sun, None) => &self.shadow_pipelines,
-                    (MapKind::Sky, None) => &self.sky_pipelines,
-                    (MapKind::Sun, Some((sun, _))) => sun,
-                    (MapKind::Sky, Some((_, sky))) => sky,
-                };
-                pass.set_pipeline(&pipelines.quads);
-                for &caster in &planned.casters {
-                    let mesh = self.mesh(drawables[caster].mesh);
-                    let Some(quads) = &mesh.quads else {
-                        continue;
-                    };
-                    let rotation = &drawables[caster].placement.rotation;
-                    let ranges =
-                        GpuBrick::map_faces(kind, &mesh.quad_faces, rotation, toward_light);
-                    if ranges.is_empty() {
-                        continue;
-                    }
-                    pass.set_bind_group(
-                        1,
-                        &self.placements.bind_group,
-                        &[placement_offset(caster)],
-                    );
-                    pass.set_vertex_buffer(0, quads.slice(..));
-                    for range in ranges {
-                        pass.draw(0..6, range);
-                    }
-                }
-                pass.set_pipeline(&pipelines.detailed);
-                for &caster in &planned.casters {
-                    let mesh = self.mesh(drawables[caster].mesh);
-                    let Some(detailed) = &mesh.detailed else {
-                        continue;
-                    };
-                    let rotation = &drawables[caster].placement.rotation;
-                    let ranges =
-                        GpuBrick::map_faces(kind, &mesh.detailed_faces, rotation, toward_light);
-                    if ranges.is_empty() {
-                        continue;
-                    }
-                    pass.set_bind_group(
-                        1,
-                        &self.placements.bind_group,
-                        &[placement_offset(caster)],
-                    );
-                    pass.set_vertex_buffer(0, detailed.slice(..));
-                    for range in ranges {
-                        pass.draw(0..6, range);
-                    }
-                }
-            }
-        }
-        let mut looking_away_skipped = 0usize;
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("voxel pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(red),
-                            g: f64::from(green),
-                            b: f64::from(blue),
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        // (Depth is reversed: 0 is as far as can be.)
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                let shadows = shadow_job.map(joined).or(few);
+                (shadows, first_job.map(joined), rest)
             });
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            if with_pictures {
-                pass.set_bind_group(3, &self.companion_group, &[]);
-            }
-            // (With no distance, or no picture on any block, the pipelines that read no picture: they are cheaper, by about a tenth of a frame on an integrated GPU. And while
-            // nothing is traced, the ones that have no walk of the sun's ray in them.)
-            let (whole_pipeline, detailed_pipeline) = match (&self.contact, tracing) {
-                (Some(contact), true) => {
-                    pass.set_bind_group(2, contact.bind_group_ref(), &[]);
-                    let (whole, detailed) = contact.pipelines(with_pictures, walk);
-                    (whole, detailed)
-                }
-                _ => match &self.picture_pipelines {
-                    Some((whole, detailed)) if with_pictures => (whole, detailed),
-                    _ => (&self.pipeline, &self.detailed_pipeline),
-                },
-            };
-            // (Only the faces of a brick that can look at the camera: the others are quads the rasteriser would throw away, after the vertex shader had run on all four of their
-            // corners. The avatars and boxes are few and are drawn whole.)
-            pass.set_pipeline(whole_pipeline);
-            for &index in &visible {
-                let brick = self.mesh(drawables[index].mesh);
-                let Some(quads) = &brick.quads else {
-                    continue;
-                };
-                pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
-                pass.set_vertex_buffer(0, quads.slice(..));
-                looking_away_skipped += draw_quads_facing(
-                    &mut pass,
-                    &brick.quad_faces,
-                    seen_from(skip_faces_looking_away, along, &drawables[index].placement),
-                );
-            }
-            // The bricks that have blocks that do not fill their cells, with the other pipeline.
-            pass.set_pipeline(detailed_pipeline);
-            for &index in &visible {
-                let brick = self.mesh(drawables[index].mesh);
-                let Some(detailed) = &brick.detailed else {
-                    continue;
-                };
-                pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
-                pass.set_vertex_buffer(0, detailed.slice(..));
-                looking_away_skipped += draw_quads_facing(
-                    &mut pass,
-                    &brick.detailed_faces,
-                    seen_from(skip_faces_looking_away, along, &drawables[index].placement),
-                );
-            }
-            pass.set_pipeline(whole_pipeline);
-            for &index in &visible_avatars {
-                let mesh = self.mesh(drawables[index].mesh);
-                let Some(quads) = &mesh.quads else {
-                    continue;
-                };
-                pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
-                pass.set_vertex_buffer(0, quads.slice(..));
-                pass.draw(0..6, 0..mesh.quad_count);
-            }
-            // Boxes: the faces that fill a cell, then the ones that do not (a box is all of the second kind unless
-            // it is a whole voxel).
-            for &index in &visible_boxes {
-                let mesh = self.mesh(drawables[index].mesh);
-                let Some(quads) = &mesh.quads else {
-                    continue;
-                };
-                pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
-                pass.set_vertex_buffer(0, quads.slice(..));
-                pass.draw(0..6, 0..mesh.quad_count);
-            }
-            pass.set_pipeline(detailed_pipeline);
-            for &index in &visible_boxes {
-                let mesh = self.mesh(drawables[index].mesh);
-                let Some(detailed) = &mesh.detailed else {
-                    continue;
-                };
-                pass.set_bind_group(1, &self.placements.bind_group, &[placement_offset(index)]);
-                pass.set_vertex_buffer(0, detailed.slice(..));
-                pass.draw(0..6, 0..mesh.detailed_count);
-            }
-            // The sky last, over the pixels nothing was drawn at (the depth is still the clear value, 0): what is drawn is a few of the pixels, where drawing it first was all of them.
-            if !self.atmosphere.heavens.is_empty() {
-                pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                pass.set_pipeline(&self.sky_pipeline);
-                pass.draw(0..3, 0..1);
-            }
-            if self.crosshair_enabled {
-                self.crosshair.draw(&mut pass);
-            }
-            self.overlay.draw(&mut pass);
-        }
-        statistics.quads_looking_away_skipped = looking_away_skipped;
-        self.queue.submit([encoder.finish()]);
+        let (first_commands, first_skipped) = match first_commands {
+            Some((commands, skipped)) => (Some(commands), skipped),
+            None => (None, 0),
+        };
+        statistics.quads_looking_away_skipped = first_skipped + rest_skipped;
+        self.queue.submit(
+            shadow_commands
+                .into_iter()
+                .chain(first_commands)
+                .chain([rest_commands]),
+        );
         statistics
     }
 
