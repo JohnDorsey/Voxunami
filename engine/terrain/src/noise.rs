@@ -326,7 +326,9 @@ impl OctaveCache {
         };
         let slot = ((cell_x & 1) | ((cell_y & 1) << 1) | ((cell_z & 1) << 2)) as usize;
         let cell = [cell_x, cell_y, cell_z];
-        if self.cells[slot] != cell {
+        // (Compared part by part: comparing the arrays is a call to `memcmp`, in a loop that every voxel runs.)
+        let [held_x, held_y, held_z] = self.cells[slot];
+        if (held_x ^ cell_x) | (held_y ^ cell_y) | (held_z ^ cell_z) != 0 {
             self.fill(slot, cell, dimensionality);
         }
         let corners = &self.corners[slot];

@@ -28,6 +28,9 @@ use terrain::{DensityField, Sampler, ShellCaves};
 use terrain::{Dimensionality, FractalNoise, NoiseCache, mix};
 use terrain::{SURFACE_LAYER_DEPTH, SolidBall, SurfaceLayers, TerrainGenerator};
 
+/// Voxels along an edge of the blocks a brick's bounds are asked about before its voxels (see `generate_brick`).
+const BLOCK_EDGE: usize = 8;
+
 /// How far below the greatest a face's share of the direction can be and still count, as a share of the distance from the centre: the width of the seam.
 const BLEND_BAND: f64 = 0.15;
 
@@ -139,6 +142,37 @@ impl Face {
     }
 }
 
+/// `coordinate as f64`, through an `i64` where it fits: the same number, rounded the same, without the call to a library routine that a 128-bit integer converts by (which a
+/// sample of every voxel would make three times). The wide way is a function of its own that is never inlined: written as one `match`, the compiler folded both ways into the
+/// call.
+#[inline]
+fn number(coordinate: i128) -> f64 {
+    let narrow = coordinate as i64;
+    if i128::from(narrow) == coordinate {
+        narrow as f64
+    } else {
+        wide_number(coordinate)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn wide_number(coordinate: i128) -> f64 {
+    coordinate as f64
+}
+
+/// `across.floor() as i128`, the same integer: where it fits an `i64`, by truncating and taking one off where that went up, without the calls to the C library's `floor` and to
+/// the routine a 128-bit conversion makes (which every voxel near a face would make twice).
+#[inline]
+fn whole_voxel(across: f64) -> i128 {
+    if across.abs() < 9.2e18 {
+        let truncated = across as i64;
+        i128::from(truncated - i64::from(truncated as f64 > across))
+    } else {
+        across.floor() as i128
+    }
+}
+
 /// The ground of a planet, without caves: positive below the surface, and about the number of voxels below it.
 #[derive(Clone, Debug)]
 pub struct PlanetGround {
@@ -183,14 +217,9 @@ impl PlanetGround {
     }
 
     /// Where on the heightmap of a face a point at `ratio` times the distance along the face's axis across the face is read: in whole voxels.
+    #[inline]
     fn heightmap_coordinate(&self, ratio: f64) -> i128 {
-        let at = (self.radius * arctangent(ratio)).floor();
-        // (Converting through an `i64` where it fits is the same number, without the call to a library routine a 128-bit conversion makes.)
-        if at.abs() < 9.2e18 {
-            i128::from(at as i64)
-        } else {
-            at as i128
-        }
+        whole_voxel(self.radius * arctangent(ratio))
     }
 
     /// The share of each axis's face in the height at `position` (a point, not a direction), `weights[axis]`, with the squares adding to one.
@@ -255,11 +284,6 @@ impl PlanetGround {
 
     /// The middle of a voxel, which is where the field is asked.
     fn middle(position: VoxelCoordinate) -> [f64; 3] {
-        // (A 128-bit integer converts by a call to a library routine; through an `i64` where it fits, it is the same number, rounded the same.)
-        let number = |coordinate: i128| match i64::try_from(coordinate) {
-            Ok(narrow) => narrow as f64,
-            Err(_) => coordinate as f64,
-        };
         [
             number(position.x()) + 0.5,
             number(position.y()) + 0.5,
@@ -574,24 +598,54 @@ impl TerrainGenerator for PlanetGenerator {
         let mut materials = vec![self.materials.air; BRICK_VOXEL_COUNT];
         let mut cave_sample = self.caves.sampler();
         let mut ground_sample = self.ground.sampler();
-        for z in 0..BRICK_EDGE_LENGTH {
-            for y in 0..BRICK_EDGE_LENGTH {
-                for x in 0..BRICK_EDGE_LENGTH {
-                    let Some(position) = origin.checked_offset(x as i128, y as i128, z as i128)
-                    else {
-                        continue;
-                    };
-                    if may_have_caves && cave_sample(position, detail) <= 0.0 {
-                        continue;
-                    }
-                    let local = LocalVoxelIndex::new(x as u8, y as u8, z as u8);
-                    if below_the_layers {
-                        materials[local.index()] = self.materials.deep;
-                        continue;
-                    }
-                    let depth = ground_sample(position, detail);
-                    if depth > 0.0 {
-                        materials[local.index()] = self.layer(depth);
+        // The brick in blocks, each asked what its bounds say first: a block of air needs no voxel asked, nor one of deep ground with no room for a cave, and near the
+        // surface that is most of them.
+        let starts = || (0..BRICK_EDGE_LENGTH).step_by(BLOCK_EDGE);
+        for (block_z, block_y, block_x) in
+            starts().flat_map(|z| starts().flat_map(move |y| starts().map(move |x| (z, y, x))))
+        {
+            let block_ground_and_caves = origin
+                .checked_offset(block_x as i128, block_y as i128, block_z as i128)
+                .and_then(|low| {
+                    let across = BLOCK_EDGE as i128 - 1;
+                    VoxelBox::new(low, low.checked_offset(across, across, across)?)
+                })
+                .map(|region| {
+                    let ground = self.ground.bounds(&region, detail);
+                    let caves = may_have_caves && self.caves.bounds(&region, detail).lower() <= 0.0;
+                    (ground, caves)
+                });
+            let (block_below_the_layers, block_may_have_caves) = match block_ground_and_caves {
+                Some((ground, _)) if ground.upper() <= 0.0 => continue,
+                Some((ground, caves)) => (
+                    below_the_layers || ground.lower() > SURFACE_LAYER_DEPTH as f64,
+                    caves,
+                ),
+                None => (below_the_layers, may_have_caves),
+            };
+            for z in block_z..block_z + BLOCK_EDGE {
+                for y in block_y..block_y + BLOCK_EDGE {
+                    for x in block_x..block_x + BLOCK_EDGE {
+                        let local = LocalVoxelIndex::new(x as u8, y as u8, z as u8);
+                        if block_below_the_layers && !block_may_have_caves {
+                            materials[local.index()] = self.materials.deep;
+                            continue;
+                        }
+                        let Some(position) = origin.checked_offset(x as i128, y as i128, z as i128)
+                        else {
+                            continue;
+                        };
+                        if block_may_have_caves && cave_sample(position, detail) <= 0.0 {
+                            continue;
+                        }
+                        if block_below_the_layers {
+                            materials[local.index()] = self.materials.deep;
+                            continue;
+                        }
+                        let depth = ground_sample(position, detail);
+                        if depth > 0.0 {
+                            materials[local.index()] = self.layer(depth);
+                        }
                     }
                 }
             }
@@ -1216,6 +1270,71 @@ mod tests {
 
     // ---- bricks ----
 
+    #[test]
+    fn the_whole_voxel_of_a_place_across_a_face_is_its_floor() {
+        let mut places = vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            9.199e18,
+            -9.199e18,
+            9.3e18,
+            -9.3e18,
+            1e300,
+            -1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for power in [1, 10, 31, 52, 53, 62] {
+            let whole = (1u64 << power) as f64;
+            for near in [whole - 1.5, whole - 0.5, whole, whole + 0.5, whole + 1.0] {
+                places.extend([
+                    near,
+                    -near,
+                    near.next_up(),
+                    near.next_down(),
+                    -near.next_up(),
+                ]);
+            }
+        }
+        places.extend((0..300_000).map(|step| -50_000.0 + f64::from(step) * 0.333_333_7));
+        for across in places {
+            assert_eq!(whole_voxel(across), across.floor() as i128, "{across}");
+        }
+    }
+
+    #[test]
+    fn a_coordinate_converts_to_the_same_number_as_a_conversion_of_all_128_bits() {
+        let mut coordinates = vec![
+            0i128,
+            1,
+            -1,
+            i64::MAX as i128,
+            i64::MIN as i128,
+            i128::MAX,
+            i128::MIN,
+        ];
+        for power in [52, 53, 54, 62, 63, 64, 100] {
+            for near in -3i128..=3 {
+                coordinates.push((1i128 << power) + near);
+                coordinates.push(-(1i128 << power) + near);
+            }
+        }
+        for coordinate in coordinates {
+            assert_eq!(
+                number(coordinate).to_bits(),
+                (coordinate as f64).to_bits(),
+                "{coordinate}"
+            );
+        }
+    }
+
     /// The arctangent as it was before the shortcut for ratios within 1: the polynomial and the line beyond it, added.
     fn arctangent_in_full(x: f64) -> f64 {
         let magnitude = x.abs();
@@ -1330,6 +1449,52 @@ mod tests {
                 prop_assert_eq!(brick.get(fixture.material, local), expected);
             }
         }
+    }
+
+    /// Every voxel of bricks that the surface and the caves go through, on faces, seams and corners, near and deep: what the generator settles for a block of voxels by its
+    /// bounds ([`BLOCK_EDGE`]) is what each of those voxels says on its own.
+    #[test]
+    fn every_voxel_of_bricks_at_the_surface_and_in_the_caves_is_as_the_reference_has_it() {
+        let fixture = StandardTestLayout::default();
+        let directions: [[f64; 3]; 5] = [
+            [0.02, 1.0, -0.03],
+            [1.0, 0.86, 0.2],
+            [1.0, 0.93, 0.88],
+            [-0.82, -0.9, 1.0],
+            [0.1, 1.0, 0.3],
+        ];
+        let mut mixed_bricks = 0;
+        for settings in [small_planet(5), PlanetSettings::one_percent_of_earth(2024)] {
+            let generator = generator_of(settings, &fixture);
+            for direction in directions {
+                let length = (direction[0] * direction[0]
+                    + direction[1] * direction[1]
+                    + direction[2] * direction[2])
+                    .sqrt();
+                // The ground in this direction, with its hills.
+                let on_the_radius = direction.map(|c| c / length * settings.radius);
+                let surface = settings.radius
+                    + generator
+                        .ground
+                        .height(on_the_radius, settings.radius, FULL);
+                for depth in [-24.0, -4.0, 6.0, 40.0] {
+                    let reach = (surface - depth) / length;
+                    let coordinate = brick_of(direction.map(|c| (c * reach) as i128));
+                    let brick = generator.generate_brick(&fixture.layout, coordinate);
+                    for index in 0..BRICK_VOXEL_COUNT {
+                        let local = LocalVoxelIndex::from_index(index).unwrap();
+                        assert_eq!(
+                            brick.get(fixture.material, local),
+                            reference_material(&generator, coordinate.voxel_at(local)),
+                            "{coordinate:?} at {local:?}"
+                        );
+                    }
+                    mixed_bricks +=
+                        usize::from(brick.channel(fixture.material).uniform_value().is_none());
+                }
+            }
+        }
+        assert!(mixed_bricks > 20, "{mixed_bricks}");
     }
 
     #[test]

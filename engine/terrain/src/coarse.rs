@@ -314,17 +314,31 @@ pub fn coarse_node_from_fills(
                 // for each side that has air (a cell that is not drawn) against it is surface too; the most of the two.
                 let mixed = fill < 254;
                 let exposure = {
-                    let open_sides = [
-                        [-1, 0, 0],
-                        [1, 0, 0],
-                        [0, -1, 0],
-                        [0, 1, 0],
-                        [0, 0, -1],
-                        [0, 0, 1],
-                    ]
-                    .iter()
-                    .filter(|step| fill_at([x + step[0], y + step[1], z + step[2]]) < DRAWN_FILL)
-                    .count() as u32;
+                    // (A cell away from the node's faces has all six beside it in the node: read straight from the fills, without asking of each whether it is.)
+                    let within = |component: i128| (1..NODE_EDGE as i128 - 1).contains(&component);
+                    let open_sides = if within(x) && within(y) && within(z) {
+                        let at = index(cell);
+                        let row = NODE_EDGE;
+                        let layer = NODE_EDGE * NODE_EDGE;
+                        [at - 1, at + 1, at - row, at + row, at - layer, at + layer]
+                            .iter()
+                            .filter(|&&beside| fills[beside] < DRAWN_FILL)
+                            .count() as u32
+                    } else {
+                        [
+                            [-1, 0, 0],
+                            [1, 0, 0],
+                            [0, -1, 0],
+                            [0, 1, 0],
+                            [0, 0, -1],
+                            [0, 0, 1],
+                        ]
+                        .iter()
+                        .filter(|step| {
+                            fill_at([x + step[0], y + step[1], z + step[2]]) < DRAWN_FILL
+                        })
+                        .count() as u32
+                    };
                     let inside = if mixed { 1 } else { 0 };
                     open_sides.max(inside) * CoarseCell::EXPOSURE_ONE
                 };
