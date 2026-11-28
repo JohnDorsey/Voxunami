@@ -187,6 +187,9 @@ const SUN_DISC_SOFTNESS: f32 = 0.005;
 const TWILIGHT_SOFTNESS: f32 = 0.1;
 // The most `asin` is asked about: its answer at exactly 1 is not a number on some GPUs (the integrated AMD one, in DX12). A place on or in the ball is as near the surface as this.
 const MOST_OF_A_BALL: f32 = 0.999999;
+// The cosine of the angle from the middle of a ball to the sun below which no ball hides any of it: past 1.681 radians, more than the arc sine of all of a ball and the
+// softest edge together (1.675).
+const CLEAR_OF_A_BALL: f32 = -0.11;
 
 // How far over the surface of a ball, in its radii, a face is still turned all the way to the way out of the ball, and how far it is no longer turned (see `Sunlight` in
 // `sun.rs`).
@@ -243,17 +246,22 @@ fn sunlight(position: vec3<f32>, normal: vec3<f32>, distance: f32) -> Sunlight {
             nearest_over = over;
             way_out = -(scaled / scaled_length);
         }
-        // A place inside the ball is taken to be on its surface, in its direction: a face of a far node of a planet may be a little below the ground, inside the core, and
-        // it is lit by the terminator of the planet like the ground over it.
-        let ball_distance = max(true_distance, ball.w);
-        let share = ball.w / ball_distance;
-        let reach = asin(min(share, MOST_OF_A_BALL));
-        let separation = acos(clamp(dot(scaled / scaled_length, sun), -1.0, 1.0));
-        let share_squared = share * share;
-        let softness = SUN_DISC_SOFTNESS + TWILIGHT_SOFTNESS * share_squared * share_squared * share_squared * share_squared;
-        // A ball that takes up less of the sky than the soft edge is wide hides only part of the sun's disc, by the share of the area.
-        let coverage = min(reach / softness, 1.0);
-        visible = visible * (1.0 - coverage * coverage * (1.0 - smoothstep(reach - softness, reach + softness, separation)));
+        // A sun this far from the middle of the ball hides behind none of it, however near the ball is (it fills at most half the sky, and its soft edge: 1.675 radians
+        // from the middle), and the factor below would be 1 to the bit: the arc sine and cosine are not worked out. Most of a day is like that.
+        let sun_cosine = dot(scaled / scaled_length, sun);
+        if (sun_cosine > CLEAR_OF_A_BALL) {
+            // A place inside the ball is taken to be on its surface, in its direction: a face of a far node of a planet may be a little below the ground, inside the core,
+            // and it is lit by the terminator of the planet like the ground over it.
+            let ball_distance = max(true_distance, ball.w);
+            let share = ball.w / ball_distance;
+            let reach = asin(min(share, MOST_OF_A_BALL));
+            let separation = acos(clamp(sun_cosine, -1.0, 1.0));
+            let share_squared = share * share;
+            let softness = SUN_DISC_SOFTNESS + TWILIGHT_SOFTNESS * share_squared * share_squared * share_squared * share_squared;
+            // A ball that takes up less of the sky than the soft edge is wide hides only part of the sun's disc, by the share of the area.
+            let coverage = min(reach / softness, 1.0);
+            visible = visible * (1.0 - coverage * coverage * (1.0 - smoothstep(reach - softness, reach + softness, separation)));
+        }
     }
     var lit_normal = normal;
     if (nearest_over < 1.0e29) {

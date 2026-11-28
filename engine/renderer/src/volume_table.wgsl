@@ -126,14 +126,64 @@ fn volume_shade_level(in: VertexOutput) -> f32 {
     let front = vec3<i32>(floor(place + looks * 0.5 * on_axis));
     let near_brick = front >> vec3<u32>(5u);
     let near_entry = brick_entry(window, near_brick);
-    let low_low = blocks_cell(window, front - u_step - v_step, near_brick, near_entry);
-    let mid_low = blocks_cell(window, front - v_step, near_brick, near_entry);
-    let high_low = blocks_cell(window, front + u_step - v_step, near_brick, near_entry);
-    let low_mid = blocks_cell(window, front - u_step, near_brick, near_entry);
-    let high_mid = blocks_cell(window, front + u_step, near_brick, near_entry);
-    let low_high = blocks_cell(window, front - u_step + v_step, near_brick, near_entry);
-    let mid_high = blocks_cell(window, front + v_step, near_brick, near_entry);
-    let high_high = blocks_cell(window, front + u_step + v_step, near_brick, near_entry);
+    var low_low = 0.0;
+    var mid_low = 0.0;
+    var high_low = 0.0;
+    var low_mid = 0.0;
+    var high_mid = 0.0;
+    var low_high = 0.0;
+    var mid_high = 0.0;
+    var high_high = 0.0;
+    // Where all eight cells round the one in front are in its brick (in its plane, the cell is not on an edge of the brick), a brick with nothing that blocks the sun
+    // shades nothing, and in one that is mixed the cells that are in a row along x are bits of one word: for a face that looks along y or z, three words and not eight.
+    let in_plane = vec3<i32>(1) - vec3<i32>(on_axis);
+    let local = front & vec3<i32>(31);
+    let inside = all(local >= in_plane) && all(local <= vec3<i32>(31) - in_plane);
+    let bits = near_entry & BITS_ENTRY_MASK;
+    if (inside && (bits == ENTRY_EMPTY || bits == ENTRY_UNKNOWN)) {
+        return 0.0;
+    }
+    if (inside && bits >= FIRST_SLOT_ENTRY && axis != 0u) {
+        let slot = (bits - FIRST_SLOT_ENTRY) * SLOT_WORDS;
+        let at = vec3<u32>(local);
+        // (For a face that looks along y the rows are along z and the words are apart by 32; along z, the rows are along y and the words are next to each other.)
+        let row = select(1u, 32u, axis == 1u);
+        let middle = slot + at.z * 32u + at.y;
+        let shift = at.x - 1u;
+        let below = (pool[middle - row] >> shift) & 7u;
+        let same = (pool[middle] >> shift) & 7u;
+        let above = (pool[middle + row] >> shift) & 7u;
+        // A face that looks along y spans z (u) and x (v): a row is one u, its bits are the three v. One that looks along z spans x (u) and y (v): a row is one v, its bits
+        // the three u.
+        if (axis == 1u) {
+            low_low = f32(below & 1u);
+            low_mid = f32((below >> 1u) & 1u);
+            low_high = f32(below >> 2u);
+            mid_low = f32(same & 1u);
+            mid_high = f32(same >> 2u);
+            high_low = f32(above & 1u);
+            high_mid = f32((above >> 1u) & 1u);
+            high_high = f32(above >> 2u);
+        } else {
+            low_low = f32(below & 1u);
+            mid_low = f32((below >> 1u) & 1u);
+            high_low = f32(below >> 2u);
+            low_mid = f32(same & 1u);
+            high_mid = f32(same >> 2u);
+            low_high = f32(above & 1u);
+            mid_high = f32((above >> 1u) & 1u);
+            high_high = f32(above >> 2u);
+        }
+    } else {
+        low_low = blocks_cell(window, front - u_step - v_step, near_brick, near_entry);
+        mid_low = blocks_cell(window, front - v_step, near_brick, near_entry);
+        high_low = blocks_cell(window, front + u_step - v_step, near_brick, near_entry);
+        low_mid = blocks_cell(window, front - u_step, near_brick, near_entry);
+        high_mid = blocks_cell(window, front + u_step, near_brick, near_entry);
+        low_high = blocks_cell(window, front - u_step + v_step, near_brick, near_entry);
+        mid_high = blocks_cell(window, front + v_step, near_brick, near_entry);
+        high_high = blocks_cell(window, front + u_step + v_step, near_brick, near_entry);
+    }
     let level_00 = select(low_mid + mid_low + low_low, 3.0, low_mid + mid_low > 1.5);
     let level_10 = select(high_mid + mid_low + high_low, 3.0, high_mid + mid_low > 1.5);
     let level_01 = select(low_mid + mid_high + low_high, 3.0, low_mid + mid_high > 1.5);
