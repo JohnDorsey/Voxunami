@@ -45,6 +45,15 @@ const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const SEED: u64 = 2024;
 
+/// The first voxel of air over the pole of the planet of the world of [`SEED`], where a new player lands. (Coordinates near the origin are deep inside the planet,
+/// where its pull is that of a point and enormous: nothing is played there.)
+const GROUND: i128 = 63_682;
+
+/// A Cave player where a new one starts: on the ground at the top of the planet. (The server lands only a player who begins at exactly the game's own start.)
+fn at_the_spawn(view_radius: i128, yaw: f64, pitch: f64) -> World<Cave> {
+    World::<Cave>::new(view_radius, Cave::default_camera().position, yaw, pitch)
+}
+
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -443,7 +452,7 @@ impl<G: GameDefinition> Player<G> {
 
 fn walk_and_build() {
     use KeyCode::*;
-    let mut world = World::<Cave>::new(12, [16.5, 107.0, 16.5], 0.0, -15.0);
+    let mut world = at_the_spawn(12, 0.0, -15.0);
     world.run(2.0);
     world.run_looking(5.0, &[KeyW], 1.5, 0.1);
     world.run_looking(4.0, &[KeyW, ControlLeft, Space], -2.0, -0.2);
@@ -484,18 +493,18 @@ fn walk_and_build() {
 
 fn fly_far_and_look() {
     use KeyCode::*;
-    let mut world = World::<Cave>::new(12, [16.5, 140.0, 16.5], 90.0, -10.0);
+    let mut world = at_the_spawn(12, 90.0, -10.0);
     world.command("/fly");
     world.run_looking(8.0, &[KeyW, ControlLeft], 1.0, 0.0);
     world.run_looking(6.0, &[Space, ControlLeft], 0.5, -0.8);
     world.run_looking(10.0, &[KeyW, ControlLeft], 2.0, 0.0);
-    world.command("/tp 16 2500 16");
+    world.command(&format!("/tp 16 {} 16", GROUND + 2400));
     world.look(0.0, -45.0);
     world.run_looking(6.0, &[KeyW, ControlLeft], 1.5, -0.2);
     world.command("/tp 16 163710 16");
     world.look(0.0, -90.0);
     world.run_looking(8.0, &[KeyW], 1.0, 0.3);
-    world.command("/tp 16 200 16");
+    world.command(&format!("/tp 16 {} 16", GROUND + 60));
     world.run(2.0);
     // The map: gone round, zoomed in and out, locked on things, and the camera let go.
     world.press(KeyM);
@@ -609,26 +618,34 @@ fn arrive(world: &mut World<Cave>, command: &str) {
 fn bench() {
     use KeyCode::*;
     let started = Instant::now();
-    let mut world = World::<Cave>::new(12, [16.5, 140.0, 16.5], 0.0, -20.0);
+    let mut world = at_the_spawn(12, 0.0, -20.0);
     world.pace = 1.0;
     println!("loaded in {:.2} s", started.elapsed().as_secs_f64());
     world.command("/fly");
     world.run(3.0);
-    for place in ["/tp 3000 160 3000", "/tp -5000 200 2000", "/tp 16 140 16"] {
+    let over_the_pole = format!("/tp 16 {} 16", GROUND + 30);
+    for place in [
+        "/tp voxunami_cave:planet 75 0",
+        "/tp voxunami_cave:planet 70 120",
+        over_the_pole.as_str(),
+    ] {
         arrive(&mut world, place);
     }
     measure(&mut world, "still", 600, &[], 0.0);
     measure(&mut world, "turning", 600, &[], 0.01);
     measure(&mut world, "flying", 600, &[KeyW], 0.002);
     measure(&mut world, "flying fast", 600, &[KeyW, ControlLeft], 0.001);
-    world.command("/tp 16 2500 16");
+    world.command(&format!("/tp 16 {} 16", GROUND + 2400));
     world.look(0.0, -45.0);
     world.run(3.0);
     measure(&mut world, "high up", 600, &[KeyW, ControlLeft], 0.003);
 }
 
 /// Where the ships of the script are built: over the spawn, out of the way of the ground.
-const DECK: i128 = 140;
+const DECK: i128 = GROUND + 60;
+
+/// High enough that the planet hardly pulls.
+const SPACE: i128 = 200_000;
 
 fn ships_and_joints() {
     use KeyCode::*;
@@ -665,9 +682,10 @@ fn ships_and_joints() {
             view.set(orientation, at, down).expect("turned down");
         }
     });
-    world.command("/tp 16.5 141.5 11.5");
+    world.command(&format!("/tp 16.5 {} 11.5", DECK as f64 + 1.5));
     world.run(2.0);
     world.look(90.0, -32.0);
+    world.run(0.2);
     world.command("/ship sit");
     world.act(|server| {
         let ships: Vec<GridId> = server
@@ -700,13 +718,13 @@ fn ships_and_joints() {
         let mut view = server.grid(root).expect("the level");
         for x in 40..45 {
             for z in 20..25 {
-                view.set(channel, VoxelCoordinate::new(x, 150, z), stone)
+                view.set(channel, VoxelCoordinate::new(x, DECK + 10, z), stone)
                     .expect("a block");
             }
         }
     });
     world.command("/fly");
-    world.command("/tp 42.5 154 22.5");
+    world.command(&format!("/tp 42.5 {} 22.5", DECK + 14));
     world.look(0.0, -89.0);
     world.command("/ship create");
     world.command("/ship hold on");
@@ -720,7 +738,11 @@ fn ships_and_joints() {
             let grid = server
                 .create_grid(
                     LevelIndex::MAIN,
-                    pose(30.0 + index as f64 * 9.0, 130.0 + index as f64 * 7.0, 30.0),
+                    pose(
+                        30.0 + index as f64 * 9.0,
+                        (DECK - 10) as f64 + index as f64 * 7.0,
+                        30.0,
+                    ),
                 )
                 .expect("a ship");
             let mut view = server.grid(grid).expect("the ship");
@@ -735,7 +757,7 @@ fn ships_and_joints() {
             }
         }
     });
-    world.command("/tp 40 125 60");
+    world.command(&format!("/tp 40 {} 60", DECK - 15));
     world.look(0.0, -10.0);
     world.run(6.0);
 
@@ -754,7 +776,7 @@ fn ships_and_joints() {
                 (66, FaceDirection::NegativeX, -1),
             ] {
                 let grid = server
-                    .create_grid(LevelIndex::MAIN, pose(x as f64, 135.0, z as f64))
+                    .create_grid(LevelIndex::MAIN, pose(x as f64, SPACE as f64, z as f64))
                     .expect("a car");
                 let mut view = server.grid(grid).expect("the car");
                 for along in 0..4 {
@@ -774,7 +796,7 @@ fn ships_and_joints() {
             }
         });
     }
-    world.command("/tp 63 142 92");
+    world.command(&format!("/tp 63 {} 92", SPACE + 7));
     world.look(0.0, -35.0);
     world.run(8.0);
     world.command("/joint lock");
@@ -807,7 +829,7 @@ fn ships_and_joints() {
             .data()
             .grids()
             .iter()
-            .filter(|(_, grid)| grid.pose.position.brick().y() > 2000)
+            .filter(|(_, grid)| (2100..3000).contains(&grid.pose.position.brick().y()))
             .map(|(id, _)| id)
             .collect();
         for grid in far {
@@ -818,34 +840,50 @@ fn ships_and_joints() {
     world.run(8.0);
     world.look(0.0, -80.0);
     world.run(3.0);
+    // What the notes of the demo suggest: build something on the ground, make a ship of it, let it go.
+    world.command("/tp voxunami_cave:planet 90 0");
+    world.run(2.0);
+    world.look(0.0, -50.0);
+    for _ in 0..5 {
+        world.click(MouseButton::Secondary);
+        world.run(0.5);
+    }
+    world.command("/ship create");
+    world.command("/ship hold on");
+    world.run(1.0);
+    world.command("/ship hold off");
+    world.run(3.0);
 }
 
 fn levels_light_and_fire() {
     use KeyCode::*;
-    let mut world = World::<Cave>::new(8, [16.5, 107.0, 16.5], 0.0, -40.0);
+    let mut world = at_the_spawn(8, 0.0, -40.0);
     world.command("/fly");
+    let base = GROUND + 8;
+    world.command(&format!("/tp 24 {} 18", base + 4));
+    world.run(0.5);
     for (dx, dz) in [(0, 0), (2, 0), (-2, 0), (0, 2), (0, -2), (3, 3)] {
         request_block(
             &mut world.player.session,
-            VoxelCoordinate::new(44 + dx, 103, 16 + dz),
+            VoxelCoordinate::new(24 + dx, base, 16 + dz),
             "base_blocks:fire",
         );
     }
-    for x in 40..49 {
+    for x in 20..29 {
         request_block(
             &mut world.player.session,
-            VoxelCoordinate::new(x, 103, 20),
+            VoxelCoordinate::new(x, base, 20),
             "base_blocks:wood",
         );
     }
-    world.command("/tp 44 112 28");
-    world.run(6.0);
     request_block(
         &mut world.player.session,
-        VoxelCoordinate::new(40, 106, 18),
+        VoxelCoordinate::new(20, base + 3, 18),
         "base_blocks:lamp",
     );
-    world.run(4.0);
+    world.run(0.5);
+    world.command(&format!("/tp 24 {} 28", base + 9));
+    world.run(8.0);
     world.command("/light multiscale");
     world.run(4.0);
     world.command("/light classic");
@@ -912,8 +950,8 @@ fn network() {
             Player::new(
                 connection,
                 8,
-                [16.5 + f64::from(who) * 3.0, 108.0, 16.5],
-                0.0,
+                Cave::default_camera().position,
+                f64::from(who) * 40.0,
                 -30.0,
                 who,
                 &mut || std::thread::sleep(Duration::from_millis(1)),
