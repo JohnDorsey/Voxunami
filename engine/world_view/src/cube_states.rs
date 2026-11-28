@@ -243,9 +243,11 @@ impl CubeStates {
         self.wanted = cubes.iter().copied().collect();
         self.steps = steps.iter().copied().collect();
         self.going.clear();
-        self.going.extend(self.shown.difference(&self.wanted).copied());
+        self.going
+            .extend(self.shown.difference(&self.wanted).copied());
         self.coming.clear();
-        self.coming.extend(self.wanted.difference(&self.shown).copied());
+        self.coming
+            .extend(self.wanted.difference(&self.shown).copied());
         for cube in cubes.iter().chain(steps).filter(|cube| cube.level() > 0) {
             self.nodes.entry(*cube).or_insert_with(Node::new);
         }

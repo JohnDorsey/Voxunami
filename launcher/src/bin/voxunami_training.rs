@@ -241,6 +241,8 @@ struct Player<G: GameDefinition> {
     tick_clock: TickClock,
     last_frame: Instant,
     frames: u64,
+    /// How many changes the view made for the renderer in the last frame.
+    last_changes: usize,
     /// The times of the parts of each frame while a benchmark runs.
     timings: Option<Vec<FrameTimes>>,
 }
@@ -314,6 +316,7 @@ impl<G: GameDefinition> Player<G> {
             tick_clock: TickClock::new(ticks_per_second, now),
             last_frame: now,
             frames: 0,
+            last_changes: 0,
             timings: None,
         }
     }
@@ -362,6 +365,7 @@ impl<G: GameDefinition> Player<G> {
         }
         let advanced = Instant::now();
         let updates = self.session.update_view();
+        self.last_changes = updates.len();
         let updated = Instant::now();
         apply_updates(&mut self.renderer, updates);
         apply_occupancy(&mut self.renderer, &mut self.session);
@@ -575,6 +579,30 @@ fn measure<G: GameDefinition>(
     );
 }
 
+/// Teleports, then draws frames at sixty a second, as a window with vertical sync does, until the view has stopped changing: how long a new place takes to load.
+fn arrive(world: &mut World<Cave>, command: &str) {
+    world.player.session.send_command(command);
+    let started = Instant::now();
+    let (mut quiet, mut frames, mut last_change) = (0, 0u64, 0.0);
+    while quiet < 60 && frames < 3600 {
+        let before = Instant::now();
+        world.run(1.0 / 60.0);
+        frames += 1;
+        if world.player.last_changes == 0 && world.player.session.mesher().pending_jobs() == 0 {
+            quiet += 1;
+        } else {
+            quiet = 0;
+            last_change = started.elapsed().as_secs_f64();
+        }
+        let spent = before.elapsed();
+        if spent < Duration::from_micros(16_667) {
+            std::thread::sleep(Duration::from_micros(16_667) - spent);
+        }
+    }
+    world.player.session.take_command_replies();
+    println!("arriving at {command}: the view stopped changing after {last_change:.2} s");
+}
+
 fn bench() {
     use KeyCode::*;
     let started = Instant::now();
@@ -583,6 +611,9 @@ fn bench() {
     println!("loaded in {:.2} s", started.elapsed().as_secs_f64());
     world.command("/fly");
     world.run(3.0);
+    for place in ["/tp 3000 160 3000", "/tp -5000 200 2000", "/tp 16 140 16"] {
+        arrive(&mut world, place);
+    }
     measure(&mut world, "still", 600, &[], 0.0);
     measure(&mut world, "turning", 600, &[], 0.01);
     measure(&mut world, "flying", 600, &[KeyW], 0.002);

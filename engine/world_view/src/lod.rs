@@ -1290,9 +1290,10 @@ impl LodView {
     }
 
     fn swap(&mut self, updates: &mut Vec<MeshUpdate>) {
-        let swaps = plan_progressive_swaps_between(self.cubes.going(), self.cubes.coming(), |cube| {
-            self.is_ready(cube)
-        });
+        let swaps =
+            plan_progressive_swaps_between(self.cubes.going(), self.cubes.coming(), |cube| {
+                self.is_ready(cube)
+            });
         let mut shown_now = 0;
         let mut complete = true;
         for swap in swaps {
