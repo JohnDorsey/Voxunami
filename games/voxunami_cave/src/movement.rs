@@ -22,7 +22,9 @@ use crate::block_properties;
 use crate::frame_terms::{cross, frame_motion, pull_in_a_frame};
 use block_models::SharedBlockTable;
 use game_shell::PlayerPose;
-use grid_bodies::collision::{BlockCollisions, GeneratedHull, ShipHull, ShipSource, WorldTerrain};
+use grid_bodies::collision::{
+    BlockCollisions, GeneratedHull, LastBrick, ShipHull, ShipSource, WorldTerrain,
+};
 use physics::{CharacterBody, CharacterSettings, ForeignGrid, MoveInput};
 use protocol::ClientId;
 use server::ServerWorld;
@@ -229,6 +231,7 @@ impl Blocks {
                 orientation_channel: Some(self.orientation_channel),
                 air: self.air,
                 collisions: &self.collisions,
+                last: LastBrick::default(),
             })
         } else {
             ShipSource::Stored(self.hull(ship))
@@ -245,6 +248,7 @@ impl Blocks {
             orientation_channel: Some(self.orientation_channel),
             air: self.air,
             collisions: &self.collisions,
+            last: LastBrick::default(),
         }
     }
 }

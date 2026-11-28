@@ -17,7 +17,7 @@ use voxel_space::{
 };
 use world_storage::{HullBox, MovingGrid};
 
-use crate::collision::{BlockCollisions, GeneratedHull, ShipHull, WorldTerrain};
+use crate::collision::{BlockCollisions, GeneratedHull, LastBrick, ShipHull, WorldTerrain};
 use crate::connectivity::{Connectivity, Outcome};
 use crate::docking::{BlockFace, BlockFaceView, Docking, approach, docked_pose, torque_of_force};
 use crate::joint_desk::JointDesk;
@@ -2577,6 +2577,7 @@ impl Bodies {
                 orientation_channel: self.config.orientation_channel,
                 air: self.config.air,
                 collisions: &mut self.collisions,
+                last: LastBrick::default(),
             }
             .brick_hint(brick),
             Ground::Planet(id) => GeneratedHull {
@@ -2587,6 +2588,7 @@ impl Bodies {
                 orientation_channel: self.config.orientation_channel,
                 air: self.config.air,
                 collisions: &self.collisions,
+                last: LastBrick::default(),
             }
             .brick_hint(brick),
         };
@@ -2614,6 +2616,7 @@ impl Bodies {
                     orientation_channel: self.config.orientation_channel,
                     air: self.config.air,
                     collisions: &mut self.collisions,
+                    last: LastBrick::default(),
                 };
                 level.bodies.set_terrain_brick(brick, &mut source);
                 level.terrain.insert(brick);
@@ -2632,6 +2635,7 @@ impl Bodies {
                     orientation_channel: self.config.orientation_channel,
                     air: self.config.air,
                     collisions: &self.collisions,
+                    last: LastBrick::default(),
                 };
                 let _ = level.bodies.set_brick(BodyId(id.get()), brick, &mut source);
                 planet.bricks.insert(brick);
