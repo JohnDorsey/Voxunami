@@ -58,6 +58,8 @@ fn at_the_spawn(view_radius: i128, yaw: f64, pitch: f64) -> World<Cave> {
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    // (As the game's own program does, so that frames are timed as a player sees them.)
+    game_shell::in_the_foreground();
     let named: Vec<String> = std::env::args().skip(1).collect();
     let wanted = |name: &str| named.is_empty() || named.iter().any(|one| one == name);
     let scenarios: [(&str, fn()); 7] = [
@@ -577,8 +579,10 @@ fn measure<G: GameDefinition>(
         .map(|t| (t.advance + t.update + t.apply + t.render) * 1000.0)
         .collect();
     work.sort_by(f64::total_cmp);
+    // (A frame that takes longer than a sixtieth of a second is one a screen that shows sixty a second sees late.)
+    let late = work.iter().filter(|&&ms| ms > 1000.0 / 60.0).count();
     println!(
-        "{label:<14} advance {:6.3}  update {:6.3}  apply {:6.3}  render {:6.3}  gpu wait {:6.3}  | cpu mean {:6.3}  p50 {:6.3}  p95 {:6.3}  max {:7.3} ms",
+        "{label:<14} advance {:6.3}  update {:6.3}  apply {:6.3}  render {:6.3}  gpu wait {:6.3}  | cpu mean {:6.3}  p50 {:6.3}  p95 {:6.3}  max {:7.3} ms  late {late}",
         mean(|t| t.advance),
         mean(|t| t.update),
         mean(|t| t.apply),
@@ -596,15 +600,22 @@ fn arrive(world: &mut World<Cave>, command: &str) {
     world.player.session.send_command(command);
     let started = Instant::now();
     let (mut quiet, mut frames, mut last_change) = (0, 0u64, 0.0);
+    let mut work = Vec::new();
+    let mut loading = 0;
     while quiet < 60 && frames < 3600 {
         let before = Instant::now();
+        world.player.timings = Some(Vec::new());
         world.run(1.0 / 60.0);
+        for t in world.player.timings.take().into_iter().flatten() {
+            work.push((t.advance + t.update + t.apply + t.render) * 1000.0);
+        }
         frames += 1;
         if world.player.last_changes == 0 && world.player.session.mesher().pending_jobs() == 0 {
             quiet += 1;
         } else {
             quiet = 0;
             last_change = started.elapsed().as_secs_f64();
+            loading = work.len();
         }
         let spent = before.elapsed();
         if spent < Duration::from_micros(16_667) {
@@ -612,7 +623,14 @@ fn arrive(world: &mut World<Cave>, command: &str) {
         }
     }
     world.player.session.take_command_replies();
-    println!("arriving at {command}: the view stopped changing after {last_change:.2} s");
+    // (The frames while the place loaded are the ones a player feels as stutters.)
+    let during = &work[..loading];
+    let worst = during.iter().copied().fold(0.0, f64::max);
+    let late = during.iter().filter(|&&ms| ms > 1000.0 / 60.0).count();
+    println!(
+        "arriving at {command}: the view stopped changing after {last_change:.2} s; while it loaded {late} of {} frames were late, the worst {worst:.1} ms",
+        during.len()
+    );
 }
 
 fn bench() {

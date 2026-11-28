@@ -371,6 +371,8 @@ impl<G: GameDefinition> ServerThread<G> {
         let (autosave, announce) = (settings.autosave, settings.announce_players);
         let world_file = settings.world_file.clone();
         let thread = std::thread::spawn(move || {
+            // (A tick that waits for its turn behind the threads that make terrain is a hitch every player feels.)
+            crate::in_the_foreground();
             // A panic in a tick leaves the server half-way through it, so nothing is saved from it: the last save is
             // good, and a file written from half a tick, with the ships' files shared with it, might not be.
             let outcome = catch_unwind(AssertUnwindSafe(|| {
