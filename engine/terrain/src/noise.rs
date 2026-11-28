@@ -224,6 +224,44 @@ impl FractalNoise {
         }
     }
 
+    /// [`FractalNoise::sample`] of every voxel of the cube of `edge` voxels (at most [`LARGEST_BOX`]) from `lowest`, into `values` (`edge` cubed long, x fastest, then y):
+    /// the same values to the bit. For a volumetric noise each lattice corner is hashed once and each blend along x, and along y, is made once for all the voxels that share
+    /// it, which is far faster than voxel by voxel; a planar noise, or a box beyond the narrow coordinates, is sampled voxel by voxel. Every voxel of the box must be
+    /// within the coordinates there are.
+    pub fn sample_box(
+        &self,
+        lowest: VoxelCoordinate,
+        edge: usize,
+        footprint: LevelOfDetail,
+        values: &mut [f64],
+    ) {
+        assert!((1..=LARGEST_BOX).contains(&edge), "a box of {edge} voxels");
+        assert_eq!(values.len(), edge * edge * edge);
+        let across = edge as i128 - 1;
+        let highest = lowest
+            .checked_offset(across, across, across)
+            .expect("every voxel of the box is within the coordinates");
+        let narrow = (NarrowPosition::of(lowest), NarrowPosition::of(highest));
+        let (Some(low), Some(_), Dimensionality::Volumetric) =
+            (narrow.0, narrow.1, self.dimensionality)
+        else {
+            for (index, value) in values.iter_mut().enumerate() {
+                let at = |stride: usize| ((index / stride) % edge) as i128;
+                let position = lowest
+                    .checked_offset(at(1), at(edge), at(edge * edge))
+                    .expect("within the box");
+                *value = self.sample(position, footprint);
+            }
+            return;
+        };
+        values.fill(0.0);
+        for (octave, &mixed) in self.octaves.iter().zip(&self.mixed_seeds) {
+            if Self::keeps(octave, footprint) {
+                add_octave_of_box(low.coordinates, edge, octave, mixed, values);
+            }
+        }
+    }
+
     /// [`FractalNoise::sample`], the same value to the bit, keeping in `cache` (made by [`FractalNoise::cache`] of this noise) the values at the corners of the
     /// lattice cells it has been in: far faster over positions near each other, as the voxels of a brick are, where the same cells are asked about again and again.
     #[inline]
@@ -311,6 +349,80 @@ impl FractalNoise {
             .filter(|octave| !Self::keeps(octave, footprint))
             .map(|octave| octave.amplitude)
             .sum()
+    }
+}
+
+/// The most voxels along an edge of the box [`FractalNoise::sample_box`] takes: a brick's.
+pub const LARGEST_BOX: usize = 32;
+
+/// Adds one octave (`octave`, of the seed `mixed`) of a volumetric noise to the values of the box of `edge` voxels from `lowest`, for [`FractalNoise::sample_box`]:
+/// to the bit the sum `total += amplitude * value` of [`FractalNoise::sample`], where `value` is `blend_corners` of the cell of each voxel.
+fn add_octave_of_box(
+    lowest: [i64; 3],
+    edge: usize,
+    octave: &Octave,
+    mixed: u64,
+    values: &mut [f64],
+) {
+    // The lattice cell and the weight of each voxel along each axis.
+    let mut cells = [[0i64; LARGEST_BOX]; 3];
+    let mut weights = [[0.0f64; LARGEST_BOX]; 3];
+    for axis in 0..3 {
+        for step in 0..edge {
+            let (cell, fraction) =
+                split_axis_narrow(lowest[axis] + step as i64, octave.wavelength_log2);
+            cells[axis][step] = cell;
+            weights[axis][step] = fade(fraction);
+        }
+    }
+    // The steps along an axis that lie in one lattice cell, as (cell, first, past the last).
+    let runs = |axis: usize| {
+        let cells = &cells[axis][..edge];
+        let mut first = 0;
+        std::iter::from_fn(move || {
+            let cell = *cells.get(first)?;
+            let past = first + cells[first..].iter().take_while(|&&at| at == cell).count();
+            let run = (cell, first, past);
+            first = past;
+            Some(run)
+        })
+    };
+    let amplitude = octave.amplitude;
+    for (cell_z, first_z, past_z) in runs(2) {
+        for (cell_y, first_y, past_y) in runs(1) {
+            // Along x, at the four edges of the cells at this y and z, (dy, dz) = (0, 0), (1, 0), (0, 1), (1, 1).
+            let mut along = [[0.0f64; LARGEST_BOX]; 4];
+            for (cell_x, first_x, past_x) in runs(0) {
+                for (number, blended) in along.iter_mut().enumerate() {
+                    let (dy, dz) = ((number & 1) as i64, (number >> 1) as i64);
+                    let corner = |dx: i64| {
+                        value_of_hash(hash_from(mixed, cell_x + dx, cell_y + dy, cell_z + dz))
+                    };
+                    let (low, high) = (corner(0), corner(1));
+                    for x in first_x..past_x {
+                        blended[x] = lerp(low, high, weights[0][x]);
+                    }
+                }
+            }
+            for y in first_y..past_y {
+                let weight_y = weights[1][y];
+                let mut near = [0.0f64; LARGEST_BOX];
+                let mut far = [0.0f64; LARGEST_BOX];
+                for x in 0..edge {
+                    near[x] = lerp(along[0][x], along[1][x], weight_y);
+                    far[x] = lerp(along[2][x], along[3][x], weight_y);
+                }
+                for z in first_z..past_z {
+                    let weight_z = weights[2][z];
+                    let row = &mut values[(z * edge + y) * edge..][..edge];
+                    for ((value, &near), &far) in
+                        row.iter_mut().zip(&near[..edge]).zip(&far[..edge])
+                    {
+                        *value += amplitude * lerp(near, far, weight_z);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -815,6 +927,68 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Where each voxel of a box is: `sample_box` numbers them x fastest, then y.
+    fn box_voxel(lowest: VoxelCoordinate, edge: usize, number: usize) -> VoxelCoordinate {
+        let at = |stride: usize| ((number / stride) % edge) as i128;
+        voxel(
+            lowest.x() + at(1),
+            lowest.y() + at(edge),
+            lowest.z() + at(edge * edge),
+        )
+    }
+
+    fn assert_box_is_the_samples(
+        noise: &FractalNoise,
+        lowest: VoxelCoordinate,
+        edge: usize,
+        footprint: LevelOfDetail,
+    ) {
+        let mut values = vec![f64::NAN; edge * edge * edge];
+        noise.sample_box(lowest, edge, footprint, &mut values);
+        for (number, value) in values.iter().enumerate() {
+            let position = box_voxel(lowest, edge, number);
+            assert_eq!(
+                value.to_bits(),
+                noise.sample(position, footprint).to_bits(),
+                "at {position:?} of the box of {edge} from {lowest:?}"
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// Boxes that cross lattice cells at every wavelength, down to octaves whose cells are one voxel, on both sides of zero, at every footprint.
+        #[test]
+        fn a_box_of_samples_is_the_samples_of_its_voxels(
+            seed in any::<u64>(),
+            largest in 0u8..9,
+            lowest in [-100i128..100, -100i128..100, -100i128..100],
+            edge in 1usize..=12,
+            detail in 0u8..6,
+            volumetric in any::<bool>(),
+        ) {
+            let dimensionality = if volumetric { Dimensionality::Volumetric } else { Dimensionality::Planar };
+            let noise = FractalNoise::standard(seed, dimensionality, largest, 4, 1.0, 0.5);
+            assert_box_is_the_samples(&noise, voxel(lowest[0], lowest[1], lowest[2]), edge, level(detail));
+        }
+    }
+
+    #[test]
+    fn a_box_of_samples_is_right_for_a_brick_and_beyond_the_narrow_coordinates() {
+        let caves = FractalNoise::standard(2024, Dimensionality::Volumetric, 5, 2, 1.0, 0.5);
+        assert_box_is_the_samples(&caves, voxel(-64, 32, 96), LARGEST_BOX, level(0));
+        let edge = 1i128 << 62;
+        for lowest in [
+            voxel(edge - 4, -edge, 12),
+            voxel(edge + 100, 0, 0),
+            voxel(-edge - 8, 5, -edge - 8),
+            voxel(1 << 100, 1 << 100, -(1 << 100)),
+        ] {
+            assert_box_is_the_samples(&caves, lowest, 8, level(0));
         }
     }
 

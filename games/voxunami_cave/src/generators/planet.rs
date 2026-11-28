@@ -666,14 +666,16 @@ impl TerrainGenerator for PlanetGenerator {
         let mut cave_sample = self.caves.sampler();
         let mut ground_sample = self.ground.sampler();
         // The brick in blocks, each asked what its bounds say first: a block of air needs no voxel asked, nor one of deep ground with no room for a cave, and near the
-        // surface that is most of them.
+        // surface that is most of them. The caves of a block that may have some are sampled all at once ([`ShellCaves::sample_box`]).
+        let mut caves_of_block = [0.0; BLOCK_EDGE * BLOCK_EDGE * BLOCK_EDGE];
         let starts = || (0..BRICK_EDGE_LENGTH).step_by(BLOCK_EDGE);
         for (block_z, block_y, block_x) in
             starts().flat_map(|z| starts().flat_map(move |y| starts().map(move |x| (z, y, x))))
         {
-            // (A brick below the layers all through is asked voxel by voxel: its blocks have caves too often for their bounds to pay.)
-            let block_ground_and_caves = origin
-                .checked_offset(block_x as i128, block_y as i128, block_z as i128)
+            let block_low =
+                origin.checked_offset(block_x as i128, block_y as i128, block_z as i128);
+            // (A brick below the layers all through is asked without its blocks' bounds: its blocks have caves too often for them to pay.)
+            let block_ground_and_caves = block_low
                 .filter(|_| !below_the_layers)
                 .and_then(|low| {
                     let across = BLOCK_EDGE as i128 - 1;
@@ -692,19 +694,40 @@ impl TerrainGenerator for PlanetGenerator {
                 ),
                 None => (below_the_layers, may_have_caves),
             };
-            for z in block_z..block_z + BLOCK_EDGE {
-                for y in block_y..block_y + BLOCK_EDGE {
-                    for x in block_x..block_x + BLOCK_EDGE {
-                        let local = LocalVoxelIndex::new(x as u8, y as u8, z as u8);
-                        if block_below_the_layers && !block_may_have_caves {
+            // (Sampled at once only if all the block's voxels are within the coordinates there are; else voxel by voxel.)
+            let caves_at_once = block_may_have_caves
+                && block_low.is_some_and(|low| {
+                    let across = BLOCK_EDGE as i128 - 1;
+                    let whole = low.checked_offset(across, across, across).is_some();
+                    if whole {
+                        self.caves
+                            .sample_box(low, BLOCK_EDGE, detail, &mut caves_of_block);
+                    }
+                    whole
+                });
+            for z in 0..BLOCK_EDGE {
+                for y in 0..BLOCK_EDGE {
+                    for x in 0..BLOCK_EDGE {
+                        let at = [block_x + x, block_y + y, block_z + z];
+                        let local = LocalVoxelIndex::new(at[0] as u8, at[1] as u8, at[2] as u8);
+                        if caves_at_once
+                            && caves_of_block[(z * BLOCK_EDGE + y) * BLOCK_EDGE + x] <= 0.0
+                        {
+                            continue;
+                        }
+                        if block_below_the_layers && (caves_at_once || !block_may_have_caves) {
                             materials[local.index()] = self.materials.deep;
                             continue;
                         }
-                        let Some(position) = origin.checked_offset(x as i128, y as i128, z as i128)
+                        let Some(position) =
+                            origin.checked_offset(at[0] as i128, at[1] as i128, at[2] as i128)
                         else {
                             continue;
                         };
-                        if block_may_have_caves && cave_sample(position, detail) <= 0.0 {
+                        if !caves_at_once
+                            && block_may_have_caves
+                            && cave_sample(position, detail) <= 0.0
+                        {
                             continue;
                         }
                         if block_below_the_layers {

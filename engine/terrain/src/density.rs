@@ -115,6 +115,24 @@ impl ShellCaves {
             strength,
         }
     }
+
+    /// [`DensityField::sample`] of every voxel of the cube of `edge` voxels from `lowest`, into `values` ([`FractalNoise::sample_box`]), to the bit.
+    pub fn sample_box(
+        &self,
+        lowest: VoxelCoordinate,
+        edge: usize,
+        footprint: LevelOfDetail,
+        values: &mut [f64],
+    ) {
+        if self.noise.is_entirely_finer_than(footprint) {
+            values.fill(NO_CAVES);
+            return;
+        }
+        self.noise.sample_box(lowest, edge, footprint, values);
+        for value in values {
+            *value = self.strength * (value.abs() - self.half_thickness);
+        }
+    }
 }
 
 /// What a field whose features are all finer than the footprint is: no feature, which for caves is solid everywhere. (Not the value the noise has
