@@ -604,8 +604,10 @@ impl TerrainGenerator for PlanetGenerator {
         for (block_z, block_y, block_x) in
             starts().flat_map(|z| starts().flat_map(move |y| starts().map(move |x| (z, y, x))))
         {
+            // (A brick below the layers all through is asked voxel by voxel: its blocks have caves too often for their bounds to pay.)
             let block_ground_and_caves = origin
                 .checked_offset(block_x as i128, block_y as i128, block_z as i128)
+                .filter(|_| !below_the_layers)
                 .and_then(|low| {
                     let across = BLOCK_EDGE as i128 - 1;
                     VoxelBox::new(low, low.checked_offset(across, across, across)?)
