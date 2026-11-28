@@ -805,6 +805,146 @@ fn octave_bounds(
     dimensionality: Dimensionality,
     region: &VoxelBox,
 ) -> Interval {
+    // Nearly every region there is fits in 64-bit arithmetic, which gives the same bounds without the library routines that 128-bit numbers convert by.
+    match octave_bounds_narrow(seed, wavelength_log2, dimensionality, region) {
+        Some(bounds) => bounds,
+        None => octave_bounds_wide(seed, wavelength_log2, dimensionality, region),
+    }
+}
+
+/// [`octave_bounds`], the same to the bit, for a region whose coordinates are all within 2^60 of zero; `None` otherwise.
+fn octave_bounds_narrow(
+    seed: u64,
+    wavelength_log2: u8,
+    dimensionality: Dimensionality,
+    region: &VoxelBox,
+) -> Option<Interval> {
+    let narrow = |coordinate: i128| {
+        i64::try_from(coordinate)
+            .ok()
+            .filter(|coordinate| coordinate.unsigned_abs() < 1 << 60)
+    };
+    let (min, max) = (region.min(), region.max());
+    let low = [narrow(min.x())?, narrow(min.y())?, narrow(min.z())?];
+    let high = [narrow(max.x())?, narrow(max.y())?, narrow(max.z())?];
+    let volumetric = dimensionality == Dimensionality::Volumetric;
+    let mixed = mix(seed);
+    let lattice_range = |axis: usize| {
+        (
+            low[axis] >> wavelength_log2,
+            (high[axis] >> wavelength_log2) + 1,
+        )
+    };
+    let (x_first, x_last) = lattice_range(0);
+    let (z_first, z_last) = lattice_range(2);
+    let (y_first, y_last) = if volumetric { lattice_range(1) } else { (0, 0) };
+    let most = MAXIMUM_BOUNDED_LATTICE_POINTS_PER_AXIS as i64;
+    let too_wide = |first: i64, last: i64| last - first + 1 > most;
+    if too_wide(x_first, x_last) || too_wide(y_first, y_last) || too_wide(z_first, z_last) {
+        return Some(Interval::new(-1.0, 1.0));
+    }
+    let mut lowest = f64::INFINITY;
+    let mut highest = f64::NEG_INFINITY;
+    let mut values = [[[0.0f64; 4]; 4]; 4];
+    for (i, x) in (x_first..=x_last).enumerate() {
+        for (j, y) in (y_first..=y_last).enumerate() {
+            for (k, z) in (z_first..=z_last).enumerate() {
+                let value = value_of_hash(hash_from(mixed, x, y, z));
+                values[i][j][k] = value;
+                lowest = lowest.min(value);
+                highest = highest.max(value);
+            }
+        }
+    }
+    let counts = [
+        (x_last - x_first + 1) as usize,
+        (y_last - y_first + 1) as usize,
+        (z_last - z_first + 1) as usize,
+    ];
+    let steepest = steepest_steps(&values, counts);
+    let size = (1u64 << wavelength_log2) as f64;
+    let mut spread = ROUNDING_ALLOWANCE;
+    for axis in 0..3 {
+        if axis != 1 || volumetric {
+            let reach = (high[axis] - low[axis]) as f64 / 2.0;
+            spread += STEEPEST_FADE * steepest[axis] / size * reach;
+        }
+    }
+    // The value at the middle of the region, which can be half a voxel off a voxel's (see `sample_octave_between`).
+    let split = |axis: usize| {
+        let twice = low[axis] + high[axis] + 1;
+        let shift = u32::from(wavelength_log2) + 1;
+        let cell = twice >> shift;
+        let within = twice - (cell << shift);
+        (cell, within as f64 / (1u64 << shift) as f64)
+    };
+    let (cell_x, fraction_x) = split(0);
+    let (cell_z, fraction_z) = split(2);
+    let (weight_x, weight_z) = (fade(fraction_x), fade(fraction_z));
+    let corner = |dx, y, dz| value_of_hash(hash_from(mixed, cell_x + dx, y, cell_z + dz));
+    let centre = if volumetric {
+        let (cell_y, fraction_y) = split(1);
+        let weight_y = fade(fraction_y);
+        let along_x = |dy, dz| {
+            lerp(
+                corner(0, cell_y + dy, dz),
+                corner(1, cell_y + dy, dz),
+                weight_x,
+            )
+        };
+        lerp(
+            lerp(along_x(0, 0), along_x(1, 0), weight_y),
+            lerp(along_x(0, 1), along_x(1, 1), weight_y),
+            weight_z,
+        )
+    } else {
+        lerp(
+            lerp(corner(0, 0, 0), corner(1, 0, 0), weight_x),
+            lerp(corner(0, 0, 1), corner(1, 0, 1), weight_x),
+            weight_z,
+        )
+    };
+    Some(narrowest(lowest, highest, centre, spread))
+}
+
+/// The largest step between neighbouring lattice values along each axis, of the `counts` values of a region.
+fn steepest_steps(values: &[[[f64; 4]; 4]; 4], counts: [usize; 3]) -> [f64; 3] {
+    let mut steepest = [0.0f64; 3];
+    for i in 0..counts[0] {
+        for j in 0..counts[1] {
+            for k in 0..counts[2] {
+                if i + 1 < counts[0] {
+                    steepest[0] = steepest[0].max((values[i + 1][j][k] - values[i][j][k]).abs());
+                }
+                if j + 1 < counts[1] {
+                    steepest[1] = steepest[1].max((values[i][j + 1][k] - values[i][j][k]).abs());
+                }
+                if k + 1 < counts[2] {
+                    steepest[2] = steepest[2].max((values[i][j][k + 1] - values[i][j][k]).abs());
+                }
+            }
+        }
+    }
+    steepest
+}
+
+/// The narrower of the bounds of the corners (`lowest` to `highest`) and of the middle's value (`centre`) give or take `spread`.
+fn narrowest(lowest: f64, highest: f64, centre: f64, spread: f64) -> Interval {
+    let (lower, upper) = (lowest.max(centre - spread), highest.min(centre + spread));
+    if lower <= upper {
+        Interval::new(lower, upper)
+    } else {
+        Interval::new(lowest, highest)
+    }
+}
+
+/// [`octave_bounds`] in 128-bit arithmetic, for any region.
+fn octave_bounds_wide(
+    seed: u64,
+    wavelength_log2: u8,
+    dimensionality: Dimensionality,
+    region: &VoxelBox,
+) -> Interval {
     let lattice_range =
         |low: i128, high: i128| (low >> wavelength_log2, (high >> wavelength_log2) + 1);
     let (x_first, x_last) = lattice_range(region.min().x(), region.max().x());
@@ -837,22 +977,7 @@ fn octave_bounds(
         (y_last - y_first + 1) as usize,
         (z_last - z_first + 1) as usize,
     ];
-    let mut steepest = [0.0f64; 3];
-    for i in 0..counts[0] {
-        for j in 0..counts[1] {
-            for k in 0..counts[2] {
-                if i + 1 < counts[0] {
-                    steepest[0] = steepest[0].max((values[i + 1][j][k] - values[i][j][k]).abs());
-                }
-                if j + 1 < counts[1] {
-                    steepest[1] = steepest[1].max((values[i][j + 1][k] - values[i][j][k]).abs());
-                }
-                if k + 1 < counts[2] {
-                    steepest[2] = steepest[2].max((values[i][j][k + 1] - values[i][j][k]).abs());
-                }
-            }
-        }
-    }
+    let steepest = steepest_steps(&values, counts);
     let size = (1u128 << wavelength_log2) as f64;
     let reach = [
         (region.max().x() - region.min().x()) as f64 / 2.0,
@@ -878,12 +1003,7 @@ fn octave_bounds(
             twice_middle(region.min().z(), region.max().z()),
         ],
     );
-    let (lower, upper) = (lowest.max(centre - spread), highest.min(centre + spread));
-    if lower <= upper {
-        Interval::new(lower, upper)
-    } else {
-        Interval::new(lowest, highest)
-    }
+    narrowest(lowest, highest, centre, spread)
 }
 
 #[cfg(test)]
@@ -927,6 +1047,50 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// The 64-bit working of an octave's bounds is the 128-bit one's to the bit, for regions of every size and wavelength, on both sides of zero and near the end of
+        /// the narrow coordinates.
+        #[test]
+        fn the_narrow_bounds_of_an_octave_are_the_wide_ones_to_the_bit(
+            seed in any::<u64>(),
+            low in prop_oneof![
+                [-200i128..200, -200i128..200, -200i128..200],
+                [(1i128 << 59)..(1i128 << 59) + 100, -100i128..100, -(1i128 << 59)..-(1i128 << 59) + 100],
+                [-5_000_000i128..5_000_000, -5_000_000i128..5_000_000, -5_000_000i128..5_000_000],
+            ],
+            size in [0i128..300, 0i128..300, 0i128..300],
+            wavelength_log2 in 0u8..=40,
+            volumetric in any::<bool>(),
+        ) {
+            let dimensionality = if volumetric { Dimensionality::Volumetric } else { Dimensionality::Planar };
+            let region = VoxelBox::new(
+                voxel(low[0], low[1], low[2]),
+                voxel(low[0] + size[0], low[1] + size[1], low[2] + size[2]),
+            )
+            .unwrap();
+            let narrow = octave_bounds_narrow(seed, wavelength_log2, dimensionality, &region).expect("narrow");
+            let wide = octave_bounds_wide(seed, wavelength_log2, dimensionality, &region);
+            prop_assert_eq!(
+                (narrow.lower().to_bits(), narrow.upper().to_bits()),
+                (wide.lower().to_bits(), wide.upper().to_bits()),
+                "{:?}", region
+            );
+        }
+    }
+
+    #[test]
+    fn a_region_beyond_the_narrow_coordinates_has_no_narrow_bounds() {
+        let far = 1i128 << 60;
+        for region in [
+            VoxelBox::new(voxel(far, 0, 0), voxel(far + 1, 1, 1)).unwrap(),
+            VoxelBox::new(voxel(0, 0, -far), voxel(1, 1, 1 - far)).unwrap(),
+        ] {
+            assert!(octave_bounds_narrow(3, 5, Dimensionality::Volumetric, &region).is_none());
         }
     }
 
