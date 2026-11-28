@@ -1,5 +1,6 @@
 // Draws packed voxel quads. Each instance is one quad; the vertex shader expands it into two
-// triangles, so there are no vertex or index buffers. Two kinds of quad share the fragment shader:
+// triangles, whose corners an index buffer of six gives (0, 1, 2 and 0, 2, 3), so that it runs once
+// for each of the four. Two kinds of quad share the fragment shader:
 //
 //  * whole-voxel quads (two u32s, see voxel_meshing::PackedQuad): a rectangle of whole voxel faces
 //    on a voxel boundary;
@@ -271,15 +272,11 @@ fn axis_unit(axis: u32) -> vec3<f32> {
     return vec3<f32>(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
 }
 
-// Which corner of the quad (0 to 3, counter-clockwise seen from outside for positive faces) each of
-// the six vertices of its two triangles is; negative faces list them the other way round so they
-// also wind counter-clockwise.
+// Which corner of the quad (0 to 3, counter-clockwise seen from outside for positive faces) the
+// vertex of index `vertex_index` (0 to 3) is: for a negative face the corners 1 and 3 change places,
+// so that its triangles, (0, 3, 2) and (0, 2, 1), also wind counter-clockwise.
 fn corner_of(vertex_index: u32, positive: bool) -> u32 {
-    var order = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-    if (!positive) {
-        order = array<u32, 6>(0u, 2u, 1u, 0u, 3u, 2u);
-    }
-    return order[vertex_index];
+    return select((4u - vertex_index) & 3u, vertex_index, positive);
 }
 
 // The position of a corner of a quad whose lowest corner is `origin` (in voxels) on the plane of

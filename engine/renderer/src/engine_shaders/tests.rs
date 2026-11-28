@@ -71,9 +71,10 @@ fn source_folder() -> PathBuf {
 fn the_text_of_every_kind_of_voxel_shader_is_what_it_was_before_the_parts_were_made_replaceable() {
     // (Taken from the code as it was before the parts were a struct. In this merge the fingerprint is of main's own `voxel_source`, with `include_str!`, for all 40
     // kinds, the shade of faces too; the texts made from the parts were compared with it one by one and are the same to the byte.)
+    // (Taken again when the voxel shader itself changed: quads are drawn with four vertices, from an index buffer.)
     let texts = every_text(|| None);
     assert_eq!(texts.len(), 10 * 4);
-    assert_eq!(fingerprint(&texts), 12_501_583_373_592_185_547);
+    assert_eq!(fingerprint(&texts), 13_217_766_122_848_818_527);
 }
 
 #[test]
