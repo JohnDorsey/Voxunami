@@ -364,6 +364,70 @@ impl<'a> MeshedBrick<'a> {
     }
 }
 
+/// As [`merge_slice`], looking only where a bit of `rows` (one row of bits along `u` for each `v`) says a cell may be set.
+pub(crate) fn merge_rows(
+    face: FaceDirection,
+    slice: usize,
+    mask: &mut [Option<(u32, u8)>],
+    rows: &[u32; EDGE],
+    quads: &mut Vec<Quad>,
+) {
+    for (v0, &row) in rows.iter().enumerate() {
+        let mut left = row;
+        while left != 0 {
+            let u0 = left.trailing_zeros() as usize;
+            left &= left - 1;
+            if mask[v0 * EDGE + u0].is_some() {
+                take_rectangle(face, slice, mask, [u0, v0], quads);
+            }
+        }
+    }
+}
+
+/// Takes the rectangle of equal cells that begins at `[u0, v0]` out of the mask, as wide as it can be and then as high, and adds its quad. Returns how wide it is.
+fn take_rectangle(
+    face: FaceDirection,
+    slice: usize,
+    mask: &mut [Option<(u32, u8)>],
+    [u0, v0]: [usize; 2],
+    quads: &mut Vec<Quad>,
+) -> usize {
+    let axis = face.axis();
+    let (u_axis, v_axis) = quad_axes(face);
+    let key = mask[v0 * EDGE + u0].expect("a rectangle begins at a set cell");
+    let mut width = 1;
+    while u0 + width < EDGE && mask[v0 * EDGE + u0 + width] == Some(key) {
+        width += 1;
+    }
+    let mut height = 1;
+    'grow: while v0 + height < EDGE {
+        for u in u0..u0 + width {
+            if mask[(v0 + height) * EDGE + u] != Some(key) {
+                break 'grow;
+            }
+        }
+        height += 1;
+    }
+    for v in v0..v0 + height {
+        for u in u0..u0 + width {
+            mask[v * EDGE + u] = None;
+        }
+    }
+    let mut origin = [0u8; 3];
+    origin[axis] = slice as u8;
+    origin[u_axis] = u0 as u8;
+    origin[v_axis] = v0 as u8;
+    quads.push(Quad {
+        origin,
+        width: width as u8,
+        height: height as u8,
+        face,
+        material: key.0,
+        light: key.1,
+    });
+    width
+}
+
 /// Covers the set cells of `mask` with maximal rectangles of equal material and brightness, clearing
 /// it as it goes.
 pub(crate) fn merge_slice(
@@ -372,46 +436,14 @@ pub(crate) fn merge_slice(
     mask: &mut [Option<(u32, u8)>],
     quads: &mut Vec<Quad>,
 ) {
-    let axis = face.axis();
-    let (u_axis, v_axis) = quad_axes(face);
     for v0 in 0..EDGE {
         let mut u0 = 0;
         while u0 < EDGE {
-            let Some(key) = mask[v0 * EDGE + u0] else {
+            if mask[v0 * EDGE + u0].is_none() {
                 u0 += 1;
                 continue;
-            };
-            let mut width = 1;
-            while u0 + width < EDGE && mask[v0 * EDGE + u0 + width] == Some(key) {
-                width += 1;
             }
-            let mut height = 1;
-            'grow: while v0 + height < EDGE {
-                for u in u0..u0 + width {
-                    if mask[(v0 + height) * EDGE + u] != Some(key) {
-                        break 'grow;
-                    }
-                }
-                height += 1;
-            }
-            for v in v0..v0 + height {
-                for u in u0..u0 + width {
-                    mask[v * EDGE + u] = None;
-                }
-            }
-            let mut origin = [0u8; 3];
-            origin[axis] = slice as u8;
-            origin[u_axis] = u0 as u8;
-            origin[v_axis] = v0 as u8;
-            quads.push(Quad {
-                origin,
-                width: width as u8,
-                height: height as u8,
-                face,
-                material: key.0,
-                light: key.1,
-            });
-            u0 += width;
+            u0 += take_rectangle(face, slice, mask, [u0, v0], quads);
         }
     }
 }
@@ -488,6 +520,105 @@ mod tests {
             Some(&leaves),
             Some(&backs_only),
         ])
+    }
+
+    /// [`merge_slice`] as it was before the taking of a rectangle was shared with [`merge_rows`]: what both must still give. This stays as it was written.
+    fn merge_slice_as_it_was(
+        face: FaceDirection,
+        slice: usize,
+        mask: &mut [Option<(u32, u8)>],
+        quads: &mut Vec<Quad>,
+    ) {
+        let axis = face.axis();
+        let (u_axis, v_axis) = quad_axes(face);
+        for v0 in 0..EDGE {
+            let mut u0 = 0;
+            while u0 < EDGE {
+                let Some(key) = mask[v0 * EDGE + u0] else {
+                    u0 += 1;
+                    continue;
+                };
+                let mut width = 1;
+                while u0 + width < EDGE && mask[v0 * EDGE + u0 + width] == Some(key) {
+                    width += 1;
+                }
+                let mut height = 1;
+                'grow: while v0 + height < EDGE {
+                    for u in u0..u0 + width {
+                        if mask[(v0 + height) * EDGE + u] != Some(key) {
+                            break 'grow;
+                        }
+                    }
+                    height += 1;
+                }
+                for v in v0..v0 + height {
+                    for u in u0..u0 + width {
+                        mask[v * EDGE + u] = None;
+                    }
+                }
+                let mut origin = [0u8; 3];
+                origin[axis] = slice as u8;
+                origin[u_axis] = u0 as u8;
+                origin[v_axis] = v0 as u8;
+                quads.push(Quad {
+                    origin,
+                    width: width as u8,
+                    height: height as u8,
+                    face,
+                    material: key.0,
+                    light: key.1,
+                });
+                u0 += width;
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn a_slice_merged_by_rows_of_bits_or_cell_by_cell_gives_the_quads_it_gave(
+            face in 0u8..6,
+            slice in 0usize..EDGE,
+            seed in any::<u64>(),
+            density in 0u64..=8,
+            coarse in 1usize..9,
+            spare in any::<u32>(),
+        ) {
+            let face = FaceDirection::from_index(face).expect("six faces");
+            let hash = |x: usize, y: usize| {
+                let mut mixed = seed;
+                for part in [x as u64, y as u64] {
+                    mixed = (mixed ^ part).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    mixed ^= mixed >> 31;
+                }
+                mixed
+            };
+            // Regions of one kind of cell, `coarse` on a side, of a few materials and brightnesses.
+            let mask: Vec<Option<(u32, u8)>> = (0..EDGE * EDGE)
+                .map(|index| {
+                    let choice = hash(index % EDGE / coarse, index / EDGE / coarse);
+                    (choice % 8 < density)
+                        .then(|| (1 + (choice >> 8) as u32 % 2, (choice >> 16) as u8 % 2 * 200))
+                })
+                .collect();
+            // The rows say where a cell may be set: wherever one is, and `spare` places in each row where none may be.
+            let rows: [u32; EDGE] = std::array::from_fn(|v| {
+                (0..EDGE).fold(spare.rotate_left(v as u32), |row, u| {
+                    row | u32::from(mask[v * EDGE + u].is_some()) << u
+                })
+            });
+
+            let mut expected = Vec::new();
+            merge_slice_as_it_was(face, slice, &mut mask.clone(), &mut expected);
+            let (mut by_cells, mut by_rows) = (Vec::new(), Vec::new());
+            let (mut left_by_cells, mut left_by_rows) = (mask.clone(), mask);
+            merge_slice(face, slice, &mut left_by_cells, &mut by_cells);
+            merge_rows(face, slice, &mut left_by_rows, &rows, &mut by_rows);
+            prop_assert_eq!(&by_cells, &expected);
+            prop_assert_eq!(&by_rows, &expected);
+            prop_assert!(left_by_cells.iter().chain(&left_by_rows).all(Option::is_none));
+        }
     }
 
     fn leafy_mesh(blocks: &ChannelStorage, light: Option<&ChannelStorage>) -> BrickMesh {
