@@ -6,8 +6,10 @@
 //!
 //! Every call that can change the draw list says whether it did, which is what the shadow maps that are kept are kept against: a mesh that is only held changes nothing they hold.
 
-use std::collections::HashMap;
 use std::hash::Hash;
+
+// (Looked up several times a frame for every brick drawn: the standard hasher is slow for keys of three 128-bit numbers.)
+use rustc_hash::FxHashMap as HashMap;
 
 pub(crate) struct MeshStore<K, V> {
     drawn: HashMap<K, V>,
@@ -17,8 +19,8 @@ pub(crate) struct MeshStore<K, V> {
 impl<K, V> Default for MeshStore<K, V> {
     fn default() -> Self {
         Self {
-            drawn: HashMap::new(),
-            hidden: HashMap::new(),
+            drawn: HashMap::default(),
+            hidden: HashMap::default(),
         }
     }
 }
