@@ -1435,9 +1435,10 @@ fn a_command_goes_down_its_subcommands_and_its_arguments_are_those_of_the_one_it
 }
 
 #[test]
-fn a_word_that_is_no_subcommand_and_a_node_that_is_not_finished_are_answered_with_the_whole_usage()
-{
+fn a_word_that_is_no_subcommand_and_a_node_that_is_not_finished_are_answered_with_the_usage_of_the_node_got_to()
+ {
     let mut rig = build(|_, _| vec![plugin_with_a_tree()]).unwrap();
+    let mark = "usage: /zone mark add N, /zone mark remove N";
     assert_eq!(
         replies_to(
             &mut rig,
@@ -1449,16 +1450,20 @@ fn a_word_that_is_no_subcommand_and_a_node_that_is_not_finished_are_answered_wit
                 "/zone mark",
                 "/zone mark add",
                 "/zone mark fly 1",
+                "/zone mark add x",
+                "/zone mark remove 1.5",
             ]
         ),
-        [ZONE_USAGE; 7]
-    );
-    // an argument that is not what it should be says which, after the whole usage
-    assert_eq!(
-        replies_to(&mut rig, &["/zone mark add x", "/zone mark remove 1.5"]),
         [
-            format!("{ZONE_USAGE}; N must be a whole number"),
-            format!("{ZONE_USAGE}; N must be a whole number"),
+            ZONE_USAGE,
+            "usage: /zone go NAME",
+            "usage: /zone go NAME",
+            "usage: /zone list",
+            mark,
+            "usage: /zone mark add N",
+            mark,
+            "usage: /zone mark add N; N must be a whole number",
+            "usage: /zone mark remove N; N must be a whole number",
         ]
     );
 }
@@ -1494,29 +1499,26 @@ fn a_command_that_has_subcommands_and_does_not_run_alone_answers_a_bare_call_wit
 fn help_comes_from_the_tree_for_a_command_a_subcommand_and_one_below_it() {
     let mut rig = build(|_, _| vec![plugin_with_a_tree()]).unwrap();
     let help = "/help [COMMAND]: lists the commands; /help NAME says what one does";
-    let zone = format!("{}: works with zones", &ZONE_USAGE["usage: ".len()..]);
+    let zone = [
+        "/zone [list|go|mark]: works with zones",
+        "/zone list: lists the zones",
+        "/zone go NAME: goes to a zone",
+        "/zone mark add|remove: marks zones",
+        "/zone mark add N: marks a zone",
+        "/zone mark remove N: unmarks a zone",
+    ];
+    // every command in a line of its own
+    assert_eq!(replies_to(&mut rig, &["/help"]), [help, zone[0]]);
+    // one command: a line for it and one for each subcommand below it
+    assert_eq!(replies_to(&mut rig, &["/help zone"]), zone);
+    assert_eq!(replies_to(&mut rig, &["/help zone mark"]), zone[3..]);
+    assert_eq!(replies_to(&mut rig, &["/help zone mark add"]), [zone[4]]);
+    assert_eq!(replies_to(&mut rig, &["/help zone go"]), [zone[2]]);
     assert_eq!(
-        replies_to(
-            &mut rig,
-            &[
-                "/help",
-                "/help zone",
-                "/help zone mark",
-                "/help zone mark add",
-                "/help zone go",
-                "/help zone nothing",
-                "/nonsense",
-            ]
-        ),
+        replies_to(&mut rig, &["/help zone nothing", "/nonsense"]),
         [
-            help.to_owned(),
-            zone.clone(),
-            zone,
-            "/zone mark add N, /zone mark remove N: marks zones".to_owned(),
-            "/zone mark add N: marks a zone".to_owned(),
-            "/zone go NAME: goes to a zone".to_owned(),
-            help.to_owned(),
-            "unknown command; try /help [COMMAND], /zone [list|go|mark]".to_owned(),
+            help,
+            "unknown command; try /help [COMMAND], /zone [list|go|mark]",
         ]
     );
 }

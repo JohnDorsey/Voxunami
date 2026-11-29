@@ -16,17 +16,27 @@ pub enum ArgumentKind {
     Integer,
     /// A namespaced identifier, such as `base_blocks:lamp`.
     Identifier,
+    /// One of a few words, such as `on` or `off`.
+    Choice(&'static [&'static str]),
     /// All the words that remain, kept as they were typed. Last in a command.
     Rest,
 }
 
 impl ArgumentKind {
-    fn description(self) -> &'static str {
+    /// What a word of this kind is, for the words `must be`.
+    fn description(self) -> String {
         match self {
-            Self::Word | Self::Rest => "a word",
-            Self::Number => "a number",
-            Self::Integer => "a whole number",
-            Self::Identifier => "an identifier like namespace:name",
+            Self::Word | Self::Rest => "a word".to_owned(),
+            Self::Number => "a number".to_owned(),
+            Self::Integer => "a whole number".to_owned(),
+            Self::Identifier => "an identifier like namespace:name".to_owned(),
+            Self::Choice([only]) => (*only).to_owned(),
+            Self::Choice(choices) => {
+                let (last, others) = choices
+                    .split_last()
+                    .expect("a choice has words to choose from");
+                format!("{} or {last}", others.join(", "))
+            }
         }
     }
 }
@@ -65,6 +75,13 @@ impl Argument {
         Self::new(name, ArgumentKind::Identifier)
     }
 
+    /// One of these words. It is shown as the words themselves (`on|off`, or `[all]` when it may be left out), and the handler
+    /// reads it with [`Arguments::word`].
+    pub const fn choice(name: &'static str, choices: &'static [&'static str]) -> Self {
+        assert!(!choices.is_empty(), "a choice has words to choose from");
+        Self::new(name, ArgumentKind::Choice(choices))
+    }
+
     /// The words that remain; the handler splits them further itself.
     pub const fn rest(name: &'static str) -> Self {
         Self::new(name, ArgumentKind::Rest)
@@ -77,11 +94,10 @@ impl Argument {
     }
 
     fn shown(&self) -> String {
-        let name = self.name.to_uppercase();
-        let name = if self.kind == ArgumentKind::Rest {
-            format!("{name}...")
-        } else {
-            name
+        let name = match self.kind {
+            ArgumentKind::Choice(choices) => choices.join("|"),
+            ArgumentKind::Rest => format!("{}...", self.name.to_uppercase()),
+            _ => self.name.to_uppercase(),
         };
         if self.optional {
             format!("[{name}]")
@@ -178,6 +194,7 @@ pub struct CommandSpec {
     pub(crate) arguments: Vec<Argument>,
     subcommands: Vec<CommandSpec>,
     runs_alone: bool,
+    shown_as: &'static [&'static str],
     class: Option<CommandClass>,
     prefix: char,
 }
@@ -190,6 +207,7 @@ impl CommandSpec {
             arguments: Vec::new(),
             subcommands: Vec::new(),
             runs_alone: false,
+            shown_as: &[],
             class: None,
             prefix: '/',
         }
@@ -206,7 +224,7 @@ impl CommandSpec {
     /// arguments or subcommands, never both, and a subcommand is named by a clean lowercase identifier.
     pub fn subcommand(mut self, child: CommandSpec) -> Self {
         assert!(
-            self.arguments.is_empty(),
+            self.arguments.is_empty() && self.shown_as.is_empty(),
             "{}{}: a command has arguments or subcommands, not both",
             self.prefix,
             self.name
@@ -236,6 +254,20 @@ impl CommandSpec {
     /// command that has subcommands is answered with its usage.
     pub fn runs_alone(mut self) -> Self {
         self.runs_alone = true;
+        self
+    }
+
+    /// For a command that tells what it was given apart by looking at it (`/tp` takes a place or three numbers): the ways to
+    /// type it, each the words after the name (`""` for none). The usage and `/help` say these; the arguments still say what is
+    /// accepted, and a list of commands shows those.
+    pub fn shown_as(mut self, forms: &'static [&'static str]) -> Self {
+        assert!(
+            self.subcommands.is_empty(),
+            "{}{}: only a command without subcommands says its forms by hand",
+            self.prefix,
+            self.name
+        );
+        self.shown_as = forms;
         self
     }
 
@@ -271,48 +303,88 @@ impl CommandSpec {
         }
     }
 
-    /// The ways the command can be typed, one after the other: `/level, /level list, /level go NAME`.
+    /// The ways this node, typed as `shown`, can be typed: `/level, /level list, /level go NAME`.
     fn forms(&self, shown: &str, forms: &mut Vec<String>) {
-        if self.subcommands.is_empty() || self.runs_alone {
-            let mut form = shown.to_owned();
-            for argument in &self.arguments {
-                form.push(' ');
-                form.push_str(&argument.shown());
-            }
-            forms.push(form);
+        if !self.shown_as.is_empty() {
+            forms.extend(self.shown_as.iter().map(|words| {
+                if words.is_empty() {
+                    shown.to_owned()
+                } else {
+                    format!("{shown} {words}")
+                }
+            }));
+        } else if self.subcommands.is_empty() || self.runs_alone {
+            forms.push(self.form_of_arguments(shown));
         }
         for child in &self.subcommands {
             child.forms(&format!("{shown} {}", child.name), forms);
         }
     }
 
+    fn form_of_arguments(&self, shown: &str) -> String {
+        let mut form = shown.to_owned();
+        for argument in &self.arguments {
+            form.push(' ');
+            form.push_str(&argument.shown());
+        }
+        form
+    }
+
+    /// Every way to type this node, which is typed as `shown`, divided by commas.
+    fn usage_typed_as(&self, shown: &str) -> String {
+        let mut forms = Vec::new();
+        self.forms(shown, &mut forms);
+        forms.join(", ")
+    }
+
+    /// The command as it is typed: its prefix and name.
+    fn typed_name(&self) -> String {
+        format!("{}{}", self.prefix, self.name)
+    }
+
     /// The command in one short piece, for a list of commands: `/level [list|go]` for one with subcommands that also runs
-    /// alone, `/ship create|push` for one that does not, and the usage for any other.
+    /// alone, `/pen up|down` for one that does not, and the name and arguments for any other.
     pub fn listing(&self) -> String {
+        self.listing_typed_as(&self.typed_name())
+    }
+
+    fn listing_typed_as(&self, shown: &str) -> String {
         if self.subcommands.is_empty() {
-            return self.usage();
+            return self.form_of_arguments(shown);
         }
         let names: Vec<&str> = self.subcommands.iter().map(|child| child.name).collect();
         let names = names.join("|");
         if self.runs_alone {
-            format!("{}{} [{names}]", self.prefix, self.name)
+            format!("{shown} [{names}]")
         } else {
-            format!("{}{} {names}", self.prefix, self.name)
+            format!("{shown} {names}")
         }
     }
 
-    /// What `/help` says of the command, or of the subcommand the words name: its usage, a colon, and its summary. None when the
-    /// words name no subcommand.
-    pub fn describe(&self, words: &[&str]) -> Option<String> {
+    /// What `/help` says of the command, or of the subcommand the words name: a line with how it is typed, a colon and its
+    /// summary, and for one with subcommands the lines of each below it after that. None when the words name no subcommand.
+    pub fn describe(&self, words: &[&str]) -> Option<Vec<String>> {
         let mut node = self;
-        let mut shown = format!("{}{}", self.prefix, self.name);
+        let mut shown = self.typed_name();
         for word in words {
             node = node.subcommands.iter().find(|child| child.name == *word)?;
             shown = format!("{shown} {}", node.name);
         }
-        let mut forms = Vec::new();
-        node.forms(&shown, &mut forms);
-        Some(format!("{}: {}", forms.join(", "), node.summary))
+        let mut lines = Vec::new();
+        node.describe_into(&shown, &mut lines);
+        Some(lines)
+    }
+
+    fn describe_into(&self, shown: &str, lines: &mut Vec<String>) {
+        let typed = if self.subcommands.is_empty() {
+            self.usage_typed_as(shown)
+        } else {
+            self.listing_typed_as(shown)
+        };
+        lines.push(format!("{typed}: {}", self.summary));
+        for child in &self.subcommands {
+            child.describe_into(&format!("{shown} {}", child.name), lines);
+        }
     }
 
     /// The character a player types before the name: `/` for the server's commands (the default) and
@@ -373,9 +445,7 @@ impl CommandSpec {
     /// How the command is typed: `/tp X Y Z`, with optional arguments in brackets; for a command with subcommands every way it can
     /// be typed, divided by commas: `/level, /level list, /level go NAME`.
     pub fn usage(&self) -> String {
-        let mut forms = Vec::new();
-        self.forms(&format!("{}{}", self.prefix, self.name), &mut forms);
-        forms.join(", ")
+        self.usage_typed_as(&self.typed_name())
     }
 }
 
@@ -390,6 +460,7 @@ fn typed_word(kind: ArgumentKind, word: &str) -> Option<Value<'_>> {
             .map(Value::Number),
         ArgumentKind::Integer => word.parse::<i64>().ok().map(Value::Integer),
         ArgumentKind::Identifier => word.parse::<NamespacedId>().ok().map(Value::Identifier),
+        ArgumentKind::Choice(choices) => choices.contains(&word).then_some(Value::Word(word)),
         ArgumentKind::Rest => None,
     }
 }
@@ -421,6 +492,11 @@ fn typed_value<'text>(
         (ArgumentKind::Identifier, CommandValue::Text(word)) => {
             word.parse::<NamespacedId>().ok().map(Value::Identifier)
         }
+        (ArgumentKind::Choice(choices), CommandValue::Text(word))
+            if choices.contains(&word.as_str()) =>
+        {
+            Some(Value::Word(text))
+        }
         _ => None,
     }
 }
@@ -431,6 +507,7 @@ fn what_was_given(kind: ArgumentKind, given: &CommandValue) -> &'static str {
         (ArgumentKind::Word, CommandValue::Text(_)) => {
             "text that is empty or holds a blank or control character"
         }
+        (ArgumentKind::Choice(_), CommandValue::Text(_)) => "another word",
         _ => given.kind_name(),
     }
 }
@@ -452,42 +529,65 @@ enum Value<'text> {
 pub struct Arguments<'text> {
     values: Vec<Value<'text>>,
     subcommand: Vec<&'static str>,
+    usage: String,
 }
 
-/// Walks down the tree of a command by the words that name subcommands. Gives the node the words end at, the names passed on the
-/// way, and how many words they were; or the usage of the whole command, for a word that is no subcommand of the node it follows
-/// and for a node that has subcommands, is not meant to run alone and was given none.
+/// Where the words of a call lead in the tree of a command.
+struct Reached<'spec> {
+    node: &'spec CommandSpec,
+    /// The names of the subcommands passed.
+    path: Vec<&'static str>,
+    /// How many words those were.
+    used: usize,
+    /// Every way to type the node reached.
+    usage: String,
+}
+
+/// Walks down the tree of a command by the words that name subcommands. The error, for a word that is no subcommand of the node
+/// it follows and for a node that has subcommands, does not run alone and was given none, is the usage of the node got to.
 fn descend<'spec, 'word>(
     root: &'spec CommandSpec,
     count: usize,
     word_at: impl Fn(usize) -> &'word str,
-) -> Result<(&'spec CommandSpec, Vec<&'static str>, usize), String> {
+) -> Result<Reached<'spec>, String> {
     let mut node = root;
+    let mut shown = root.typed_name();
     let mut path = Vec::new();
     let mut used = 0;
     while !node.subcommands.is_empty() {
-        if used == count {
-            if node.runs_alone {
-                break;
-            }
-            return Err(format!("usage: {}", root.usage()));
+        if used == count && node.runs_alone {
+            break;
         }
-        let word = word_at(used);
-        let Some(child) = node.subcommands.iter().find(|child| child.name == word) else {
-            return Err(format!("usage: {}", root.usage()));
+        let child = (used < count)
+            .then(|| word_at(used))
+            .and_then(|word| node.subcommands.iter().find(|child| child.name == word));
+        let Some(child) = child else {
+            return Err(format!("usage: {}", node.usage_typed_as(&shown)));
         };
+        shown = format!("{shown} {}", child.name);
         path.push(child.name);
         node = child;
         used += 1;
     }
-    Ok((node, path, used))
+    let usage = node.usage_typed_as(&shown);
+    Ok(Reached {
+        node,
+        path,
+        used,
+        usage,
+    })
 }
 
 impl<'text> Arguments<'text> {
     /// Checks the words typed after a command's name. The error is the reply to give the player:
     /// the usage, and for a word that is not what its argument is, which one.
     pub(crate) fn parse(root: &CommandSpec, words: &[&'text str]) -> Result<Self, String> {
-        let (spec, subcommand, used) = descend(root, words.len(), |index| words[index])?;
+        let Reached {
+            node: spec,
+            path: subcommand,
+            used,
+            usage,
+        } = descend(root, words.len(), |index| words[index])?;
         let words = &words[used..];
         let required = spec
             .arguments
@@ -499,7 +599,7 @@ impl<'text> Arguments<'text> {
             .last()
             .is_some_and(|argument| argument.kind == ArgumentKind::Rest);
         if words.len() < required || (!takes_rest && words.len() > spec.arguments.len()) {
-            return Err(format!("usage: {}", root.usage()));
+            return Err(format!("usage: {}", usage));
         }
         let mut values = Vec::with_capacity(spec.arguments.len());
         for (position, argument) in spec.arguments.iter().enumerate() {
@@ -514,21 +614,29 @@ impl<'text> Arguments<'text> {
             let Some(value) = value else {
                 return Err(format!(
                     "usage: {}; {} must be {}",
-                    root.usage(),
+                    usage,
                     argument.name.to_uppercase(),
                     argument.kind.description()
                 ));
             };
             values.push(value);
         }
-        Ok(Self { values, subcommand })
+        Ok(Self {
+            values,
+            subcommand,
+            usage,
+        })
     }
 
     /// As [`Arguments::parse`], for the words of a line with holes in it.
     pub(crate) fn from_items(root: &CommandSpec, items: &'text [Item]) -> Result<Self, String> {
         // (a word that names a subcommand is matched by its text, whether a hole gave it or it was typed)
-        let (spec, subcommand, used) =
-            descend(root, items.len(), |index| items[index].text.as_str())?;
+        let Reached {
+            node: spec,
+            path: subcommand,
+            used,
+            usage,
+        } = descend(root, items.len(), |index| items[index].text.as_str())?;
         let items = &items[used..];
         let required = spec
             .arguments
@@ -540,7 +648,7 @@ impl<'text> Arguments<'text> {
             .last()
             .is_some_and(|argument| argument.kind == ArgumentKind::Rest);
         if items.len() < required || (!takes_rest && items.len() > spec.arguments.len()) {
-            return Err(format!("usage: {}", root.usage()));
+            return Err(format!("usage: {}", usage));
         }
         let mut values = Vec::with_capacity(spec.arguments.len());
         for (position, argument) in spec.arguments.iter().enumerate() {
@@ -556,7 +664,7 @@ impl<'text> Arguments<'text> {
                     .flat_map(|item| item.text.split_whitespace())
                     .collect();
                 if words.is_empty() && !argument.optional {
-                    return Err(format!("usage: {}", root.usage()));
+                    return Err(format!("usage: {}", usage));
                 }
                 values.push(Value::Rest(words));
                 continue;
@@ -565,7 +673,7 @@ impl<'text> Arguments<'text> {
                 typed_word(argument.kind, &item.text).ok_or_else(|| {
                     format!(
                         "usage: {}; {name} must be {}",
-                        root.usage(),
+                        usage,
                         argument.kind.description()
                     )
                 })?
@@ -576,7 +684,7 @@ impl<'text> Arguments<'text> {
                         .map_or_else(|| "a hole".to_owned(), |hole| hole.to_string());
                     format!(
                         "usage: {}; {name} must be {}, and {hole} gave {}",
-                        root.usage(),
+                        usage,
                         argument.kind.description(),
                         what_was_given(argument.kind, given)
                     )
@@ -584,12 +692,22 @@ impl<'text> Arguments<'text> {
             } else {
                 return Err(format!(
                     "usage: {}; {name} is made of text and a hole, and only the argument that takes the rest can be",
-                    root.usage()
+                    usage
                 ));
             };
             values.push(value);
         }
-        Ok(Self { values, subcommand })
+        Ok(Self {
+            values,
+            subcommand,
+            usage,
+        })
+    }
+
+    /// Every way to type what the call ended at, for a handler that must refuse what the spec cannot: `/ship distance [SIMULATE]
+    /// [UNLOAD]`.
+    pub fn usage(&self) -> &str {
+        &self.usage
     }
 
     /// The names of the subcommands the call went down, in order: empty for a command without subcommands and for one typed
@@ -830,18 +948,22 @@ mod tests {
     }
 
     #[test]
-    fn describe_walks_down_the_words_and_says_none_for_a_word_that_is_no_subcommand() {
+    fn describe_walks_down_the_words_and_says_a_line_for_the_node_and_one_for_each_below() {
         assert_eq!(
             tree().describe(&[]).unwrap(),
-            "/level, /level list, /level go NAME: which level you are in"
+            [
+                "/level [list|go]: which level you are in",
+                "/level list: lists them",
+                "/level go NAME: moves you",
+            ]
         );
         assert_eq!(
             tree().describe(&["go"]).unwrap(),
-            "/level go NAME: moves you"
+            ["/level go NAME: moves you"]
         );
         assert_eq!(
             tree().describe(&["list"]).unwrap(),
-            "/level list: lists them"
+            ["/level list: lists them"]
         );
         assert_eq!(tree().describe(&["fly"]), None);
         assert_eq!(tree().describe(&["go", "x"]), None);
@@ -894,22 +1016,24 @@ mod tests {
         let go = Arguments::parse(&tree(), &["go", "moon"]).unwrap();
         assert_eq!(go.subcommand(), ["go"]);
         assert_eq!(go.word(0), "moon");
-        assert_eq!(
-            Arguments::parse(&tree(), &[]).unwrap().subcommand(),
-            [] as [&str; 0]
-        );
+        assert_eq!(go.usage(), "/level go NAME");
+        let bare = Arguments::parse(&tree(), &[]).unwrap();
+        assert_eq!(bare.subcommand(), [] as [&str; 0]);
+        assert_eq!(bare.usage(), "/level, /level list, /level go NAME");
         assert_eq!(
             Arguments::parse(&tree(), &["list"]).unwrap().subcommand(),
             ["list"]
         );
-        let usage = "usage: /level, /level list, /level go NAME";
-        for wrong in [&["fly"][..], &["go"], &["go", "a", "b"], &["list", "x"]] {
-            assert_eq!(
-                Arguments::parse(&tree(), wrong).unwrap_err(),
-                usage,
-                "{wrong:?}"
-            );
-        }
+        // a word that is no subcommand is answered with the usage of the node it followed; a node that was reached and not
+        // given what it takes, with its own
+        let wrong = |words: &[&str]| Arguments::parse(&tree(), words).unwrap_err();
+        assert_eq!(
+            wrong(&["fly"]),
+            "usage: /level, /level list, /level go NAME"
+        );
+        assert_eq!(wrong(&["go"]), "usage: /level go NAME");
+        assert_eq!(wrong(&["go", "a", "b"]), "usage: /level go NAME");
+        assert_eq!(wrong(&["list", "x"]), "usage: /level list");
     }
 
     #[test]
@@ -959,19 +1083,87 @@ mod tests {
     }
 
     #[test]
-    fn a_word_that_is_not_what_its_argument_is_says_so_after_the_usage_of_the_whole_command() {
+    fn a_word_that_is_not_what_its_argument_is_says_so_after_the_usage_of_its_node() {
         let spec = CommandSpec::new("zone", "")
             .subcommand(CommandSpec::new("add", "").argument(Argument::integer("n")))
             .subcommand(CommandSpec::new("drop", ""));
+        let expected = "usage: /zone add N; N must be a whole number";
         assert_eq!(
             Arguments::parse(&spec, &["add", "x"]).unwrap_err(),
-            "usage: /zone add N, /zone drop; N must be a whole number"
+            expected
         );
         // (and the same for a line with holes in it)
         assert_eq!(
             spec.parse_items(&[text_item("add"), text_item("x")])
                 .unwrap_err(),
-            "usage: /zone add N, /zone drop; N must be a whole number"
+            expected
         );
+    }
+
+    #[test]
+    fn a_choice_is_shown_as_its_words_and_takes_one_of_them_and_nothing_else() {
+        let spec = CommandSpec::new("c", "")
+            .argument(Argument::choice("state", &["on", "off"]))
+            .argument(Argument::choice("what", &["all"]).optional());
+        assert_eq!(spec.usage(), "/c on|off [all]");
+        let arguments = Arguments::parse(&spec, &["off", "all"]).unwrap();
+        assert_eq!(arguments.word(0), "off");
+        assert!(arguments.present(1));
+        assert!(!Arguments::parse(&spec, &["on"]).unwrap().present(1));
+        assert_eq!(
+            Arguments::parse(&spec, &["maybe"]).unwrap_err(),
+            "usage: /c on|off [all]; STATE must be on or off"
+        );
+        assert_eq!(
+            Arguments::parse(&spec, &["On"]).unwrap_err(),
+            "usage: /c on|off [all]; STATE must be on or off"
+        );
+        assert_eq!(
+            Arguments::parse(&spec, &["on", "some"]).unwrap_err(),
+            "usage: /c on|off [all]; WHAT must be all"
+        );
+        let three = CommandSpec::new("c", "").argument(Argument::choice("n", &["a", "b", "c"]));
+        assert!(
+            Arguments::parse(&three, &["d"])
+                .unwrap_err()
+                .ends_with("N must be a, b or c")
+        );
+        // what a hole gave fills it if it is one of the words as text, and nothing else does
+        let one = CommandSpec::new("c", "").argument(Argument::choice("state", &["on", "off"]));
+        let text = |text: &str| CommandValue::Text(text.to_owned());
+        assert!(one.parse_items(&[whole(text("on"))]).is_ok());
+        assert!(
+            one.parse_items(&[whole(text("dim"))])
+                .unwrap_err()
+                .ends_with("STATE must be on or off, and a hole gave another word")
+        );
+        assert!(one.parse_items(&[whole(CommandValue::Bool(true))]).is_err());
+    }
+
+    #[test]
+    fn a_command_can_say_its_forms_by_hand_and_still_checks_by_its_arguments() {
+        let spec = CommandSpec::new("tp", "goes")
+            .argument(Argument::word("where").optional())
+            .argument(Argument::rest("numbers").optional())
+            .shown_as(&["", "X Y Z", "PLACE"]);
+        assert_eq!(spec.usage(), "/tp, /tp X Y Z, /tp PLACE");
+        // a list of commands shows the arguments, which is the short form
+        assert_eq!(spec.listing(), "/tp [WHERE] [NUMBERS...]");
+        assert_eq!(
+            spec.describe(&[]).unwrap(),
+            ["/tp, /tp X Y Z, /tp PLACE: goes"]
+        );
+        let arguments = Arguments::parse(&spec, &["1", "2", "3"]).unwrap();
+        assert_eq!(arguments.usage(), "/tp, /tp X Y Z, /tp PLACE");
+        assert_eq!(arguments.word(0), "1");
+        assert_eq!(arguments.rest(1), ["2", "3"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "only a command without subcommands says its forms by hand")]
+    fn a_command_with_subcommands_cannot_say_its_forms_by_hand() {
+        let _ = CommandSpec::new("a", "")
+            .subcommand(CommandSpec::new("b", ""))
+            .shown_as(&["x"]);
     }
 }

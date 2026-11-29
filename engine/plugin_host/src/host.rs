@@ -346,27 +346,24 @@ fn command_list(registry: &Registry) -> Vec<CommandSpec> {
     specs
 }
 
-/// The replies to `/help`: a line for every command, or for the one named.
+/// The replies to `/help`: a line for every command, or the lines of the one named (or of a subcommand of it).
 fn help(registry: &Registry, words: &[&str]) -> Vec<String> {
     let specs = command_list(registry);
-    let describe = |spec: &CommandSpec| {
-        spec.describe(&[])
-            .expect("a command can always describe itself")
-    };
+    let help_line = || format!("{}: {}", help_spec().usage(), help_spec().summary());
     match words {
-        [] => specs.iter().map(describe).collect(),
+        [] => specs
+            .iter()
+            .map(|spec| format!("{}: {}", spec.listing(), spec.summary()))
+            .collect(),
         [wanted, path @ ..] => {
             let wanted = wanted.strip_prefix('/').unwrap_or(wanted);
             match specs.iter().find(|spec| spec.name() == wanted) {
-                Some(spec) => match spec.describe(path) {
-                    Some(description) => vec![description],
-                    // (more words than the command has subcommands: what `/help` itself says it takes)
-                    None => vec![describe(&help_spec())],
-                },
+                // (more words than the command has subcommands: what `/help` itself says it takes)
+                Some(spec) => spec.describe(path).unwrap_or_else(|| vec![help_line()]),
                 None if path.is_empty() => {
                     vec![format!("there is no command {wanted}; /help lists them")]
                 }
-                None => vec![describe(&help_spec())],
+                None => vec![help_line()],
             }
         }
     }

@@ -108,9 +108,6 @@ fn put_player_at(
     Some(now)
 }
 
-/// What `/tp` is told when it is not understood.
-const TP_USAGE: &str = "usage: /tp, /tp X Y Z, /tp PLACE [LATITUDE LONGITUDE | X Y Z]";
-
 /// What `/tp` with no words answers: the places of the world, and the ways to say where.
 fn list_places(world: &ServerWorld) -> String {
     let names: Vec<String> = places::places(world.data())
@@ -150,9 +147,16 @@ fn tp(
         return list_places(world);
     };
     if first.contains(':') {
-        go_to_a_place(movement, presence, world, client, first, rest, ground)
+        go_to_a_place(
+            movement,
+            presence,
+            world,
+            client,
+            (first, rest, arguments.usage()),
+            ground,
+        )
     } else {
-        go_to_coordinates(movement, presence, world, client, &words)
+        go_to_coordinates(movement, presence, world, client, &words, arguments.usage())
     }
 }
 
@@ -164,9 +168,10 @@ fn go_to_coordinates(
     world: &mut ServerWorld,
     client: ClientId,
     words: &[&str],
+    usage: &str,
 ) -> String {
     if words.len() != 3 {
-        return TP_USAGE.to_owned();
+        return format!("usage: {usage}");
     }
     let mut coordinates = [(0, 0.0); 3];
     for (index, (axis, word)) in ["X", "Y", "Z"].into_iter().zip(words).enumerate() {
@@ -209,8 +214,7 @@ fn go_to_a_place(
     presence: &mut Presence,
     world: &mut ServerWorld,
     client: ClientId,
-    name: &str,
-    rest: &[&str],
+    (name, rest, usage): (&str, &[&str], &str),
     (block_channel, air): (ChannelIndex, u32),
 ) -> String {
     let unknown = || format!("there is no place {name}; /tp alone lists the places");
@@ -262,7 +266,7 @@ fn go_to_a_place(
                     }
                     BodyArrival::Point(coordinates)
                 }
-                _ => return TP_USAGE.to_owned(),
+                _ => return format!("usage: {usage}"),
             };
             let landed =
                 match places::land_on_body(world, *grid, arrival, player, block_channel, air) {
@@ -459,7 +463,8 @@ impl Plugin for MovementPlugin {
             )
             .class(CommandClass::Change)
             .argument(Argument::word("where").optional())
-            .argument(Argument::rest("numbers").optional()),
+            .argument(Argument::rest("numbers").optional())
+            .shown_as(&["", "X Y Z", "PLACE [LATITUDE LONGITUDE | X Y Z]"]),
             move |context, client, arguments| {
                 let mut presence = lock(&players);
                 let reply = tp(

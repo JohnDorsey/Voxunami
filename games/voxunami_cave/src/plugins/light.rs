@@ -57,13 +57,17 @@ impl LightState {
     /// (the number of levels, 16 if not said) and `/light multiscale LEVELS WIDTH...` (the widths of
     /// the cells, finest first) change it. Changing clears every light there is, and has the new one
     /// look at every lamp and fire in the world, so it spreads from them again.
-    fn light_command(&mut self, arguments: &[&str], context: &mut Context<'_>) -> String {
-        const USAGE: &str = "usage: /light, /light classic, /light multiscale [32|16|8|4], /light multiscale LEVELS WIDTH... (widths 1 to 32, growing)";
+    fn light_command(
+        &mut self,
+        arguments: &[&str],
+        usage: &str,
+        context: &mut Context<'_>,
+    ) -> String {
         if arguments.is_empty() {
             return format!("the light is {}", self.light_model.name());
         }
         let Some(model) = LightModel::from_arguments(arguments) else {
-            return USAGE.to_owned();
+            return format!("usage: {usage} (widths 1 to 32, growing)");
         };
         if model == self.light_model {
             return format!("the light is already {}", model.name());
@@ -270,14 +274,28 @@ impl Plugin for LightPlugin {
 
         let commanded = Arc::clone(&state);
         registrar.command(
-            CommandSpec::new(
-                "light",
-                "which light the world has; /light classic; /light multiscale [LEVELS [WIDTH...]]",
-            )
-            .class(CommandClass::Change)
-            .argument(Argument::rest("subcommand").optional()),
+            CommandSpec::new("light", "says which light the world has")
+                .class(CommandClass::Read)
+                .runs_alone()
+                .subcommand(
+                    CommandSpec::new("classic", "changes to the classic light")
+                        .class(CommandClass::Change),
+                )
+                .subcommand(
+                    CommandSpec::new(
+                        "multiscale",
+                        "changes to the multiscale light, of this many levels (16 if not said) and, if you like, cells of these widths",
+                    )
+                    .class(CommandClass::Change)
+                    .argument(Argument::rest("numbers").optional())
+                    .shown_as(&["[32|16|8|4]", "LEVELS WIDTH..."]),
+                ),
             move |context, client, arguments| {
-                let reply = locked(&commanded).light_command(arguments.rest(0), context);
+                let mut words: Vec<&str> = arguments.subcommand().to_vec();
+                if arguments.subcommand() == ["multiscale"] {
+                    words.extend_from_slice(arguments.rest(0));
+                }
+                let reply = locked(&commanded).light_command(&words, arguments.usage(), context);
                 context.reply(client, &reply);
             },
         );

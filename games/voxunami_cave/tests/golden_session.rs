@@ -410,8 +410,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// The dev axle joint (2026-11-25): the stream is 255 bytes longer, 7,222,651 to 7,222,906: the package's 226 (`block_golden.rs`) and the 29 of the item (its 28 characters and a length). The saved world's hash moved (the registry has one
 /// more block). Windows only.
 /// Both together (the merge of 2026-11-29): main's 7,222,906, plus chat's 7, less the 6 of the `/level` line: 7,222,907; the hash is measured.
+/// The cave's commands as trees (2026-11-29): the list of commands in the reply to `/nonsense` names their subcommands (`/gamemode [creative|survival]`, `/joint lock|unlock|...`, `/light [classic|multiscale]`, `/ship create|push|...`), 10 + 24 + 5 + 46 = 85 bytes more, 7,222,907 to 7,222,992; the sum of the four strings is what the run gave. The saved world's hash did not move.
 const PINNED: (u64, usize, u64) = (
-    4_497_812_555_275_321_560,
-    7_222_907,
+    17_422_506_817_224_718_560,
+    7_222_992,
     10_072_587_723_607_525_272,
 );

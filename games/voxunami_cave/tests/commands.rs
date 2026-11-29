@@ -154,3 +154,32 @@ fn a_hole_of_the_window_is_run_by_the_window_and_the_server_gets_its_answer_as_t
         "the failed line did not toggle flying"
     );
 }
+
+#[test]
+fn help_of_a_command_with_subcommands_says_a_line_for_each() {
+    let mut rig = Rig::new();
+    let mut player = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
+    rig.settle(&mut [&mut player]);
+    player.take_command_replies();
+    assert_eq!(
+        reply_to(&mut rig, &mut player, "/help joint"),
+        [
+            "/joint lock|unlock|mobilize|immobilize|decouple: locks, unlocks, stiffens, frees and parts cars that are coupled by their joints",
+            "/joint lock: turns the nearest two coupled cars into line and makes them one ship",
+            "/joint unlock: takes the lock of the nearest cars away",
+            "/joint mobilize [SECONDS]: lets a rigid joint turn again, after this many seconds (none)",
+            "/joint immobilize [SECONDS]: brakes the nearest joint over this many seconds (one) and makes it rigid",
+            "/joint decouple: parts the nearest two coupled cars",
+        ]
+    );
+    assert_eq!(
+        reply_to(&mut rig, &mut player, "/help ship hold"),
+        ["/ship hold on|off: holds the ship where it is, or lets it go"]
+    );
+    assert_eq!(
+        reply_to(&mut rig, &mut player, "/help tp"),
+        [
+            "/tp, /tp X Y Z, /tp PLACE [LATITUDE LONGITUDE | X Y Z]: goes to a place or to coordinates; /tp alone lists the places"
+        ]
+    );
+}

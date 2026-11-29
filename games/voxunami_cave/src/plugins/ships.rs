@@ -35,12 +35,8 @@ use crate::ships::{
     LOOK_REACH, MAXIMUM_BLOCKS, NEAR, PilotKeys, TICK_SECONDS, connected_blocks, pilot_force,
 };
 
-const JOINT_USAGE: &str =
-    "usage: /joint lock|unlock|mobilize [SECONDS]|immobilize [SECONDS]|decouple";
 /// How long a joint is braked over before it is made rigid, when the player does not say (owner, 2026-11-24).
 const DEFAULT_BRAKING_SECONDS: f64 = 1.0;
-const USAGE: &str = "usage: /ship create [all] | push X Y Z | hold on|off | pilot | sit | buckle | unbuckle | undock | vanish on|off | distance [SIMULATE [UNLOAD]|everywhere]";
-
 /// A distance in a command: a number of voxels that is not below zero, or `everywhere` (or `nowhere`) for none.
 fn distance_word(word: &str) -> Option<f64> {
     match word {
@@ -68,21 +64,26 @@ fn describe(settings: &ShipSettings) -> String {
 }
 
 /// `/ship distance`: shows, or changes, how far from every player a ship is simulated (and, if said, put in a file): the server's setting, from now on.
-/// One distance changes the simulation distance, and the other with it only if it would be less.
-fn distance(world: &mut ServerWorld, words: &[&str]) -> String {
+/// One distance changes the simulation distance, and the other with it only if it would be less. `usage` is how the command is typed.
+fn distance(world: &mut ServerWorld, words: &[&str], usage: &str) -> String {
     let current = *world.ship_settings();
+    let refused = || {
+        format!(
+            "usage: {usage}; a distance is a number of voxels that is not below zero, or everywhere"
+        )
+    };
     let (simulation, unload) = match words {
         [] => return describe(&current),
         [one] => (distance_word(one), None),
         [one, other] => (distance_word(one), Some(distance_word(other))),
-        _ => return USAGE.to_owned(),
+        _ => return refused(),
     };
     let Some(simulation) = simulation else {
-        return USAGE.to_owned();
+        return refused();
     };
     let unload = match unload {
         Some(Some(unload)) => unload,
-        Some(None) => return USAGE.to_owned(),
+        Some(None) => return refused(),
         None => current.unload_distance.max(simulation),
     };
     match ShipSettings::new(simulation, unload) {
@@ -93,6 +94,100 @@ fn distance(world: &mut ServerWorld, words: &[&str]) -> String {
         }
         Err(error) => error.to_string(),
     }
+}
+
+/// What `/ship` can be told.
+fn ship_command() -> CommandSpec {
+    let on_or_off = || Argument::choice("state", &["on", "off"]);
+    CommandSpec::new(
+        "ship",
+        "makes ships of what you built, and pushes, holds, pilots and puts them away",
+    )
+    .class(CommandClass::Change)
+    .subcommand(
+        CommandSpec::new(
+            "create",
+            "makes a ship of the blocks you built that are joined to the one you look at; with all, of ground and all",
+        )
+        .argument(Argument::choice("what", &["all"]).optional()),
+    )
+    .subcommand(
+        CommandSpec::new("push", "changes the ship's speed by this much, in voxels a second")
+            .argument(Argument::number("x"))
+            .argument(Argument::number("y"))
+            .argument(Argument::number("z")),
+    )
+    .subcommand(
+        CommandSpec::new("hold", "holds the ship where it is, or lets it go").argument(on_or_off()),
+    )
+    .subcommand(CommandSpec::new(
+        "pilot",
+        "flies the ship you are aboard with your keys, until you say so again or leave it",
+    ))
+    .subcommand(CommandSpec::new(
+        "sit",
+        "sits in the command seat you look at, or gets up",
+    ))
+    .subcommand(CommandSpec::new(
+        "buckle",
+        "holds you where you stand in the ship you are aboard",
+    ))
+    .subcommand(CommandSpec::new("unbuckle", "lets you go"))
+    .subcommand(CommandSpec::new(
+        "undock",
+        "cuts apart the nearest docked pair of ports, so that the ship becomes two",
+    ))
+    .subcommand(
+        CommandSpec::new(
+            "vanish",
+            "says whether the ship goes away with its pilot when they log out, and comes back with them",
+        )
+        .argument(on_or_off()),
+    )
+    .subcommand(
+        CommandSpec::new(
+            "distance",
+            "says, or changes, how far from every player ships are simulated and put in files (voxels, or everywhere)",
+        )
+        .argument(Argument::rest("distances").optional())
+        .shown_as(&["", "SIMULATE [UNLOAD]"]),
+    )
+}
+
+/// What `/joint` can be told.
+fn joint_command() -> CommandSpec {
+    let seconds = || Argument::number("seconds").optional();
+    CommandSpec::new(
+        "joint",
+        "locks, unlocks, stiffens, frees and parts cars that are coupled by their joints",
+    )
+    .class(CommandClass::Change)
+    .subcommand(CommandSpec::new(
+        "lock",
+        "turns the nearest two coupled cars into line and makes them one ship",
+    ))
+    .subcommand(CommandSpec::new(
+        "unlock",
+        "takes the lock of the nearest cars away",
+    ))
+    .subcommand(
+        CommandSpec::new(
+            "mobilize",
+            "lets a rigid joint turn again, after this many seconds (none)",
+        )
+        .argument(seconds()),
+    )
+    .subcommand(
+        CommandSpec::new(
+            "immobilize",
+            "brakes the nearest joint over this many seconds (one) and makes it rigid",
+        )
+        .argument(seconds()),
+    )
+    .subcommand(CommandSpec::new(
+        "decouple",
+        "parts the nearest two coupled cars",
+    ))
 }
 
 /// The `/ship` command, and the system that flies the ships that have pilots.
@@ -233,34 +328,16 @@ impl Plugin for ShipCommandsPlugin {
 
     fn register(&self, registrar: &mut Registrar<'_>) {
         let ships = Arc::clone(&self.ships);
-        registrar.command(
-            CommandSpec::new(
-                "ship",
-                "makes ships of what you built, and pushes, holds, pilots and puts them away",
-            )
-            .class(CommandClass::Change)
-            .argument(Argument::word("action"))
-            .argument(Argument::rest("details").optional()),
-            move |context, client, arguments| {
-                let reply = ships.command(context.world(), client, arguments);
-                context.reply(client, &reply);
-            },
-        );
+        registrar.command(ship_command(), move |context, client, arguments| {
+            let reply = ships.command(context.world(), client, arguments);
+            context.reply(client, &reply);
+        });
 
         let ships = Arc::clone(&self.ships);
-        registrar.command(
-            CommandSpec::new(
-                "joint",
-                "locks, unlocks, stiffens, frees and parts cars that are coupled by their joints",
-            )
-            .class(CommandClass::Change)
-            .argument(Argument::word("action"))
-            .argument(Argument::word("seconds").optional()),
-            move |context, client, arguments| {
-                let reply = ships.joint_command(context.world(), client, arguments);
-                context.reply(client, &reply);
-            },
-        );
+        registrar.command(joint_command(), move |context, client, arguments| {
+            let reply = ships.joint_command(context.world(), client, arguments);
+            context.reply(client, &reply);
+        });
 
         // The pilots' keys push their ships before the ships move, so that this tick's keys are in this tick's motion.
         let ships = Arc::clone(&self.ships);
@@ -305,9 +382,10 @@ impl Ships {
         client: ClientId,
         arguments: &Arguments<'_>,
     ) -> String {
-        let details = arguments.rest(1);
+        // (`/ship` does not run alone, so a call that got here went down to one of its subcommands.)
+        let action = arguments.subcommand()[0];
         // A planet stays where it is and nobody flies it: what moves, holds or steers a ship is not for it.
-        if matches!(arguments.word(0), "push" | "hold" | "pilot" | "vanish")
+        if matches!(action, "push" | "hold" | "pilot" | "vanish")
             && let Ok(ship) = self.target(world, &lock(&self.presence), client)
             && world
                 .data()
@@ -320,26 +398,28 @@ impl Ships {
                 number(ship)
             );
         }
-        match (arguments.word(0), details) {
-            ("create", []) => self.create(world, client, false),
-            ("create", ["all"]) => self.create(world, client, true),
-            ("push", [x, y, z]) => match [x, y, z].map(|word| word.parse::<f64>()) {
-                [Ok(x), Ok(y), Ok(z)] if [x, y, z].iter().all(|value| value.is_finite()) => {
-                    self.push(world, client, [x, y, z])
-                }
-                _ => "usage: /ship push X Y Z (the change of speed, in voxels a second)".to_owned(),
-            },
-            ("distance", words) => distance(world, words),
-            ("hold", ["on"]) => self.hold(world, client, true),
-            ("hold", ["off"]) => self.hold(world, client, false),
-            ("pilot", []) => self.pilot(world, client),
-            ("sit", []) => self.sit(world, client),
-            ("buckle", []) => self.buckle(world, client),
-            ("unbuckle", []) => self.unbuckle(client),
-            ("undock", []) => self.undock(world, client),
-            ("vanish", ["on"]) => self.vanish(world, client, PilotLogout::Vanish),
-            ("vanish", ["off"]) => self.vanish(world, client, PilotLogout::Stay),
-            _ => USAGE.to_owned(),
+        match action {
+            "create" => self.create(world, client, arguments.present(0)),
+            "push" => {
+                let change = [0, 1, 2].map(|axis| arguments.number(axis));
+                self.push(world, client, change)
+            }
+            "distance" => distance(world, arguments.rest(0), arguments.usage()),
+            "hold" => self.hold(world, client, arguments.word(0) == "on"),
+            "pilot" => self.pilot(world, client),
+            "sit" => self.sit(world, client),
+            "buckle" => self.buckle(world, client),
+            "unbuckle" => self.unbuckle(client),
+            "undock" => self.undock(world, client),
+            "vanish" => {
+                let wish = if arguments.word(0) == "on" {
+                    PilotLogout::Vanish
+                } else {
+                    PilotLogout::Stay
+                };
+                self.vanish(world, client, wish)
+            }
+            other => unreachable!("/ship has no subcommand {other}"),
         }
     }
 
@@ -510,22 +590,16 @@ impl Ships {
         client: ClientId,
         arguments: &Arguments<'_>,
     ) -> String {
-        let action = arguments.word(0);
-        if !["lock", "unlock", "mobilize", "immobilize", "decouple"].contains(&action) {
-            return JOINT_USAGE.to_owned();
-        }
-        // A time is for `immobilize` (to brake over; one second if none is said) and `mobilize` (to wait before the joint is let go; none if none is said): a number that is not below zero.
-        let seconds = if arguments.present(1) {
-            match arguments.word(1).parse::<f64>() {
-                Ok(seconds)
-                    if ["immobilize", "mobilize"].contains(&action)
-                        && seconds.is_finite()
-                        && seconds >= 0.0 =>
-                {
-                    seconds
-                }
-                _ => return JOINT_USAGE.to_owned(),
+        // (`/joint` does not run alone, so a call that got here went down to one of its subcommands.)
+        let action = arguments.subcommand()[0];
+        // A time is for `immobilize` (to brake over; one second if none is said) and `mobilize` (to wait before the joint is let go; none if none is said), the two that take one:
+        // a number that is not below zero.
+        let seconds = if matches!(action, "immobilize" | "mobilize") && arguments.present(0) {
+            let seconds = arguments.number(0);
+            if seconds < 0.0 {
+                return format!("usage: {}; SECONDS is not below zero", arguments.usage());
             }
+            seconds
         } else if action == "mobilize" {
             0.0
         } else {

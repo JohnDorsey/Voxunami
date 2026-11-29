@@ -304,10 +304,25 @@ fn the_commands_say_so_when_nothing_is_coupled_near_and_the_time_must_be_a_numbe
         assert!(reply.contains("usage: /joint"), "{command}: {reply}");
     }
     assert!(pairs_that_are_rigid(&scene).is_empty());
-    assert!(
-        say(&mut scene, &mut player, "/joint frobnicate")
-            .contains("usage: /joint lock|unlock|mobilize [SECONDS]|immobilize [SECONDS]|decouple")
-    );
+    // each is answered with the usage of the subcommand it reached, and why
+    for (command, answer) in [
+        (
+            "/joint immobilize -1",
+            "usage: /joint immobilize [SECONDS]; SECONDS is not below zero",
+        ),
+        (
+            "/joint mobilize soon",
+            "usage: /joint mobilize [SECONDS]; SECONDS must be a number",
+        ),
+        ("/joint lock 1", "usage: /joint lock"),
+        (
+            "/joint frobnicate",
+            "usage: /joint lock, /joint unlock, /joint mobilize [SECONDS], /joint immobilize [SECONDS], /joint decouple",
+        ),
+    ] {
+        let reply = say(&mut scene, &mut player, command);
+        assert!(reply.contains(answer), "{command}: {reply}");
+    }
 }
 
 #[test]

@@ -102,12 +102,14 @@ fn worlds_are_creative_until_told_otherwise_and_the_mode_is_asked_and_set_with_a
         reply_to(&mut rig, &mut player, "/gamemode"),
         ["this world is in survival mode"]
     );
-    for wrong in ["/gamemode adventure", "/gamemode survival now"] {
-        assert_eq!(
-            reply_to(&mut rig, &mut player, wrong),
-            ["usage: /gamemode [creative|survival]"],
-            "{wrong}"
-        );
+    for (wrong, usage) in [
+        (
+            "/gamemode adventure",
+            "usage: /gamemode, /gamemode creative, /gamemode survival",
+        ),
+        ("/gamemode survival now", "usage: /gamemode survival"),
+    ] {
+        assert_eq!(reply_to(&mut rig, &mut player, wrong), [usage], "{wrong}");
     }
     assert_eq!(
         reply_to(&mut rig, &mut player, "/gamemode creative"),
