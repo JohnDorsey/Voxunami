@@ -191,6 +191,67 @@ impl ChannelStorage {
         LocalVoxelIndex::all().map(|index| self.get(index))
     }
 
+    /// All values in [`LocalVoxelIndex`] order, as [`ChannelStorage::iter`] gives them but a word of packed indices at a time: far faster for a whole brick.
+    pub fn values(&self) -> Vec<u32> {
+        match &self.representation {
+            Representation::Uniform(value) => vec![*value; BRICK_VOXEL_COUNT],
+            Representation::Paletted { palette, indices } => {
+                let mut values = vec![0; BRICK_VOXEL_COUNT];
+                let (bits, per_word) = indices.slot_layout();
+                let mask = (1u64 << bits) - 1;
+                for (chunk, &word) in values.chunks_exact_mut(per_word).zip(indices.words()) {
+                    let mut word = word;
+                    for value in chunk {
+                        *value = palette[(word & mask) as usize];
+                        word >>= bits;
+                    }
+                }
+                values
+            }
+            Representation::Dense(values) => values.to_vec(),
+        }
+    }
+
+    /// Sets bit `i % 32` of word `i / 32` of `words` if `test` says yes to the value of the voxel whose [`LocalVoxelIndex::index`] is `i`, and clears it if not. `test`
+    /// is asked once for each entry of a palette (some may be of no voxel), once for a uniform channel, and of every voxel of a dense one.
+    pub fn bits_where(
+        &self,
+        mut test: impl FnMut(u32) -> bool,
+        words: &mut [u32; BRICK_VOXEL_COUNT / 32],
+    ) {
+        match &self.representation {
+            Representation::Uniform(value) => words.fill(if test(*value) { u32::MAX } else { 0 }),
+            Representation::Paletted { palette, indices } => {
+                let (bits, _) = indices.slot_layout();
+                let slots_per_byte = 8 / bits as usize;
+                // The answers for the indices a byte holds, as bits, for every byte there is.
+                let answers: Vec<bool> = palette.iter().map(|&value| test(value)).collect();
+                let mut of_byte = [0u32; 256];
+                for (byte, of_byte) in of_byte.iter_mut().enumerate() {
+                    for slot in 0..slots_per_byte {
+                        let index = (byte >> (slot * bits as usize)) & ((1 << bits) - 1);
+                        *of_byte |= u32::from(answers.get(index).copied().unwrap_or(false)) << slot;
+                    }
+                }
+                let mut bytes = indices.words().iter().flat_map(|word| word.to_le_bytes());
+                for word in words.iter_mut() {
+                    *word = 0;
+                    for place in 0..32 / slots_per_byte {
+                        let byte = bytes.next().expect("a brick's indices fill its words");
+                        *word |= of_byte[usize::from(byte)] << (place * slots_per_byte);
+                    }
+                }
+            }
+            Representation::Dense(values) => {
+                for (word, chunk) in words.iter_mut().zip(values.as_chunks::<32>().0) {
+                    *word = chunk.iter().enumerate().fold(0, |bits, (place, &value)| {
+                        bits | u32::from(test(value)) << place
+                    });
+                }
+            }
+        }
+    }
+
     /// Replaces every stored value `v` with `mapping(v)`. Used to translate runtime ids when a world
     /// is loaded. The mapping need not be one-to-one; the storage stays valid either way.
     pub fn remap_values(&mut self, mapping: impl Fn(u32) -> u32) {
@@ -325,6 +386,56 @@ mod tests {
         StorageKind::Paletted {
             palette_length,
             bits_per_index,
+        }
+    }
+
+    /// The bulk reads of a channel (`values`, `bits_where`) against reading voxel by voxel, for every representation: uniform, a palette of every width, dense.
+    fn assert_the_bulk_reads_are_the_voxels(storage: &ChannelStorage, test: impl Fn(u32) -> bool) {
+        let one_by_one: Vec<u32> = (0..BRICK_VOXEL_COUNT)
+            .map(|index| storage.get(voxel(index)))
+            .collect();
+        assert_eq!(storage.values(), one_by_one, "{:?}", storage.kind());
+        let mut words = [0x5555_5555u32; BRICK_VOXEL_COUNT / 32];
+        storage.bits_where(&test, &mut words);
+        for (index, &value) in one_by_one.iter().enumerate() {
+            assert_eq!(
+                words[index / 32] >> (index % 32) & 1 == 1,
+                test(value),
+                "voxel {index} of {:?}",
+                storage.kind()
+            );
+        }
+    }
+
+    #[test]
+    fn the_bulk_reads_of_every_representation_are_the_voxels() {
+        // One value, two, and enough to need 2, 4 and 8 bits and then every voxel its own.
+        for count in [0, 1, 3, 15, 200, 300] {
+            let mut storage = storage_with_distinct_values(count);
+            for index in (0..BRICK_VOXEL_COUNT).step_by(7) {
+                storage.set(voxel(index), (index as u32 / 7) % (count + 1));
+            }
+            assert_the_bulk_reads_are_the_voxels(&storage, |value| value % 3 == 1);
+            assert_the_bulk_reads_are_the_voxels(&storage, |value| value == 0);
+            assert_the_bulk_reads_are_the_voxels(&storage, |_| true);
+        }
+        assert_the_bulk_reads_are_the_voxels(&ChannelStorage::uniform(9), |value| value == 9);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_bulk_reads_after_any_writes_are_the_voxels(
+            first in 0u32..4,
+            writes in proptest::collection::vec((0usize..BRICK_VOXEL_COUNT, 0u32..40), 0..300),
+            chosen in 0u32..40,
+        ) {
+            let mut storage = ChannelStorage::uniform(first);
+            for (index, value) in writes {
+                storage.set(voxel(index), value);
+            }
+            assert_the_bulk_reads_are_the_voxels(&storage, |value| value % 5 == chosen % 5);
         }
     }
 

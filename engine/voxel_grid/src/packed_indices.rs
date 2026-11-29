@@ -28,6 +28,12 @@ impl PackedIndices {
         self.bits_per_index
     }
 
+    /// The width of a slot in bits, and how many slots a word holds: slot `i` is in word `i / per_word` at bit `(i % per_word) * width`.
+    pub(crate) fn slot_layout(&self) -> (u32, usize) {
+        let width = u32::from(self.bits_per_index);
+        (width, (64 / width) as usize)
+    }
+
     pub(crate) fn get(&self, index: usize) -> usize {
         let (word_index, shift) = self.locate(index);
         ((self.words[word_index] >> shift) & self.mask()) as usize
