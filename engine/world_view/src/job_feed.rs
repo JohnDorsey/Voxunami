@@ -1,4 +1,4 @@
-//! How many nodes the view keeps handed to its threads.
+//! How many jobs a view keeps handed to its threads: nodes for the node view, and bricks to generate and to mesh for the brick mesher.
 //!
 //! A view hands jobs to its threads only when it is updated, once a frame, so a thread that has been given fewer jobs than it can do in a frame is idle for the rest of it. At 4 for
 //! each of 11 threads, with nodes that take about a millisecond, the threads were given 44 nodes a frame (2,600 a second at 60 frames a second) where they can do about 5,000:

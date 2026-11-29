@@ -28,6 +28,7 @@ use world_storage::LevelData;
 
 use crate::brick_states::{BrickState, BrickStates, HeldBricks};
 use crate::cube_states::Taken;
+use crate::job_feed::jobs_to_hold;
 use crate::job_queue::{JobQueue, Taken as Handed, default_warm_threads};
 use crate::occupancy::{OccupancyChange, OccupancyLog, OccupancyStatistics};
 
@@ -416,6 +417,9 @@ pub struct WorldMesher {
     warm_in_flight: usize,
     warm_worker_count: usize,
     scheduled_last_update: usize,
+    /// How many jobs the threads finished in the update before, for the viewer and for the second ball alone: what is handed to them is sized by it ([`jobs_to_hold`]).
+    finished_last_update: usize,
+    warm_finished_last_update: usize,
     /// Counts the times the mesher was reset; work and results from an earlier count are ignored.
     epoch: u64,
     /// Which voxels of the bricks block the sun, as far as the renderer has been told (off until asked for).
@@ -544,6 +548,8 @@ impl WorldMesher {
             warm_in_flight: 0,
             warm_worker_count,
             scheduled_last_update: 0,
+            finished_last_update: 0,
+            warm_finished_last_update: 0,
             epoch: 0,
             occupancy: OccupancyLog::new(),
             pending_removals: Vec::new(),
@@ -887,6 +893,8 @@ impl WorldMesher {
         displayed.dedup();
         self.versions.clear();
         self.scheduled_last_update = 0;
+        self.finished_last_update = 0;
+        self.warm_finished_last_update = 0;
         self.warm_in_flight = 0;
         self.warm_waiting.clear();
         self.occupancy.clear_all();
@@ -918,6 +926,8 @@ impl WorldMesher {
             .filter(|_| self.held_back && self.states.holds_pictures())
             .map(|warm| FineRegion::new(warm, u32::try_from(view_radius).unwrap_or(0)));
 
+        self.finished_last_update = 0;
+        self.warm_finished_last_update = 0;
         while let Ok(result) = self.results.try_recv() {
             match result {
                 // As if the work had been done here: a bug in a generator is a panic of whoever asked for the brick.
@@ -1045,16 +1055,20 @@ impl WorldMesher {
         self.warm_in_flight = self.warm_in_flight.saturating_sub(promoted);
     }
 
-    /// A job that was in flight is over: one made for the second ball alone makes room for the next.
+    /// A job that was in flight is over: it is counted, and one made for the second ball alone makes room for the next.
     fn finish_in_flight(&mut self, warm: bool) {
         if warm {
             self.warm_in_flight = self.warm_in_flight.saturating_sub(1);
+            self.warm_finished_last_update += 1;
+        } else {
+            self.finished_last_update += 1;
         }
     }
 
     /// Loads the bricks round `center` that are not, starts the jobs that generate the voxels of those that are not known, and the jobs that mesh the bricks of `fine_region`
     /// whose neighbours are loaded; at most as many as the limit on jobs in flight, of the kind: what is for the viewer is held for all the threads, and what is for the second ball
-    /// alone (`warm`) for its share of them. Returns how many things it started or loaded.
+    /// alone (`warm`) for its share of them. (Updated once a frame, threads given a few jobs each are idle for most of it: what is held follows what they finish.) Returns how many
+    /// things it started or loaded.
     fn schedule_around(
         &mut self,
         source: &impl TerrainSource,
@@ -1064,9 +1078,9 @@ impl WorldMesher {
     ) -> usize {
         let view_radius = self.settings.view_radius_bricks;
         let maximum_in_flight = if warm {
-            self.warm_worker_count * 4
+            jobs_to_hold(self.warm_worker_count, self.warm_finished_last_update)
         } else {
-            self.workers.len() * 4
+            jobs_to_hold(self.workers.len(), self.finished_last_update)
         };
         let mut scheduled = 0;
         for &[dx, dy, dz] in &self.load_offsets {
