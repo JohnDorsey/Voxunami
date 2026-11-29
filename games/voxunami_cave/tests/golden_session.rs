@@ -399,8 +399,19 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// version in the welcome, and the saved world's did not. Checked by taking the stream apart: with the count taken out of those frames and the welcome's version put back to 12, the old hash, 139_190_248_021_624_789, and the old length came back.
 /// Chat and nicknames (2026-11-24; protocol 14): the welcome says what the server made of the player's name ("player": a length byte and six letters), 7 bytes more (7_222_146 to 7_222_153, predicted), and says version 14, so the stream's hash moved to 5_683_406_848_498_704_113; the saved world's did not. Checked by taking the stream apart (`docs/history/spikes/scripting/take_apart_recording.py`: the welcome with its version put back to 13 and its nickname taken out, the records' lengths and checksums made again): the old length and the old hash, 15_858_216_659_142_805_030, came back.
 /// Subcommands in `CommandSpec` (2026-11-25, scripting phase 3): `/level` is a tree, and the list of commands in the reply to `/nonsense` shows it as `/level [list|go]` where it showed `/level [SUBCOMMAND...]`: 6 bytes fewer (7_222_153 to 7_222_147, worked out from the two strings, 13 characters and 7), and the stream hash moved to 16_710_668_691_826_245_687; the saved world's did not. Control run, not assumed: with the old text for that one line put back the old hash and length came back to the digit.
+/// The command `/joint` (2026-11-23, `decouple`): the script sends `/nonsense`, whose answer lists every command, and the list has ", /joint ACTION" more: 15 bytes, 7,222,141 to 7,222,156, predicted from
+/// the cause before the new numbers were taken. The saved world's hash did not move. **Control:** with the command's registration taken out, the old hash, length and saved world come back. Windows only.
+/// `/joint` got an optional argument (2026-11-24, `immobilize [SECONDS]`): the list has " [SECONDS]" more, 10 bytes, 7,222,156 to 7,222,166, predicted from the cause; the saved world's hash did not move. **Control:** with the optional
+/// argument left out of the registration, the old hash and length came back (checked).
+/// Both together (the merge of 2026-11-24): the lengths add, 7,222,146 + 25 = 7,222,171; the hash is measured.
+/// The dev hinge joint (2026-11-25): the engine declares `engine:hinge_face` and Cave has one block more, a placeable item. The stream is 480 bytes longer, 7,222,171 to 7,222,651: the package's 450 (`block_golden.rs`) and
+/// the 30 of the item (its 29 characters and a length), predicted before the run and seen. **The saved world's hash moved** (15_594_210_036_057_493_535 to 13_405_604_663_063_795_900), because the world names the blocks it
+/// knows and the registry has one more; the script does not place the joint. Windows only.
+/// The dev axle joint (2026-11-25): the stream is 255 bytes longer, 7,222,651 to 7,222,906: the package's 226 (`block_golden.rs`) and the 29 of the item (its 28 characters and a length). The saved world's hash moved (the registry has one
+/// more block). Windows only.
+/// Both together (the merge of 2026-11-29): main's 7,222,906, plus chat's 7, less the 6 of the `/level` line: 7,222,907; the hash is measured.
 const PINNED: (u64, usize, u64) = (
-    16_710_668_691_826_245_687,
-    7_222_147,
-    15_594_210_036_057_493_535,
+    4_497_812_555_275_321_560,
+    7_222_907,
+    10_072_587_723_607_525_272,
 );

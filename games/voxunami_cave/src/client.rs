@@ -11,14 +11,16 @@ use game_shell::client_plugin::{
 };
 use game_shell::session::ViewCommand;
 use game_shell::{GameContent, KeyCode};
+use grid_bodies::{JointRigid, joint_axle_kind, joint_ball_kind, joint_hinge_kind};
 use namespaced_id::NamespacedId;
 use player_presence::{PlayerClient, player_kind};
+use renderer::EntityShape;
 use ui::{Anchor, Color, Direction, Node, Panel, Ui};
 use voxel_grid::ChannelIndex;
 use voxel_space::{GridId, VoxelCoordinate};
 use world_view::{BulkLight, RayHit};
 
-use crate::content::CaveContent;
+use crate::content::{CaveContent, dev_axle_joint_id, dev_ball_joint_id, dev_hinge_joint_id};
 use crate::items::{GameMode, PLACEABLE, dropped_item_kind, state_for, state_name};
 use crate::messages::{FlightReadoutIs, GameModeIs, LightSchemeChanged, SetBlock};
 use crate::multiscale_light::{LEVEL_FORMAT, LightScheme, MAXIMUM_SCALES, full_brightness};
@@ -274,6 +276,17 @@ fn selected<'a>(placeable: &'a [NamespacedId], selection: &Selection) -> Option<
     placeable.get(selection.block).or_else(|| placeable.first())
 }
 
+/// Moves the selection `step` places along the blocks that can be placed, round the ends (nothing to place: nothing moves). A selection that points past the end, because the
+/// list got shorter, counts from the last.
+fn step_selection(selection: &Mutex<Selection>, context: &ClientContext<'_>, step: i64) {
+    let count = context.blocks_with(&PLACEABLE).len() as i64;
+    if count > 0 {
+        let mut selection = locked(selection);
+        let current = (selection.block as i64).min(count - 1);
+        selection.block = (current + step).rem_euclid(count) as usize;
+    }
+}
+
 /// Asks the server to break the block under the crosshair.
 fn break_target(context: &mut ClientContext<'_>) {
     if let Some(hit) = context.target() {
@@ -328,12 +341,28 @@ impl ClientPlugin for ClientBlockEditing {
         ] {
             let selection = Arc::clone(&self.selection);
             registrar.key(key, ActionSpec::new(name, description), move |context| {
-                let count = context.blocks_with(&PLACEABLE).len() as i64;
-                if count > 0 {
-                    let mut selection = locked(&selection);
-                    let current = (selection.block as i64).min(count - 1);
-                    selection.block = (current + step).rem_euclid(count) as usize;
-                }
+                step_selection(&selection, context, step);
+            });
+        }
+
+        // So does the wheel, a notch at a time: turned up (away from the player) it goes back along the list as the left bracket does, and turned down it goes on as the right one does.
+        for (button, step, name, description) in [
+            (
+                MouseButton::WheelUp,
+                -1_i64,
+                "voxunami_cave:select_previous_block_with_wheel",
+                "selects the block before the selected one in the list of blocks you can place, as the wheel turns up: one for each notch",
+            ),
+            (
+                MouseButton::WheelDown,
+                1,
+                "voxunami_cave:select_next_block_with_wheel",
+                "selects the block after the selected one in the list of blocks you can place, as the wheel turns down: one for each notch",
+            ),
+        ] {
+            let selection = Arc::clone(&self.selection);
+            registrar.mouse(button, ActionSpec::new(name, description), move |context| {
+                step_selection(&selection, context, step);
             });
         }
 
@@ -534,15 +563,85 @@ impl ClientPlugin for ClientItems {
                 size: [4, 4, 4],
                 material: *numbers.get(&stack.item)?,
                 centre_offset: [0.0, -0.25, 0.0],
+                shape: EntityShape::Box,
             })
         });
     }
 }
 
+/// The client half of the ball of a joint, and of the plugin that moves ships, which makes it (`engine:grid_bodies`; the ball is `engine:joint_ball`, an entity of the server's: `engine/grid_bodies/src/plugin/balls.rs`): a ball of half a voxel across, of the colour of the
+/// dev ball joint's block, drawn where the entity is (the middle of the face where two joint ends meet, which the ship the entity is aboard carries with it). A hinge has a cylinder
+/// (`engine:joint_hinge`, of the colour of the dev hinge joint's block): half a voxel across and long, turned as its ship is and as the entity is, so that its length runs along the hinge's line. An axle
+/// has the same cylinder (`engine:joint_axle`, of the colour of the dev axle joint's block) along the length of its bars.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientJointBalls {
+    /// The number of the ball joint's block in this game's registry (the palette value its ball is drawn in).
+    material: u32,
+    /// The number of the hinge joint's block (the palette value its cylinder is drawn in).
+    hinge_material: u32,
+    /// The number of the axle joint's block (the palette value its cylinder is drawn in).
+    axle_material: u32,
+    /// The number of the block the ball or the cylinder of a rigid joint looks like (a lamp's warm light colour, which no other part of a joint has).
+    rigid_material: u32,
+}
+
+impl ClientJointBalls {
+    pub fn new(content: &CaveContent) -> Self {
+        let blocks = content.registries()[0].1;
+        let material = blocks
+            .raw_id_of(&dev_ball_joint_id())
+            .expect("Cave has the dev ball joint");
+        let hinge_material = blocks
+            .raw_id_of(&dev_hinge_joint_id())
+            .expect("Cave has the dev hinge joint");
+        let axle_material = blocks
+            .raw_id_of(&dev_axle_joint_id())
+            .expect("Cave has the dev axle joint");
+        Self {
+            material,
+            hinge_material,
+            axle_material,
+            rigid_material: content.blocks.lamp,
+        }
+    }
+}
+
+impl ClientPlugin for ClientJointBalls {
+    fn id(&self) -> NamespacedId {
+        identifier("engine:grid_bodies")
+    }
+
+    fn register(&self, registrar: &mut ClientRegistrar<'_>) {
+        let Self {
+            material,
+            hinge_material,
+            axle_material,
+            rigid_material,
+        } = *self;
+        for (kind, made_of, shape) in [
+            (joint_ball_kind(), material, EntityShape::Ball),
+            (joint_hinge_kind(), hinge_material, EntityShape::Cylinder),
+            (joint_axle_kind(), axle_material, EntityShape::Cylinder),
+        ] {
+            registrar.entity_appearance(kind, move |entity| {
+                // (A ball or a cylinder whose mark cannot be read is drawn as one that turns.)
+                let rigid = matches!(entity.component::<JointRigid>(), Ok(Some(JointRigid(true))));
+                Some(Appearance {
+                    size: [4, 4, 4],
+                    material: if rigid { rigid_material } else { made_of },
+                    centre_offset: [0.0; 3],
+                    shape,
+                })
+            });
+        }
+    }
+}
+
 /// The client half of `voxunami_cave:movement`: the keys that fly and that switch the suit thrusters (`R`, the key that switches RCS in Kerbal Space Program), and the keys of the
 /// picture's camera, which is where the player is looking from and so a kind of movement: `M` draws the map (a camera that goes round the player, or a ship or a planet that
-/// `Tab` locks it on) and draws the player's eyes again; `V` lets the camera go to fly where the mouse points it while the player stands, and takes it back. The movement keys
-/// and the mouse move whichever of them is drawn, and the wheel zooms the map (the window's work, `docs/specs/viewpoints-spec.md`, phase 5).
+/// `Tab` locks it on) and draws the player's eyes again; `V` lets the camera go to fly where the mouse points it while the player stands, and takes it back. A map takes no
+/// key (the mouse turns it and the wheel zooms it, so that a pilot flies with the map up); a detached camera takes the movement keys and the mouse (the window's work,
+/// `docs/specs/viewpoints-spec.md`, phase 5 and 9s).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientMovement;
 
@@ -569,7 +668,7 @@ impl ClientPlugin for ClientMovement {
             KeyCode::KeyM,
             ActionSpec::new(
                 "voxunami_cave:toggle_map",
-                "draws the map, a camera that goes round you (or the ship or planet Tab locks it on), or your own eyes again",
+                "draws the map, a camera that goes round you (or the ship or planet Tab locks it on), or your own eyes again; the mouse turns it and the wheel zooms it, and your keys still move you or your ship",
             ),
             |context| context.view(ViewCommand::ToggleMap),
         );

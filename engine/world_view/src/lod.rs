@@ -24,17 +24,10 @@ use world_storage::LevelData;
 use crate::brick_states::HeldBricks;
 use crate::cube_states::{Arrival, CubeStates, HeldPictures, Replacement, Taken};
 use crate::job_feed::jobs_to_hold;
-use crate::job_queue::{JobQueue, Taken as Handed};
+use crate::job_queue::{JobQueue, Taken as Handed, default_warm_threads};
 use crate::may_show_memo::MayShowMemo;
 use crate::mesher::{MeshUpdate, TerrainSource, WorldMesher};
 use crate::warm_cut::{KeptCut, Selection, WarmFinished, WarmJob, WarmWorker, warm_queue_of};
-
-/// How many of the threads that make nodes make the nodes of the warm viewpoint at the same time, unless the view is told otherwise
-/// ([`LodView::set_warm_worker_count`]): half of them, at least one. What is only kept ready is not to take the whole machine from the player (a ground map that was kept ready
-/// took 10 cores of 12 for 1.7 s, measured 2026-11-23), and what is drawn is made first by whichever thread is free.
-fn default_warm_workers(workers: usize) -> usize {
-    (workers / 2).max(1)
-}
 
 /// How much a picture is asked to show.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +36,24 @@ pub struct LodSettings {
     pub zoom: Option<Zoom>,
     /// Nodes whose nearest point is farther than this many voxels are not drawn.
     pub maximum_distance: f64,
+    /// A cut of one level over a box round the viewer, for a picture that has no perspective (a map looking over a level), where the rule of `detail` would draw nothing but
+    /// the ground at the viewer's feet in detail. `None`: the cut is chosen by the distance from the viewer, as it always was.
+    pub orthographic: Option<OrthographicCut>,
+}
+
+/// What an orthographic picture is drawn from: every cube of one level inside a box round the viewer ([`coarse_cells::select_orthographic`]). The picture is of the same
+/// area whatever its angle, so the box is a cube of `half_extent` voxels each way from the viewer (a view that has gone round has the same cut), and its size and the level are
+/// made to change in steps so that a camera that is turned or zoomed a little does not choose again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrthographicCut {
+    /// The detail level of every node of the cut.
+    pub level: u8,
+    /// How far from the viewer, along each axis, the cut reaches, in voxels.
+    pub half_extent: f64,
+    /// How many bricks round the viewer are drawn as bricks (never more than the view meshes). `None` for a map that looks from too far for bricks to be worth
+    /// drawing: its ball is nodes like the rest, and it is chosen from the middle of the cube of its level the viewer is in, so that it is chosen again only when the viewer
+    /// crosses one.
+    pub brick_radius: Option<u32>,
 }
 
 /// A place a view is to be ready to draw from: where the viewer is, in the grid's coordinates, and how much it is asked to show
@@ -196,6 +207,11 @@ pub struct LodView {
     /// worked out for.
     cubes: CubeStates,
     wanted_for: Option<(BrickCoordinate, LodSettings)>,
+    /// How far the viewer may go from where the cubes were last chosen, as a share of the distance from it to the nearest thing drawn, before they are chosen again ([`LodView::set_reselect_tolerance`]); 0, the
+    /// default, is to choose them again whenever the viewer is in another brick. Where the viewer was when they were last chosen, and how many voxels that share came to then.
+    reselect_tolerance: f64,
+    selected_viewer: Option<WorldPosition>,
+    reselect_slack: f64,
     /// How many times the edits have changed what the cubes are worked out from ([`LodView::set_override`]), and the number they were last worked out at.
     edit_generation: u64,
     selected_edits: u64,
@@ -257,7 +273,7 @@ impl LodView {
     /// A view whose bricks are made by `mesher`, which is held back from now on.
     pub fn new(mesher: WorldMesher, config: LodConfig) -> Self {
         let mesher = mesher.with_held_back_display();
-        let jobs = Arc::new(JobQueue::<Job>::new(default_warm_workers(
+        let jobs = Arc::new(JobQueue::<Job>::new(default_warm_threads(
             config.worker_count,
         )));
         let (result_sender, results) = mpsc::channel::<Finished>();
@@ -314,6 +330,9 @@ impl LodView {
             may_show: MayShowMemo::default(),
             cubes: CubeStates::new(),
             wanted_for: None,
+            reselect_tolerance: 0.0,
+            selected_viewer: None,
+            reselect_slack: 0.0,
             edit_generation: 0,
             selected_edits: 0,
             warm_wanted: None,
@@ -336,7 +355,7 @@ impl LodView {
             warm_nodes_in_flight: 0,
             warm_node_cubes: HashSet::new(),
             warm_finished_last_update: 0,
-            warm_worker_count: default_warm_workers(config.worker_count),
+            warm_worker_count: default_warm_threads(config.worker_count),
             jobs: Some(jobs),
             results,
             workers,
@@ -387,12 +406,14 @@ impl LodView {
         self.warm_worker_count
     }
 
-    /// Sets how many threads make the nodes of the warm viewpoint at the same time (at least one, at most the threads there are). By default half of them.
+    /// Sets how many threads make the nodes of the warm viewpoint at the same time, and how many make its bricks ([`WorldMesher::set_warm_worker_count`]): at least one, at most
+    /// the threads there are of each. By default half of them.
     pub fn set_warm_worker_count(&mut self, count: usize) {
         self.warm_worker_count = count.clamp(1, self.workers.len().max(1));
         if let Some(jobs) = &self.jobs {
             jobs.set_warm_threads(self.warm_worker_count);
         }
+        self.mesher.set_warm_worker_count(count);
     }
 
     /// Keeps the pictures of nodes that leave the screen, up to `budget_bytes` of them, instead of dropping them: a node that is taken down is **hidden** in the renderer
@@ -435,6 +456,62 @@ impl LodView {
     /// (which may be a little behind a place that moves). `None`, the default, keeps nothing warm and lets the pictures that were kept for it go to the budget.
     pub fn set_warm_viewpoint(&mut self, viewpoint: Option<Viewpoint>) {
         self.warm_wanted = viewpoint;
+    }
+
+    /// How far the viewer may go from where the cubes were chosen before they are chosen again, as a share of the distance from the viewer to the nearest cube that is
+    /// drawn (0.1 is a tenth): a camera that goes round a map, far from the ground, crosses a brick every frame and chose its cut again every frame, which cost more than a
+    /// frame's share (the cut of 8,000 cubes took 13 ms to choose, `docs/specs/viewpoints-spec.md`, 9n). A viewer near what it draws has a share of nothing, and so has the cut of the brick
+    /// it is in. 0, the default, is to choose them again whenever the viewer is in another brick, as a player's eyes do. A negative or not a number is 0.
+    pub fn set_reselect_tolerance(&mut self, tolerance: f64) {
+        self.reselect_tolerance = if tolerance.is_finite() && tolerance > 0.0 {
+            tolerance
+        } else {
+            0.0
+        };
+        if self.reselect_tolerance == 0.0 {
+            self.reselect_slack = 0.0;
+        }
+    }
+
+    /// The brick the cubes that are wanted were chosen for: the viewer's, or (with a tolerance) the one the viewer was in when they were chosen. `None` before the first.
+    /// The server is told this place and not the viewer's, so that both ends choose from the same one (`coarse_cells::select_around_brick`).
+    pub fn wanted_centre(&self) -> Option<BrickCoordinate> {
+        self.wanted_for.map(|(centre, _)| centre)
+    }
+
+    /// The brick to choose and make the cubes for: the one the viewer is in, unless the cubes were chosen for another and the viewer has not gone farther from where they
+    /// were than the tolerance allows.
+    fn centre_for(
+        &self,
+        viewer: WorldPosition,
+        settings: &LodSettings,
+        version: u64,
+    ) -> BrickCoordinate {
+        let live = viewer.brick();
+        // (A cut without bricks has its own steps ([`chosen_from`]), and the bricks that are kept meshed are always those round the viewer.)
+        if settings
+            .orthographic
+            .is_some_and(|cut| cut.brick_radius.is_none())
+        {
+            return live;
+        }
+        if self.reselect_slack > 0.0
+            && let Some((centre, chosen_with)) = self.wanted_for
+            && let Some(at) = self.selected_viewer
+            && chosen_with == *settings
+            && self.selected_version == Some(version)
+        {
+            let moved = viewer.relative_to(at);
+            let distance = moved
+                .iter()
+                .map(|component| component * component)
+                .sum::<f64>()
+                .sqrt();
+            if distance <= self.reselect_slack {
+                return centre;
+            }
+        }
+        live
     }
 
     /// Whether the cubes of the warm viewpoint are being worked out on the thread that does it, and are not given back yet.
@@ -581,7 +658,9 @@ impl LodView {
         settings: &LodSettings,
     ) -> Vec<MeshUpdate> {
         self.grid = grid;
-        let centre = viewer.brick();
+        // (The place the cubes were chosen for, while the viewer has not gone far enough from it to be worth choosing them again: the bricks that are made, the cubes that
+        // are wanted and the place the server is told are all of that one place.)
+        let centre = self.centre_for(viewer, settings, source.version());
         // The bricks round the warm viewpoint are made after those round the viewer, whenever it is somewhere else.
         let warm_centre = self
             .warm_wanted
@@ -592,12 +671,14 @@ impl LodView {
         self.collect_nodes(&mut updates);
         self.updates_since_selection = self.updates_since_selection.saturating_add(1);
         self.updates_since_warm_selection = self.updates_since_warm_selection.saturating_add(1);
-        let moved = self.wanted_for != Some((centre, *settings))
+        // (The bricks are meshed round the viewer; the cubes may be chosen from a place that changes less often.)
+        let chosen_from = chosen_from(centre, settings);
+        let moved = self.wanted_for != Some((chosen_from, *settings))
             || self.selected_version != Some(source.version());
         let new_edits = self.new_edits && self.updates_since_selection >= RESELECT_MINIMUM_UPDATES;
         let mut left = None;
         if moved || new_edits {
-            left = self.reselect(centre, viewer, settings, source);
+            left = self.reselect(chosen_from, viewer, settings, source);
         }
         self.update_warm(source, left, &mut updates);
         updates.extend(self.mesher.park_ready());
@@ -869,6 +950,12 @@ impl LodView {
                 hurried,
             )
         };
+        self.reselect_slack = if self.reselect_tolerance > 0.0 {
+            self.reselect_tolerance * distance_to_the_nearest(&cubes, centre)
+        } else {
+            0.0
+        };
+        self.selected_viewer = Some(viewer);
         self.cubes.want_with_steps(&cubes, &steps);
         self.wanted_for = Some((centre, *settings));
         self.selected_version = Some(source.version());
@@ -1275,6 +1362,21 @@ impl Drop for LodView {
     }
 }
 
+/// The brick the cubes of a view are chosen from when the viewer is in `brick`: that brick, and for an orthographic cut without bricks the middle one of the cube of its level
+/// that holds it.
+fn chosen_from(brick: BrickCoordinate, settings: &LodSettings) -> BrickCoordinate {
+    let Some(cut) = settings
+        .orthographic
+        .filter(|cut| cut.brick_radius.is_none())
+    else {
+        return brick;
+    };
+    let cube = BrickCube::containing(brick, cut.level);
+    let origin = cube.origin();
+    let half = (cube.edge_length() / 2) as i128;
+    BrickCoordinate::new(origin.x() + half, origin.y() + half, origin.z() + half)
+}
+
 /// A cube in words: its detail level and where its lowest brick is.
 fn describe(cube: BrickCube) -> String {
     let origin = cube.origin();
@@ -1285,6 +1387,35 @@ fn describe(cube: BrickCube) -> String {
         origin.y(),
         origin.z()
     )
+}
+
+/// How far, in voxels, the brick `centre` is from the nearest of the nodes among the cubes (the gap between it and the box of the cube, in whole bricks: 0 if it is in or
+/// beside one). For a viewer that is far from everything that is drawn this is the distance to the nearest of it; 0 where there is no node.
+fn distance_to_the_nearest(cubes: &[BrickCube], centre: BrickCoordinate) -> f64 {
+    let edge = voxel_space::BRICK_EDGE_LENGTH as f64;
+    let gap = |origin: i128, size: i128, at: i128| {
+        let (low, high) = (origin, origin + size - 1);
+        (low - at).max(at - high).max(0) as f64
+    };
+    let nearest = cubes
+        .iter()
+        // (The bricks of the fine ball round the viewer are in the cut though they are empty: it is the nodes that say how far the viewer is from what it draws.)
+        .filter(|cube| cube.level() >= 1)
+        .map(|cube| {
+            let (origin, size) = (cube.origin(), cube.edge_length() as i128);
+            let gaps = [
+                gap(origin.x(), size, centre.x()),
+                gap(origin.y(), size, centre.y()),
+                gap(origin.z(), size, centre.z()),
+            ];
+            gaps.iter().map(|gap| gap * gap).sum::<f64>().sqrt()
+        })
+        .fold(f64::INFINITY, f64::min);
+    if nearest.is_finite() {
+        nearest * edge
+    } else {
+        0.0
+    }
 }
 
 /// The square of the distance in bricks from `centre` to the middle of `cube` (the order in which cubes are made: nearest first). It saturates, since the square
