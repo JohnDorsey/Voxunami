@@ -1,5 +1,5 @@
 Output of seed_probe, 2026-11-25. One machine: Ryzen 5 7600X (12 threads), Windows 10, release build, the engine's crates as of the branch graphics-world-painting.
-The two runs were made one after the other; the numbers in docs/history/seed-secrecy-survey.md and docs/specs/procedural-materials-spec.md are these.
+The two runs were made one after the other; the numbers in docs/history/seed-secrecy-survey.md and docs/history/procedural-materials-discussion.md are these.
 
 $ seed_probe inversion java derive palette
 == 1. The engine's seed mixer is a bijection, so it can be run backwards ==

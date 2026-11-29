@@ -77,11 +77,11 @@ Every game gets: multiplayer, replay recording to video, lossless save round-tri
 - Ships (airships, spacecraft; Phase 32): the decisions are in `decisions/players-and-ships.md`.
 - The project's cryptographic hash is **BLAKE3** (owner, 2026-11-26): pack archives are hashed with it (built; `specs/pack-archive-spec.md`), and values that
   depend on a server's secret are to be derived with it, never with `terrain::mix` or the engine's noise, which can be run backwards (not built; the other
-  rules proposed for secrets are not yet decided, `specs/procedural-materials-spec.md`, section 8).
-- Procedural materials (owner, 2026-11-27; **not built**): one seed a material; far off only a colour of one byte or less; properties are recomputed, not
-  saved, so a material generator stays a dependency of a world that used it; hard-coded definitions may override a generated material in part; each pack says
-  whether it is sent whole or lazily. Gaps and open questions: `specs/procedural-materials-spec.md`, section 10. **Proposed, not decided** (section 11,
-  from the owner's idea of 2026-11-28): clients draw looks from a public id and get a property only when it is discovered, which would drop the far colour byte.
+  rules proposed for secrets are not yet decided, `specs/procedural-materials-spec.md`, section 9).
+- Procedural materials (owner, 2026-11-29; **not built**): each planet has its own. A material's id is public and means nothing; a client draws its look from the id
+  and the visible traits the server sends; properties stay on the server, recomputed with a world secret and never saved, and are sent only as they are
+  discovered. A material generator stays a dependency of a world that used it. Definitions may override a material in part; each pack is sent whole or
+  lazily. `specs/procedural-materials-spec.md`.
 
 ## Decided (rules for lattice simulation and physics)
 - Tick phases (confirmed by the owner): each tick reads a frozen snapshot of the previous tick and produces the next one.
