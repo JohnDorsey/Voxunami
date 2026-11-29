@@ -150,3 +150,63 @@ This settles questions (a) and (c) of section 9. Question (b), who gives the far
 
 **Questions:** (d) names kept with the data rather than in the world's registry (10b, 10c)? my pick yes. (e) 128-bit ids with traits and a format tag in the name (10d, 10e)? my pick yes. (f) what reveals a material (10l)?
 
+## 11. A simpler design: public looks, properties that stay on the server (2026-11-28; **proposed, not decided**)
+
+**The owner's idea** (2026-11-28, offered as "I haven't decided yet", in a search for ways to simplify; the owner then asked for this write-up): **never send the material's own seed to a client.** The texture generator is wasm on the client; the generator of properties never is. A seed for the texture may be sent before a player lands, and nothing about the material can be worked out from it. A server's **default** is to send a property only when the player can properly discover it with technology or experiments: density perhaps on picking the material up, conductivity only in a machine that measures it.
+
+Everything below around that idea is **my proposal**, **[believed]** unless marked: nothing is built or measured.
+
+### 11a. A material is three things
+
+| | What it is | Who has it |
+|---|---|---|
+| **Id** | `my_generator_pack:m` and 32 hex digits: the first 128 bits of `keyed_hash(id key, planet and slot)`. The namespace names the generator; the digits mean nothing | everyone |
+| **Look** | `texture_generator(id, visible traits)`; the id is the texture's seed, so there is no second one | the client computes it |
+| **Properties** | `property_generator(keyed_hash(property key, id), traits)` | the server only |
+
+The id key and the property key are derived from the world's secret root (section 6). The look and the properties share only the public id, and the properties need a key that no client has, so the look says nothing about them. **Secrecy rests on the key, not on hiding the property module**, which may be a public download like any pack. A third-party generator is given a material's derived value and traits, never a key (9g).
+
+### 11b. What can be seen is decided by the server
+
+Colour family, glow, roughness and metalness are visible, so anything chosen for them is public. Glow also matters to the server's rules (light). **My pick:** the property side decides these **visible traits** and the server sends them; the texture generator only draws. Then the server never runs client code to learn a number, and a look hints at a hidden property exactly as far as the server chooses to pass a hint.
+
+### 11c. What a client is sent
+
+- **A planet's material set**, before its ground is drawn: for each slot of the terrain generator, the id, the visible traits and any look override. The server sets the distance at which it goes; a client's own view settings do not.
+- **A property, when it is discovered**: one message for one material and one property.
+- **New engine work [read]:** a block's definition is sent to every client **with every property it sets** (`BlockDefinition::encode`, `engine/block_models/src/codec.rs`). A material's hidden properties must not be in the definition that is sent, so the engine needs properties that stay on the server. This amends section 6.
+- This also replaces section 6's pictures rendered by the server.
+
+### 11d. What it does to the earlier gaps and decisions
+
+| Earlier | Under this design |
+|---|---|
+| 10a the id is the seed | gone: an id may be sent at any distance |
+| Decision 1 and 10m, the far colour byte (and 9c, question b) | **not needed**: the client averages the texture it drew. It replaces a decision, so it needs the owner's word |
+| 10b every name sent at join | no longer gives properties away; still a matter of size (10c) |
+| 10e traits and a format tag in the name | they move to the server's record (11e) |
+| 10g trying seeds offline | gone; the server still accepts only ids it made |
+| 10j a lazy pack's file list is a catalogue | a generating pack has no file per material. A static replacement pack stays on the server and gives each look as a generator would; one with picture files still has to send them in part |
+| 10k overrides | a bad texture is answered by giving that id **another texture seed**, with no picture to draw; a hard-coded property stays on the server; either reaches a client with the id |
+| 10l and question f, what reveals a material | each property has its own test; looks go at the server's distance |
+| 10f the same bits for ever | stays, now on servers only |
+| Decision 5, one seed a material | still one input, the id; two functions and one secret |
+| Section 8, question 3 (a client learns a material when it sees or holds it) | looks at a distance, properties on discovery |
+
+### 11e. What must be accepted, or handled
+
+- **The record is needed before the name.** The id cannot be turned back into a planet, so origin, traits and generator version must be written **the first time the id enters saved data** (an edited brick, a ship, a held thing), or its properties cannot be worked out again. The finder and the name are added at the first pick-up.
+- **A look is a fingerprint.** Whoever has been sent a planet's set can match a bought block to that planet. Only the distance at which the set goes limits it. I would accept it.
+- **Behaviour reveals.** Walking, bouncing and how a ship moves show some properties without a machine, which is a fair experiment. An operator may choose to send more than the default.
+- **The world secret matters a great deal.** Lose it and every material's properties change. A copy of a world without it **cannot work out any material, discovered ones included**, because nothing is saved (this makes section 8, question 6 much weightier). The same id on another world is another material, so a build moved between servers changes (this replaces the last sentence of 10g).
+- **Recordings** hold ids and traits, so playing one draws looks with the texture generator: a recording must carry that module, or name it by hash and keep it, or old looks change or go missing.
+- Where each slot lies can still be computed from public terrain seeds (M3), and a client can still hold only 1,024 pictures at once (section 2). The time a client takes to draw a planet's textures is not measured.
+
+### 11f. Further cuts for a first version
+
+- A measuring machine **shows its reading**, and the server keeps no record of who knows what.
+- **Built-in texture code** on the client first, third-party wasm texture generators later (an order of work; the owner's wish for wasm stands).
+- **Billions of names are not solved by this design** (10c). A first version could use today's registry (perhaps 150 to 200 MB for a million materials), and replace it **before the first release**.
+
+**Questions:** (g) adopt this design, dropping the far colour byte? my pick yes. (h) the server decides the visible traits (11b)? my pick yes. Still open: (d) names kept with the data (10c), pick yes; (e) 128-bit ids, pick yes, now with nothing else in the name.
+
