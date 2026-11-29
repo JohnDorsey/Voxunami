@@ -18,6 +18,7 @@ mod definition;
 mod far_ship_view_tests;
 pub mod files;
 pub mod following;
+mod foreground;
 mod headless;
 pub mod host;
 pub mod options;
@@ -49,6 +50,7 @@ pub use data_packs::{BodySupport, GameTexture, PackErrors, RawFile, RawPack, Raw
 pub use definition::{
     CameraStart, CoarseDetail, GameContent, GameDefinition, unpaired_client_plugins,
 };
+pub use foreground::in_the_foreground;
 pub use identity::Identity;
 pub use package::{ContentPackage, FamilyFactory, GeneratorFactory, PackageSpec, no_families};
 pub use package_data::{PackageData, PackageError, check_materials};
