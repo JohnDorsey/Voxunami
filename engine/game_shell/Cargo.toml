@@ -39,6 +39,10 @@ png = "0.18.1"
 wgpu = "30.0.1"
 winit = "0.30.13"
 
+# Windows only: the drawing thread and the server's tick thread are raised above the others (`foreground.rs`).
+[target.'cfg(windows)'.dependencies]
+thread-priority = "3.1"
+
 [dev-dependencies]
 entities.workspace = true
 voxel_meshing.workspace = true
