@@ -141,8 +141,11 @@ const DEFAULT_VIEWPORT_HEIGHT: f32 = 1080.0;
 pub struct Session<C: Connection, G: GameDefinition> {
     client: Client<C>,
     content: G::Content,
-    /// What the server said the world looks like, and the table made from it in this client's numbering.
+    /// What the server said the world looks like, with the pictures this client draws itself added (`GameContent::draw_pictures`), and the
+    /// table made from it in this client's numbering.
     package: PackageData,
+    /// The same as the server sent it, which is what the check of the packs compares.
+    sent_package: PackageData,
     block_table: Arc<BlockTable>,
     /// The seed of the world, which the program's content needs to grow its registries (`GameContent::load_context`).
     world_seed: u64,
@@ -257,9 +260,11 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         };
         let mut content = G::new_content();
         let seed = welcomed.world_seed()?;
-        let package =
+        let sent_package =
             PackageData::decode(&welcomed.welcome().package).map_err(PackageError::from)?;
         let (client, _report) = welcomed.finish_with_packs(content.load_context(seed), packs)?;
+        let mut package = sent_package.clone();
+        content.draw_pictures(&mut package);
 
         let join = G::join_message(start.position);
         let client_plugins = G::client_plugins(&content);
@@ -301,6 +306,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             client,
             content,
             package,
+            sent_package,
             block_table,
             world_seed: seed,
             package_replaced: false,
@@ -816,7 +822,15 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 "the packs cannot be loaded here: {errors}"
             )]);
         }
-        let lines = differences(&self.package, &local.package_data());
+        // Blocks the game makes from their names (materials) are in no pack.
+        let names: Vec<NamespacedId> = self
+            .sent_package
+            .blocks
+            .iter()
+            .map(|(identifier, _)| identifier.clone())
+            .collect();
+        local.define_blocks(&names);
+        let lines = differences(&self.sent_package, &local.package_data());
         if lines.is_empty() {
             PackCheck::Agrees
         } else {
@@ -838,8 +852,10 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         bytes: &[u8],
     ) -> Result<(), ClientError> {
         let refuse = |reason: String| ClientError::PackageReplacement(reason);
-        let package = PackageData::decode(bytes)
+        let sent_package = PackageData::decode(bytes)
             .map_err(|error| refuse(format!("the package cannot be read: {error}")))?;
+        let mut package = sent_package.clone();
+        self.content.draw_pictures(&mut package);
         if package.block_registry != self.package.block_registry {
             return Err(refuse(format!(
                 "the package is for the block registry {}, and the world's is {}",
@@ -891,6 +907,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         }
         self.settings.default_ambient_light = package.ambient_light;
         self.package = package;
+        self.sent_package = sent_package;
         self.package_version += 1;
         self.block_table = Arc::new(table);
         self.view_channels = view_channels;

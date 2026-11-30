@@ -78,7 +78,7 @@ Every game gets: multiplayer, replay recording to video, lossless save round-tri
 - The project's cryptographic hash is **BLAKE3** (owner, 2026-11-26): pack archives are hashed with it (built; `specs/pack-archive-spec.md`), and values that
   depend on a server's secret are to be derived with it, never with `terrain::mix` or the engine's noise, which can be run backwards (the derivation is
   built, `engine/secret_derivation`; how a secret is handled is in `specs/procedural-materials-spec.md`, section 5).
-- Procedural materials (owner, 2026-11-29; **built so far: the derivation, the private file beside a world and the records; no material yet**): each planet has its own. A material's id is public and means nothing; a client draws its look from the id
+- Procedural materials (owner, 2026-11-29; **built so far: the derivation, the private file beside a world and the records, and a prototype texture generator reached by a development command**; no terrain makes a material yet; no generated material gives light until the owner says otherwise): each planet has its own. A material's id is public and means nothing; a client draws its look from the id
   and the visible traits the server sends; properties stay on the server, recomputed with a world secret and never saved, and are sent only as they are
   discovered, each drawn separately so that one never gives away another. After a leak a server switches secrets and keeps the old one for what is
   already recorded. A material generator stays a

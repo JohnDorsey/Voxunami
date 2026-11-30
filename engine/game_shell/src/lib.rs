@@ -56,7 +56,7 @@ pub use definition::{
 pub use identity::Identity;
 pub use package::{ContentPackage, FamilyFactory, GeneratorFactory, PackageSpec, no_families};
 pub use package_data::{PackageData, PackageError, check_materials};
-pub use package_reload::{ReloadError, Reloaded, reload_packs};
+pub use package_reload::{ReloadError, Reloaded, add_blocks, reload_packs};
 pub use player_presence::{PlayerPose, Presence};
 pub use shared_package::{ReplaceError, SharedPackage};
 pub use sun::{Sky, Sun, SunView};

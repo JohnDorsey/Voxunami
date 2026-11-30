@@ -407,8 +407,10 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // and with the version put back to 13 the old hash, 8_352_820_050_690_785_866, came back.
 // Pack hashes are BLAKE3 (2026-11-26; protocol 15): the stream hash changed once, for the protocol version in the welcome (15, was 14); the length and the saved world did not,
 // and the old stream hash, 13_343_156_623_870_405_502, passed with the new hashes while the version was still 14.
+// `/dev_discover_material` (2026-11-30): the reply to an unknown command lists the commands, and `, /dev_discover_material [ID...]` is 32 bytes: the stream is exactly
+// 32 longer (7,227,270 to 7,227,302), its hash moved from 13_200_870_550_492_368_805, the saved world's did not, and with the plugin left out the old pins passed (run). Windows only.
 const PINNED: (u64, usize, u64) = (
-    13_200_870_550_492_368_805,
-    7_227_270,
+    9_042_541_044_804_762_236,
+    7_227_302,
     15_594_210_036_057_493_535,
 );

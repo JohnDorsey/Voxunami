@@ -341,6 +341,12 @@ impl Server {
         self.world.take_reload_request()
     }
 
+    /// The blocks rules asked to exist, in the ticks since this was last called (`ServerWorld::request_block`), in the order they were asked
+    /// for. The one who ticks the server asks it between ticks, makes them and calls [`Server::replace_package`].
+    pub fn take_requested_blocks(&mut self) -> Vec<NamespacedId> {
+        self.world.take_requested_blocks()
+    }
+
     /// The last tick completed.
     pub fn tick(&self) -> Tick {
         self.world.tick()

@@ -8,6 +8,7 @@ mod block_editing;
 mod fire;
 mod items;
 mod light;
+mod materials;
 mod movement;
 mod reload;
 mod ships;
@@ -29,6 +30,7 @@ pub use block_editing::{BlockBroken, BlockEditRequested, BlockEditingPlugin, Blo
 pub use fire::FirePlugin;
 pub use items::ItemsPlugin;
 pub use light::LightPlugin;
+pub use materials::MaterialsPlugin;
 pub use movement::{MovementPlugin, SharedMovement};
 pub use reload::ReloadPlugin;
 pub use ships::ShipCommandsPlugin;
@@ -72,6 +74,7 @@ pub fn cave_plugins_sharing(
     });
     let presence = players.presence();
     let table = package.table();
+    let materials = MaterialsPlugin::new(package, presence.clone());
     let movement = MovementPlugin::new(content, table, presence.clone());
     // Ships with docking ports are drawn together and joined by the one that moves them, and undocked by the command; they share what docking is.
     let docking = docking_sharing(content, table);
@@ -112,6 +115,7 @@ pub fn cave_plugins_sharing(
         Box::new(lifecycle),
         Box::new(commands),
         Box::new(ReloadPlugin),
+        Box::new(materials),
     ];
     (plugins, report)
 }

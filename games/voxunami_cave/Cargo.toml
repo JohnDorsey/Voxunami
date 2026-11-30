@@ -9,6 +9,7 @@ description = "Voxunami Cave: the Minecraft-like game. For now: fly through cave
 [dependencies]
 base_blocks.workspace = true
 binary_codec.workspace = true
+blake3 = { version = "1", features = ["pure"] }
 block_models.workspace = true
 coarse_cells.workspace = true
 content_registry.workspace = true

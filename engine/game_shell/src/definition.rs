@@ -68,6 +68,28 @@ pub trait GameContent: Debug + Send {
         }]))
     }
 
+    /// Makes there be blocks of these names, for those the game can make from a name alone (a material that was just discovered, or one a
+    /// loaded world holds), and returns how many are new or newly defined; the others are left as they are. A game with no such blocks makes
+    /// none, which is the default.
+    fn define_blocks(&mut self, _identifiers: &[NamespacedId]) -> usize {
+        0
+    }
+
+    /// Defines the blocks of the content's registries that the game can make from their names: done after a world is loaded, which brings
+    /// names the content did not have.
+    fn define_loaded_blocks(&mut self) -> usize {
+        let mut names = Vec::new();
+        for (_, registry) in self.registries() {
+            let count = u32::try_from(registry.entry_count()).expect("fewer than 2^32 entries");
+            names.extend((0..count).filter_map(|raw| registry.identifier_of_raw(raw).cloned()));
+        }
+        self.define_blocks(&names)
+    }
+
+    /// What a program that shows the world does to the package a server sent before it draws with it: draws the pictures of the blocks that
+    /// are drawn from their names (materials), which a server does not send. The default does nothing.
+    fn draw_pictures(&self, _package: &mut PackageData) {}
+
     /// The packs this content was made with that clients keep as files (`docs/specs/pack-archive-spec.md`): a server made from this content tells its clients of
     /// them and sends the archive of each one that asks. None for a game that takes no packs, or when none was loaded.
     fn replicated_packs(&self) -> &[ServedPack] {

@@ -225,6 +225,8 @@ pub struct ServerWorld {
     disconnects: Vec<(ClientId, String)>,
     /// Whether a rule has asked for the packs to be read again (see [`ServerWorld::request_reload`]).
     reload_requested: bool,
+    /// The blocks rules have asked to exist (see [`ServerWorld::request_block`]), in the order they were first asked for.
+    requested_blocks: Vec<NamespacedId>,
     /// The entities in a level that a planet on a rail carried in the last tick, by the planet (see [`ServerWorld::planet_carrying`]).
     carried_by: BTreeMap<EntityId, GridId>,
     /// The ships that a planet on a rail carried in the last tick, by the planet (see [`ServerWorld::carrier_of`]).
@@ -296,6 +298,7 @@ impl ServerWorld {
             ship_settings: ShipSettings::default(),
             disconnects: Vec::new(),
             reload_requested: false,
+            requested_blocks: Vec::new(),
             carried_by: BTreeMap::new(),
             carried_ships: BTreeMap::new(),
             carried_entities: BTreeMap::new(),
@@ -332,6 +335,19 @@ impl ServerWorld {
 
     pub(crate) fn take_reload_request(&mut self) -> bool {
         std::mem::take(&mut self.reload_requested)
+    }
+
+    /// Asks whoever runs the server for there to be a block of this name, between this tick and the next: for a block the game makes from its
+    /// name (a material that was just discovered), which a rule cannot add from inside a tick. Whether there is one is up to the game's
+    /// content. Asking again before it is done asks once.
+    pub fn request_block(&mut self, identifier: NamespacedId) {
+        if !self.requested_blocks.contains(&identifier) {
+            self.requested_blocks.push(identifier);
+        }
+    }
+
+    pub(crate) fn take_requested_blocks(&mut self) -> Vec<NamespacedId> {
+        std::mem::take(&mut self.requested_blocks)
     }
 
     /// Sends a client away at the end of this tick's handling of the game, telling it why: it is disconnected and gone from the world,

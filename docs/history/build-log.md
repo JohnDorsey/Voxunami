@@ -2265,3 +2265,17 @@ So moving the planet already cost 1.7 / 2.4 ms before (the near maps hold it), a
 **Choices made while building, the owner's to overrule:** a private file beside a world that never had materials is refused too (it is some other world's, or what a first save that stopped part way leaves: moving it aside is then right, since that world file names no material); running without the file is offered by every way of running a world (play, serve, screenshot).
 
 **Not covered:** the Unix permission of the private file has a test that does not run on Windows. Parking a ship writes a ship file outside a save, which must write the private file first once ships can hold materials.
+
+## Procedural materials, step 3: a prototype texture generator and `/dev_discover_material` (2026-11-30)
+
+**Built:** `games/voxunami_cave/src/materials` (a material's id, the hint for a wrong one, its block, and a picture drawn from its id: Perlin noise of hue, saturation and brightness with five numbers each, whole-number arithmetic) and `plugins/materials.rs`. In the engine, so that a block can be made while a server runs: `ServerWorld::request_block`, `game_shell::add_blocks` (it replaces the package as `/reload` does), `GameContent::define_blocks` and `draw_pictures`, `ContentPackage::define_blocks`, `PackageData::add_picture`. A server sends no picture and no colour of a material; each client draws it. The protocol and the world file did not change shape.
+
+**Checked:** unit tests of the generator, the ids and the package pieces, and 8 end-to-end tests (two players and a late one, placing, survival mining, save and open, reading packs again, replay equal to live, the real server thread). Writing them found one bug before any commit (a block asked for twice kept the second definition). A floor of 48 materials was rendered by the client code and by the program opening the saved world: the same pictures as the generator draws alone.
+
+**Measured:** the noise at a face's pixels is within about half of its greatest value nine times in ten, so one frequency at full intensity takes about the whole of its range; over 20,000 ids 11.2% of pictures are nearly black and 24.8% dim (with the exponent before the minimum and maximum: 2.7% and 15.6%).
+
+**Not done:** in survival a material made after the server started cannot be carried until it is started again (the item list is made at the start; the item system is the owner's); past about 20 materials the hotbar is wider than the screen; every discovery makes every player mesh the world again, which takes the view away for 0.35 s at view radius 4, 0.9 s at 6 and 6 to 7 s at the default 12 (headless, four discoveries each). Adding a block moves the palette entries after the blocks' own, which is why old meshes cannot be kept.
+
+**Mutation experiments:** 21 deliberate breakages, all caught.
+
+**Pins moved, each for a known cause:** the golden session's stream is 32 bytes longer (the reply to an unknown command lists the new one; the old pins passed with the plugin left out), `play.rs`'s expected reply has the command, and the block table has one more holder (`table_reads.rs`). The saved world's hash did not move.

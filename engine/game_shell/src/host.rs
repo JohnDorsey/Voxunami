@@ -354,6 +354,25 @@ impl<G: GameDefinition> ServerThread<G> {
                         }
                     }
                     // (Between two ticks, so that nothing reads the blocks while they are replaced.)
+                    let wanted = server.take_requested_blocks();
+                    if !wanted.is_empty() {
+                        match &reloading {
+                            None => eprintln!(
+                                "blocks: {} cannot replace its package while it runs",
+                                G::title()
+                            ),
+                            Some(package) => {
+                                if let Err(problem) = crate::package_reload::add_blocks(
+                                    &mut content,
+                                    &wanted,
+                                    package,
+                                    &mut server,
+                                ) {
+                                    eprintln!("blocks: {problem}");
+                                }
+                            }
+                        }
+                    }
                     if server.take_reload_request() {
                         match (&reloading, &packs) {
                             (None, _) => {

@@ -88,9 +88,19 @@ fn read_world<Content: GameContent>(
     let parsed =
         ParsedWorld::parse(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     let world_seed = parsed.world_seed();
-    let (world, report) = parsed
+    let (world, mut report) = parsed
         .load(content.load_context(world_seed))
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    // Blocks the game makes from their names (materials) are made now, and are not missing content.
+    if content.define_loaded_blocks() > 0 {
+        let data = content.package_data();
+        report.missing_content.retain(|(kind, identifier)| {
+            *kind != data.block_registry
+                || data
+                    .raw_of(identifier)
+                    .is_none_or(|raw| data.blocks[raw as usize].1.is_none())
+        });
+    }
     let missing = report.missing_namespaces();
     if !missing.is_empty() {
         println!(

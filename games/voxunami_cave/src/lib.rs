@@ -23,6 +23,7 @@ pub mod items;
 pub mod landing;
 pub mod lighting;
 pub mod logic;
+pub mod materials;
 pub mod messages;
 pub mod movement;
 pub mod multiscale_light;

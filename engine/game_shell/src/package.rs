@@ -482,6 +482,53 @@ impl ContentPackage {
         world
     }
 
+    /// Makes there be these blocks, for blocks a game makes from their names (a material), while the world runs or after one is loaded: one
+    /// the registry does not have is added at its end, and one it has with no definition gets this one, at the number it has. A block that
+    /// has a definition keeps it. Returns how many are new or newly defined. The definitions must be ones the block table can be made of.
+    pub fn define_blocks(&mut self, blocks: &[(NamespacedId, BlockDefinition)]) -> usize {
+        let mut wanted: BTreeMap<&NamespacedId, &BlockDefinition> = BTreeMap::new();
+        let mut in_order = Vec::new();
+        for (identifier, definition) in blocks {
+            let defined = self
+                .blocks
+                .runtime_id(identifier)
+                .and_then(|number| self.blocks.entry(number))
+                .is_some_and(|entry| entry.content().is_some());
+            // (Asked for twice, the first stands.)
+            if !defined && !wanted.contains_key(identifier) {
+                wanted.insert(identifier, definition);
+                in_order.push(identifier);
+            }
+        }
+        if wanted.is_empty() {
+            return 0;
+        }
+        // (A registry does not change an entry, so it is made again, every entry at its number.)
+        let mut registry = Registry::new();
+        for (_, entry) in self.blocks.iter() {
+            let identifier = entry.identifier().clone();
+            match entry.content().or_else(|| wanted.get(&identifier).copied()) {
+                Some(definition) => {
+                    registry
+                        .register(identifier, definition.clone())
+                        .expect("the blocks of a registry are distinct");
+                }
+                None => {
+                    registry.register_missing(identifier);
+                }
+            }
+        }
+        for identifier in in_order {
+            if registry.runtime_id(identifier).is_none() {
+                registry
+                    .register(identifier.clone(), wanted[identifier].clone())
+                    .expect("the identifier was just found to be free");
+            }
+        }
+        self.blocks = registry;
+        wanted.len()
+    }
+
     /// Adds the blocks of data packs and applies their patches (see the `data_packs` crate). The game's own blocks
     /// keep their numbers and the packs' blocks follow them. Returns what was skipped on purpose, one line each.
     /// Nothing changes if there is an error: the packs are not loaded at all. Call it before a world is loaded,
@@ -2208,6 +2255,46 @@ mod tests {
         );
         assert!(content.package_data().blocks[2].1.is_some());
         assert_eq!(content.package_data().blocks[3].1, None);
+    }
+
+    #[test]
+    fn blocks_defined_while_the_world_runs_are_added_at_the_end_or_fill_a_missing_entry_and_nothing_else_changes()
+     {
+        let mut content = package();
+        let red = BlockDefinition::cube([1.0, 0.0, 0.0]);
+        let blue = BlockDefinition::cube([0.0, 0.0, 1.0]);
+        // A name a loaded world had and nothing defines.
+        content.load_context(7).registries[0]
+            .1
+            .register_missing_raw(id("test_game:gone"));
+        let before = content.package_data();
+        let gone = before.raw_of(&id("test_game:gone")).unwrap() as usize;
+        assert_eq!(before.blocks[gone].1, None);
+        // Nothing asked for, or a block that has a definition: nothing happens.
+        assert_eq!(content.define_blocks(&[]), 0);
+        assert_eq!(
+            content.define_blocks(&[(id("test_game:rock"), red.clone())]),
+            0
+        );
+        assert_eq!(content.package_data(), before);
+        // Two new ones (one asked for twice) and the missing one: each once, the new at the end in the order asked, the missing where it was.
+        assert_eq!(
+            content.define_blocks(&[
+                (id("test_game:z"), red.clone()),
+                (id("test_game:gone"), blue.clone()),
+                (id("test_game:a"), blue.clone()),
+                (id("test_game:z"), blue.clone()),
+            ]),
+            3
+        );
+        let after = content.package_data();
+        let mut expected = before.blocks.clone();
+        expected[gone].1 = Some(blue.clone());
+        expected.push((id("test_game:z"), Some(red.clone())));
+        expected.push((id("test_game:a"), Some(blue.clone())));
+        assert_eq!(after.blocks, expected);
+        assert_eq!(content.define_blocks(&[(id("test_game:a"), red)]), 0);
+        assert_eq!(content.package_data(), after);
     }
 
     #[test]

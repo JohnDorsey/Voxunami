@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use block_models::{
-    BlockDefinition, BlockTable, MOST_TILE_BYTES, MOST_TILE_SIZES, MOST_TILES_OF_A_SIZE,
-    PropertyError, PropertySchema,
+    BlockDefinition, BlockTable, FacePictures, MOST_TILE_BYTES, MOST_TILE_SIZES,
+    MOST_TILES_OF_A_SIZE, PropertyError, PropertySchema, TileRef,
 };
 use content_registry::IdentifierRegistry;
 use data_packs::{Tile, is_tile_size};
@@ -115,6 +115,50 @@ impl PackageData {
             .iter()
             .position(|(listed, _)| listed == identifier)?;
         u32::try_from(place).ok()
+    }
+
+    /// Adds a picture to the package's and returns its place, keeping the sizes smallest first (what blocks say of the places of pictures of a
+    /// greater size moves with that size). `None`, with nothing changed, if there is no room: there are [`MOST_TILE_SIZES`] sizes already and
+    /// this is another, or [`MOST_TILES_OF_A_SIZE`] pictures of its size. This is for pictures a **client** draws itself: the limit on the
+    /// bytes a server may send is not theirs.
+    pub fn add_picture(&mut self, tile: Tile) -> Option<TileRef> {
+        let size = tile.size();
+        let class = self
+            .tile_classes
+            .iter()
+            .position(|class| class[0].size() >= size)
+            .unwrap_or(self.tile_classes.len());
+        if self
+            .tile_classes
+            .get(class)
+            .is_some_and(|class| class[0].size() == size)
+        {
+            let place = TileRef::new(class, self.tile_classes[class].len())?;
+            self.tile_classes[class].push(tile);
+            return Some(place);
+        }
+        if self.tile_classes.len() >= MOST_TILE_SIZES {
+            return None;
+        }
+        self.tile_classes.insert(class, vec![tile]);
+        // The sizes from here up have a number one greater than they had.
+        let moved = |place: TileRef| {
+            let number = place.class() + usize::from(place.class() >= class);
+            TileRef::new(number, place.layer()).expect("there was room for one more size")
+        };
+        for (_, definition) in &mut self.blocks {
+            let Some(definition) = definition else {
+                continue;
+            };
+            if let Some(pictures) = definition.pictures().copied() {
+                definition.set_pictures(Some(FacePictures {
+                    top: moved(pictures.top),
+                    side: moved(pictures.side),
+                    bottom: moved(pictures.bottom),
+                }));
+            }
+        }
+        TileRef::new(class, 0)
     }
 
     /// What every block and state looks like and how it fills its cell, by block number. An error if
@@ -408,6 +452,60 @@ mod tests {
         );
         bytes.extend_from_slice(section);
         bytes
+    }
+
+    /// The three pictures of the block of `pictured()` that has them, as pixels.
+    fn seen_on_the_block(package: &PackageData) -> [Tile; 3] {
+        let pictures = *package.blocks[1].1.as_ref().unwrap().pictures().unwrap();
+        [pictures.top, pictures.side, pictures.bottom]
+            .map(|place| package.tile_classes[place.class()][place.layer()].clone())
+    }
+
+    #[test]
+    fn an_added_picture_goes_with_its_size_and_what_blocks_say_of_other_pictures_still_means_them()
+    {
+        // `pictured()` has two of 8 and one of 16, and a block with (0, 1) on top, (1, 0) on its sides and (0, 0) under it.
+        let before = seen_on_the_block(&pictured());
+        // Of a size there is: at its end.
+        let mut package = pictured();
+        let added = package.add_picture(tile(16, 9)).unwrap();
+        assert_eq!((added.class(), added.layer()), (1, 1));
+        assert_eq!(package.tile_classes[1][1], tile(16, 9));
+        assert_eq!(seen_on_the_block(&package), before);
+        // Of a size between the two: the greater size moves up, and the block still has the same pictures.
+        let mut spread = pictured();
+        spread.tile_classes[1] = vec![tile(32, 3)];
+        let before = seen_on_the_block(&spread);
+        let added = spread.add_picture(tile(16, 7)).unwrap();
+        assert_eq!((added.class(), added.layer()), (1, 0));
+        assert_eq!(spread.tile_classes.len(), 3);
+        assert_eq!(seen_on_the_block(&spread), before);
+        assert_eq!(PackageData::decode(&spread.encode()), Ok(spread.clone()));
+        // Of a size under all of them: everything moves up.
+        let mut smaller = pictured();
+        smaller.tile_classes = vec![vec![tile(16, 1), tile(16, 2)], vec![tile(32, 3)]];
+        let before = seen_on_the_block(&smaller);
+        let added = smaller.add_picture(tile(8, 4)).unwrap();
+        assert_eq!((added.class(), added.layer()), (0, 0));
+        assert_eq!(seen_on_the_block(&smaller), before);
+        assert_eq!(PackageData::decode(&smaller.encode()), Ok(smaller.clone()));
+    }
+
+    #[test]
+    fn there_is_no_room_for_a_257th_picture_of_a_size_or_a_fifth_size() {
+        let mut package = sample();
+        for number in 0..MOST_TILES_OF_A_SIZE {
+            assert!(package.add_picture(tile(8, number as u8)).is_some());
+        }
+        let full = package.clone();
+        assert_eq!(package.add_picture(tile(8, 0)), None);
+        assert_eq!(package, full, "nothing changed");
+        for size in [16, 32, 64] {
+            assert!(package.add_picture(tile(size, 0)).is_some());
+        }
+        let four = package.clone();
+        assert_eq!(package.add_picture(tile(128, 0)), None);
+        assert_eq!(package, four, "nothing changed");
     }
 
     #[test]

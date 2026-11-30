@@ -6,6 +6,7 @@
 //! and the server is told, so that it welcomes the next player with it and tells the players it has ([`Server::replace_package`]).
 
 use data_packs::{PackErrors, RawPack};
+use namespaced_id::NamespacedId;
 use server::ServedPack;
 use server::Server;
 
@@ -52,15 +53,8 @@ pub fn reload_packs<C: GameContent>(
     let blocks_before = content.package_data().blocks.len();
     let warnings = content.reload_packs(packs).map_err(ReloadError::Packs)?;
     content.set_replicated_packs(replicated);
-    let data = content.package_data();
-    let blocks_added = data.blocks.len() - blocks_before;
-    let encoded = data.encode();
-    let version = package
-        .replace(data)
-        .map_err(|error| ReloadError::NotTaken(error.to_string()))?;
-    server
-        .replace_package(encoded, &content.registries())
-        .map_err(|error| ReloadError::NotTaken(error.to_string()))?;
+    let blocks_added = content.package_data().blocks.len() - blocks_before;
+    let version = publish(content, package, server)?;
     // (The list of packs follows the package it was made with: clients are told of it in the same tick, if it changed.)
     server.replace_packs(content.replicated_packs().to_vec(), content.packs_whole());
     Ok(Reloaded {
@@ -68,4 +62,37 @@ pub fn reload_packs<C: GameContent>(
         blocks_added,
         version,
     })
+}
+
+/// Makes there be the blocks rules asked for between two ticks (`Server::take_requested_blocks`), those the game can make from their
+/// names, and if any is new replaces the package of the server and of its rules, which tells the players as a reload does. Returns how many
+/// are new. Call it between two ticks, on the thread that ticks the server.
+pub fn add_blocks<C: GameContent>(
+    content: &mut C,
+    identifiers: &[NamespacedId],
+    package: &SharedPackage,
+    server: &mut Server,
+) -> Result<usize, ReloadError> {
+    let added = content.define_blocks(identifiers);
+    if added > 0 {
+        publish(content, package, server)?;
+    }
+    Ok(added)
+}
+
+/// Gives the rules that read `package`, and `server`, the package the content makes now; returns the package's version.
+fn publish<C: GameContent>(
+    content: &C,
+    package: &SharedPackage,
+    server: &mut Server,
+) -> Result<u64, ReloadError> {
+    let data = content.package_data();
+    let encoded = data.encode();
+    let version = package
+        .replace(data)
+        .map_err(|error| ReloadError::NotTaken(error.to_string()))?;
+    server
+        .replace_package(encoded, &content.registries())
+        .map_err(|error| ReloadError::NotTaken(error.to_string()))?;
+    Ok(version)
 }

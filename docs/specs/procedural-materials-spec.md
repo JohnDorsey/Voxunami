@@ -1,4 +1,4 @@
-# Procedural materials (decided by the owner, 2026-11-26 to 2026-11-29; the derivation, the private file and the records are built, section 10)
+# Procedural materials (decided by the owner, 2026-11-26 to 2026-11-30; the derivation, the private file, the records and a prototype texture generator are built, section 10)
 
 What materials made for each planet are, who knows what about them, and what is kept. Sections 1 to 7 are **decided**. Section 8 is what the decisions mean for the engine. Section 9 is **not decided**. How this was reached, with the reasoning and the measurements, is `procedural-materials-discussion.md`; the research on secrets is `seed-secrecy-survey.md`.
 
@@ -25,6 +25,7 @@ A material is a block with a string id. It has **one seed: its id**.
 - **Each property and each visible trait is drawn separately**, by BLAKE3 over the material's derived value and the property's name, never through the engine's noise. Knowing one property then says nothing, through the arithmetic, about the derived value or any other property. What a generator ties together by design stays tied.
 - The look and the properties share only the public id, so a look says nothing about a property beyond what the visible traits are chosen to say. The texture generator only draws, so the server never runs client code to learn a number.
 - The far colour of a material is the client's own average of the texture it drew. The server sends no colour for it.
+- **No generated material gives light until the owner says otherwise** (2026-11-30). The design keeps room for it: glow stays among the visible traits, and a material's block and pictures can carry light as any block's can.
 
 ## 3. Generators
 
@@ -42,7 +43,7 @@ A material is a block with a string id. It has **one seed: its id**.
 - **A planet's material set**, before its ground is drawn: for each slot, the id, the visible traits, the texture generator version that draws it and any look override. The **server** sets the distance at which it goes; a client's view settings do not. It may be sent before the player lands.
 - **A material met away from its planet** (on a ship, in a trade) is sent the same way, for that material alone.
 - **A property only when it is discovered**, one material and one property at a time. This is every server's default: density perhaps on picking the material up, conductivity only in a machine that measures it. An operator may choose to send more.
-- The server accepts **only ids it made**. It never takes a material id from a client, an imported build or a command without checking it.
+- The server accepts **only ids it made**. It never takes a material id from a client, an imported build or a command without checking it. The one exception is the development command of section 7, which makes a material of any well-formed id, and which has to be gone or limited before others play.
 
 ## 5. What the server keeps
 
@@ -85,7 +86,8 @@ A server can **partly** recover (owner, 2026-11-29): it **switches to a new secr
 ### The first version
 
 - **Built first:** the derivation from the secret, then the material record. Neither needs the wasm host or a new dependency (BLAKE3 and the operating system's randomness are used already).
-- **Interactive prototypes** are made and tried with the owner before the built-in texture generator is built.
+- A **simple prototype texture generator** comes next (owner, 2026-11-30, in place of interactive prototypes). Its only channels are red, green and blue. The seed gives the parameters of Perlin noise in three channels, hue, saturation and brightness: for each a minimum, a maximum, a low frequency intensity and a high frequency intensity for the noise, and an exponent from 0.25 to 4 applied to what the noise makes. **Fifteen parameters.**
+- A **development command**, `/dev_discover_material ID` (owner, 2026-11-30): it gives any item as if it were mined in the wild, and an id that is not valid is answered with hints of what a valid one looks like.
 - A measuring machine **shows its reading**; the server keeps no record of who knows what.
 - **Texture code built into the client** first; third-party wasm texture generators later.
 - It may keep material names in today's block registry (perhaps 150 to 200 MB for a million materials; an estimate), which **must be replaced before the first release**.
@@ -93,12 +95,12 @@ A server can **partly** recover (owner, 2026-11-29): it **switches to a new secr
 
 ## 8. What the engine needs
 
-None of these is built. Facts about today's code were read there; the rest is my judgement.
+None of these is built as it is wanted. Facts about today's code were read there; the rest is my judgement.
 
 | Need | Today |
 |---|---|
 | Block properties that stay on the server | a block's definition is sent with every property it sets (`BlockDefinition::encode`) |
-| Blocks made while the world runs, and a client's block table that grows | block definitions reach a client in one package, sent whole |
+| Blocks made while the world runs, and a client's block table that grows | the prototype replaces the whole package, as `/reload` does: every player is sent every block and server picture again and meshes everything again |
 | Room for billions of material names | a registry holds every name in memory, removes none and is listed whole to each client; each ship file lists the whole registry (`ShipFormat`); its numbers are 32 bits |
 | Messages for material sets and discovered properties (a change to the wire) | none |
 | A picture cache that evicts | a client holds at most 1,024 pictures at once |
@@ -121,4 +123,8 @@ The right column is **my proposal** only.
 
 - **The derivation (2026-11-29):** `engine/secret_derivation`. Its documentation spells out the bytes, which are from now on a file format.
 - **The private file, the records and the fingerprints (2026-11-29):** `engine/world_storage` (`private_world.rs`; the bytes are in `world-file-format.md`), `--without-private-file`, and a test that searches what a client is sent and every file but the private one for the secret.
-- **What is not built, so that no world has a secret yet:** nothing starts one, there is no command that changes a secret after a leak, and a record has no finder or name. **Before the first material is placed:** a ship put away while the server runs writes its file at once, so the private file must be written before it, not only at a save.
+- **The prototype texture generator and the development command (2026-11-30):** `games/voxunami_cave/src/materials` (`look.rs` spells out the formula and the bytes) and `plugins/materials.rs`. A material's id here is `voxunami_cave:m` and 32 hexadecimal digits. The server makes its block (a whole cube that can be placed, and nothing else) between two ticks and replaces the package; each client draws the 16 by 16 picture from the id, puts it on every face and takes its average for the flat colour. Whole-number arithmetic throughout. Neither the protocol nor the world file changed shape. A saved world holds the ids and makes the blocks again when opened. A typed id has no planet or slot, so the command starts no secret, writes no private file and makes no record.
+- **What I chose, for the owner to overrule:** the exponent is applied to the channel after the noise has been put between the minimum and the maximum (my reading of "post-processing"), and is drawn evenly in its logarithm; the low noise has 2 cells across a face and the high 8; an intensity is how far that noise moves the channel from the middle of its range, which it never leaves; the minimum and maximum are the lesser and greater of two draws; hue goes once round the circle and its range does not wrap past red; any id of the right shape is accepted, and any player of a server may use the command (this branch has no permissions).
+- **Measured:** of 20,000 ids, 11.2% make a picture that is nearly black (mean brightness under 0.1) and 24.8% a dim one (under 0.25). With the exponent applied to the noise before the minimum and maximum it would be 2.7% and 15.6%.
+- **Limits of the prototype:** a picture size holds 256 pictures and the game's own take some, so past about 245 materials the rest are flat colour; past about 20 the hotbar is wider than a 1280-pixel screen; **each discovery makes every player's view vanish and be drawn again** (measured headless: 0.35 s at view radius 4, 0.9 s at 6, 6 to 7 s at the default 12); **in survival a material made after the server started cannot be picked up or placed until it is started again** (the list of items is made at the start, and the item system is the owner's to change); it is a prototype, so no generator version is released and any change to it changes every material.
+- **What is not built, so that no world has a secret yet:** nothing starts one, no terrain makes a material, there is no command that changes a secret after a leak, and a record has no finder or name. **Before the first material is placed by a real generator:** a ship put away while the server runs writes its file at once, so the private file must be written before it, not only at a save.

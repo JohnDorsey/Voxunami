@@ -129,11 +129,11 @@ fn every_rule_that_reads_the_block_table_reads_the_one_table_the_server_shares_a
     let table = package.table();
     assert_eq!((table.handle_count(), table.table_holders()), (1, 1));
     let (plugins, report) = cave_plugins_sharing(&content, &package);
-    // Handles to the cell, which the parts that read the table as it is when they are asked keep: block editing, items (which hold the package), fire, light and the ship
-    // commands (5); the two ways of docking, the one in the ship commands and the one in the plugin that moves ships (2); the walking bodies, which hold one to see that
+    // Handles to the cell, which the parts that read the table as it is when they are asked keep: block editing, items (which hold the package), fire, light, the ship
+    // commands and the command that discovers a material (which holds the package) (6); the two ways of docking, the one in the ship commands and the one in the plugin that moves ships (2); the walking bodies, which hold one to see that
     // it was replaced and one in their collisions (2); the ground that a ship lands on when its pilot comes back (1); and the plugin that moves ships (1). A part that made
     // a table of its own holds none of these, and the count is short of it.
-    assert_eq!(table.handle_count(), 1 + 11, "handles");
+    assert_eq!(table.handle_count(), 1 + 12, "handles");
     // Holders of the table itself, which the parts that work out from it keep as it was when they last looked: the collisions of the walking bodies and the ground that a
     // returning pilot's ship lands on (2). (The collisions of the plugin that moves ships are made when it is registered.)
     assert_eq!(table.table_holders(), 1 + 2, "holders of the table");

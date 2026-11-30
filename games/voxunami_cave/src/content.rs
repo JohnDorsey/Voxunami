@@ -381,7 +381,24 @@ impl GameContent for CaveContent {
 
     /// Cave's rules follow a replaced package (`plugins::cave_plugins_sharing`), so its packs may be read again while it runs.
     fn reload_packs(&mut self, packs: &[RawPack]) -> Result<Vec<String>, PackErrors> {
-        self.package.reload_packs(packs)
+        let warnings = self.package.reload_packs(packs)?;
+        // (Reading the packs again leaves the materials there are without a definition, as blocks nothing makes.)
+        self.define_loaded_blocks();
+        Ok(warnings)
+    }
+
+    /// The blocks Cave makes from their names are materials.
+    fn define_blocks(&mut self, identifiers: &[NamespacedId]) -> usize {
+        let materials: Vec<(NamespacedId, BlockDefinition)> = identifiers
+            .iter()
+            .filter(|identifier| crate::materials::is_material(identifier))
+            .map(|identifier| (identifier.clone(), crate::materials::block_definition()))
+            .collect();
+        self.package.define_blocks(&materials)
+    }
+
+    fn draw_pictures(&self, package: &mut PackageData) {
+        crate::materials::draw_pictures(package);
     }
 
     fn body_support(&self) -> BodySupport {
