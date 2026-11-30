@@ -1,5 +1,19 @@
 use std::fmt;
 
+use binary_codec::{ByteReader, ByteWriter, DecodeError};
+
+use crate::evaluate::MAXIMUM_RESULT_LENGTH;
+
+/// The deepest a list may be inside lists in a value that is sent or filled into a line.
+pub const MAXIMUM_VALUE_DEPTH: usize = 8;
+
+const TAG_NONE: u8 = 0;
+const TAG_BOOL: u8 = 1;
+const TAG_INTEGER: u8 = 2;
+const TAG_FLOAT: u8 = 3;
+const TAG_TEXT: u8 = 4;
+const TAG_LIST: u8 = 5;
+
 /// What a command gives back, and so what a hole is worth: nothing, a truth, a whole number, a number, text, or a list of these
 /// (scripting-spec.md 4.5 and 4.6). A command that gives back nothing in particular gives [`CommandValue::None`].
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +55,90 @@ impl CommandValue {
     /// leaves every character above the controls as it is.
     pub fn to_python(&self) -> String {
         self.render(true)
+    }
+
+    /// Whether the value may be what a hole gives: not too deep a list, and not too long as text. The error says which.
+    pub fn check_it_fits_a_hole(&self) -> Result<(), String> {
+        if self.depth() > MAXIMUM_VALUE_DEPTH {
+            return Err(format!(
+                "its result is lists inside lists more than {MAXIMUM_VALUE_DEPTH} deep"
+            ));
+        }
+        let length = self.to_text().len();
+        if length > MAXIMUM_RESULT_LENGTH {
+            return Err(format!(
+                "its result is {length} bytes long and a result may be at most {MAXIMUM_RESULT_LENGTH}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// How many lists deep the value is: 0 for anything that is not a list.
+    fn depth(&self) -> usize {
+        match self {
+            Self::List(items) => 1 + items.iter().map(Self::depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Writes the value so that [`CommandValue::decode`] reads it back. The same value always gives the same bytes.
+    pub fn encode(&self, writer: &mut ByteWriter) {
+        match self {
+            Self::None => writer.write_u8(TAG_NONE),
+            Self::Bool(truth) => {
+                writer.write_u8(TAG_BOOL);
+                writer.write_u8(u8::from(*truth));
+            }
+            Self::Integer(number) => {
+                writer.write_u8(TAG_INTEGER);
+                writer.write_signed_varint(*number);
+            }
+            Self::Float(number) => {
+                writer.write_u8(TAG_FLOAT);
+                writer.write_u64(number.to_bits());
+            }
+            Self::Text(text) => {
+                writer.write_u8(TAG_TEXT);
+                writer.write_string(text);
+            }
+            Self::List(items) => {
+                writer.write_u8(TAG_LIST);
+                writer.write_varint(items.len() as u64);
+                for item in items {
+                    item.encode(writer);
+                }
+            }
+        }
+    }
+
+    /// Reads a value written by [`CommandValue::encode`]. A list deeper than [`MAXIMUM_VALUE_DEPTH`] is refused.
+    pub fn decode(reader: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        Self::decode_within(reader, MAXIMUM_VALUE_DEPTH)
+    }
+
+    fn decode_within(reader: &mut ByteReader<'_>, depth: usize) -> Result<Self, DecodeError> {
+        Ok(match reader.read_u8()? {
+            TAG_NONE => Self::None,
+            TAG_BOOL => match reader.read_u8()? {
+                0 => Self::Bool(false),
+                1 => Self::Bool(true),
+                _ => return Err(DecodeError::Invalid("a truth value is neither")),
+            },
+            TAG_INTEGER => Self::Integer(reader.read_signed_varint()?),
+            TAG_FLOAT => Self::Float(f64::from_bits(reader.read_u64()?)),
+            TAG_TEXT => Self::Text(reader.read_string()?.to_owned()),
+            TAG_LIST => {
+                let Some(depth) = depth.checked_sub(1) else {
+                    return Err(DecodeError::Invalid("a value is lists too deep"));
+                };
+                let count = reader.read_count(1)?;
+                let items: Result<Vec<Self>, DecodeError> = (0..count)
+                    .map(|_| Self::decode_within(reader, depth))
+                    .collect();
+                Self::List(items?)
+            }
+            _ => return Err(DecodeError::Invalid("a value of no kind there is")),
+        })
     }
 
     fn render(&self, as_source: bool) -> String {
@@ -215,6 +313,83 @@ mod tests {
         assert_eq!(CommandValue::Float(f64::NAN).to_text(), "nan");
         assert_eq!(CommandValue::Float(f64::INFINITY).to_text(), "inf");
         assert_eq!(CommandValue::Float(f64::NEG_INFINITY).to_text(), "-inf");
+    }
+
+    fn nested(depth: usize) -> CommandValue {
+        (0..depth).fold(CommandValue::Integer(1), |inside, _| {
+            CommandValue::List(vec![inside])
+        })
+    }
+
+    fn read_back(bytes: &[u8]) -> Result<CommandValue, DecodeError> {
+        let mut reader = ByteReader::new(bytes);
+        let value = CommandValue::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(value)
+    }
+
+    fn written(value: &CommandValue) -> Vec<u8> {
+        let mut writer = ByteWriter::new();
+        value.encode(&mut writer);
+        writer.into_bytes()
+    }
+
+    #[test]
+    fn a_value_is_read_back_from_its_bytes_as_it_was() {
+        for value in [
+            CommandValue::None,
+            CommandValue::Bool(false),
+            CommandValue::Bool(true),
+            CommandValue::Integer(i64::MIN),
+            CommandValue::Integer(i64::MAX),
+            CommandValue::Float(-0.0),
+            CommandValue::Float(f64::INFINITY),
+            CommandValue::Float(1.5e300),
+            CommandValue::Text(String::new()),
+            CommandValue::Text("é {/x}".to_owned()),
+            CommandValue::List(Vec::new()),
+            CommandValue::List(vec![CommandValue::None, nested(3)]),
+            nested(MAXIMUM_VALUE_DEPTH),
+        ] {
+            let bytes = written(&value);
+            let back = read_back(&bytes).unwrap();
+            assert_eq!(back, value);
+            assert_eq!(written(&back), bytes, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn bytes_that_are_no_value_are_refused() {
+        for bytes in [
+            &[][..],
+            &[9],
+            &[TAG_BOOL, 2],
+            &[TAG_FLOAT, 0, 0],
+            &[TAG_LIST, 200],
+        ] {
+            assert!(read_back(bytes).is_err(), "{bytes:?}");
+        }
+        assert!(read_back(&written(&nested(MAXIMUM_VALUE_DEPTH + 1))).is_err());
+    }
+
+    #[test]
+    fn a_value_fits_a_hole_if_it_is_neither_too_deep_nor_too_long() {
+        assert_eq!(nested(MAXIMUM_VALUE_DEPTH).check_it_fits_a_hole(), Ok(()));
+        assert!(
+            nested(MAXIMUM_VALUE_DEPTH + 1)
+                .check_it_fits_a_hole()
+                .unwrap_err()
+                .contains("deep")
+        );
+        let long = CommandValue::Text("y".repeat(MAXIMUM_RESULT_LENGTH));
+        assert_eq!(long.check_it_fits_a_hole(), Ok(()));
+        let longer = CommandValue::Text("y".repeat(MAXIMUM_RESULT_LENGTH + 1));
+        assert!(
+            longer
+                .check_it_fits_a_hole()
+                .unwrap_err()
+                .contains("1025 bytes")
+        );
     }
 
     #[test]

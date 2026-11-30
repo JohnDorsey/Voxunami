@@ -81,7 +81,7 @@ fn a_question_is_on_the_screen_until_it_is_answered_with_choose_and_the_plugin_h
 
     // A wrong number says so, and the question stays.
     assert_eq!(
-        player.client_command(".choose 3"),
+        player.client_command(".choose 3").unwrap(),
         "choose a number from 1 to 2"
     );
     tick(&mut rig, &mut player, 2);
@@ -89,7 +89,10 @@ fn a_question_is_on_the_screen_until_it_is_answered_with_choose_and_the_plugin_h
     assert_eq!(*answers.lock().unwrap(), []);
 
     // The right one is answered, the plugin hears it, and the screen forgets it.
-    assert_eq!(player.client_command(".choose 2"), "you chose Delete it");
+    assert_eq!(
+        player.client_command(".choose 2").unwrap(),
+        "you chose Delete it"
+    );
     tick(&mut rig, &mut player, 2);
     let heard = answers.lock().unwrap().clone();
     assert_eq!(heard.len(), 1, "{heard:?}");
@@ -100,7 +103,7 @@ fn a_question_is_on_the_screen_until_it_is_answered_with_choose_and_the_plugin_h
         player.hud_text()
     );
     assert_eq!(
-        player.client_command(".choose 1"),
+        player.client_command(".choose 1").unwrap(),
         "there is no question to answer"
     );
 }

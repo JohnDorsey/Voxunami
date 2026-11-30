@@ -1510,6 +1510,7 @@ dependencies = [
 name = "line_language"
 version = "0.0.0"
 dependencies = [
+ "binary_codec",
  "proptest",
  "protocol",
 ]

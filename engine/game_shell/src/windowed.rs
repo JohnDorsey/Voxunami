@@ -355,9 +355,11 @@ impl<G: GameDefinition> Viewer<G> {
     /// window goes no further; a command for the server, and chat, go to the server.
     fn run_line(&mut self, text: &str, now: Instant) {
         match classify(text) {
+            // (a line that waits for the server says what it says with the replies that come)
             Line::ClientCommand(text) => {
-                let reply = self.session.client_command(text);
-                self.say(reply, now);
+                if let Some(reply) = self.session.client_command(text) {
+                    self.say(reply, now);
+                }
             }
             Line::ServerCommand(text) => {
                 if let Err(error) = self.session.send_command_line(text) {

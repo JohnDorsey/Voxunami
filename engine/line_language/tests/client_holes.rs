@@ -1,11 +1,12 @@
-//! What the window does with a line before it sends it: runs the `{.}` holes and puts their results in as text the server
-//! will not read as holes (scripting-spec.md 4.2, 4.3 and 4.5).
+//! What the window does with a line: runs the `{.}` holes and puts their results in as text the server will not read as
+//! holes, and, where one of those holds a command of the server, asks the server to run it and waits (scripting-spec.md 4.2,
+//! 4.3, 4.5 and S11).
 
 use std::collections::HashMap;
 
 use line_language::{
-    Call, CommandValue, HoleName, MAXIMUM_RESULT_LENGTH, Runner, Segment, Sigil,
-    resolve_client_holes, scan,
+    Call, CommandValue, Failure, HoleName, MAXIMUM_RESULT_LENGTH, Question, Runner, Segment, Sigil,
+    Step, WindowLine, scan,
 };
 use proptest::prelude::*;
 
@@ -13,6 +14,8 @@ use proptest::prelude::*;
 struct Window {
     answers: HashMap<&'static str, CommandValue>,
     run: Vec<String>,
+    /// The same, each with its words.
+    calls: Vec<String>,
 }
 
 impl Window {
@@ -20,6 +23,7 @@ impl Window {
         Self {
             answers: answers.iter().cloned().collect(),
             run: Vec::new(),
+            calls: Vec::new(),
         }
     }
 }
@@ -30,6 +34,13 @@ impl Runner for Window {
             return Err("the window cannot wait for the server".to_owned());
         }
         self.run.push(call.name.clone());
+        let words = call.items.iter().map(|item| item.text.as_str());
+        self.calls.push(
+            std::iter::once(call.name.as_str())
+                .chain(words)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
         self.answers
             .get(call.name.as_str())
             .cloned()
@@ -45,12 +56,23 @@ fn text(value: &str) -> CommandValue {
     CommandValue::Text(value.to_owned())
 }
 
-fn resolve(
-    sigil: Sigil,
-    source: &str,
-    window: &mut Window,
-) -> Result<String, line_language::Failure> {
-    resolve_client_holes(&scan(sigil, source).unwrap(), source, window)
+/// The text, without its sigil, that a line of the server with no server hole to wait for is sent as.
+fn resolve(sigil: Sigil, source: &str, window: &mut Window) -> Result<String, Failure> {
+    match WindowLine::new(sigil, source).unwrap().go_on(window)? {
+        Step::Send(line) => Ok(line
+            .strip_prefix(sigil.character())
+            .expect("a line is sent with its sigil")
+            .to_owned()),
+        other => panic!("{source} was not ready to send: {other:?}"),
+    }
+}
+
+/// Goes on with a line that must stop to ask the server.
+fn asked(line: &mut WindowLine, window: &mut Window) -> Question {
+    match line.go_on(window).unwrap() {
+        Step::Ask(question) => question,
+        other => panic!("the line did not ask: {other:?}"),
+    }
 }
 
 #[test]
@@ -124,17 +146,150 @@ fn a_code_line_gets_its_client_holes_as_literals() {
 }
 
 #[test]
-fn a_server_hole_inside_a_client_hole_fails_and_names_the_hole() {
-    let mut window = Window::new(&[("who", text("x"))]);
-    let failure = resolve(Sigil::Server, "say {.who {/x}}", &mut window).unwrap_err();
+fn a_server_hole_inside_a_client_hole_is_asked_of_the_server_and_the_line_waits_for_it() {
+    let mut window = Window::new(&[("who", text("Alex"))]);
+    let mut line = WindowLine::new(Sigil::Server, "say {.who {/name}}!").unwrap();
+    let question = asked(&mut line, &mut window);
+    assert_eq!(
+        question,
+        Question {
+            hole: HoleName {
+                number: 2,
+                column: 12
+            },
+            line: "/name".to_owned()
+        }
+    );
+    assert!(window.calls.is_empty(), "`.who` waits for what it holds");
+    // going on without an answer asks the same again, and runs nothing
+    assert_eq!(asked(&mut line, &mut window), question);
+    line.answer(Ok(CommandValue::Integer(5))).unwrap();
+    assert_eq!(
+        line.go_on(&mut window).unwrap(),
+        Step::Send("/say Alex!".to_owned())
+    );
+    assert_eq!(
+        window.calls,
+        ["who 5"],
+        "the command got the server's value"
+    );
+}
+
+#[test]
+fn what_ran_before_a_question_does_not_run_again_and_holes_the_server_can_run_stay_with_it() {
+    let mut window = Window::new(&[("a", text("A")), ("b", text("B")), ("d", text("D"))]);
+    let mut line = WindowLine::new(Sigil::Server, "x {.a} {.b {/c {.d} {/e}} {/g}} {/f}").unwrap();
+    let first = asked(&mut line, &mut window);
+    // `.d` is the window's and runs before its server command is asked; `/e` goes with `/c`, which the server can run whole
+    assert_eq!(first.line, "/c D {/e}");
+    assert_eq!(window.calls, ["a", "d"]);
+    line.answer(Ok(text("C"))).unwrap();
+    let second = asked(&mut line, &mut window);
+    assert_eq!(second.line, "/g");
+    assert_eq!(window.calls, ["a", "d"], "nothing ran twice");
+    line.answer(Ok(CommandValue::None)).unwrap();
+    // `{/f}` is in no hole of the window: it is the server's, and goes with the line
+    assert_eq!(
+        line.go_on(&mut window).unwrap(),
+        Step::Send("/x A B {/f}".to_owned())
+    );
+    assert_eq!(window.calls, ["a", "d", "b C None"]);
+}
+
+#[test]
+fn holes_that_wait_inside_holes_that_wait_are_asked_innermost_first() {
+    let mut window = Window::new(&[("a", text("A")), ("c", text("C"))]);
+    let mut line = WindowLine::new(Sigil::Server, "x {.a {/b {.c {/d}}}}").unwrap();
+    assert_eq!(asked(&mut line, &mut window).line, "/d");
+    line.answer(Ok(text("D"))).unwrap();
+    assert_eq!(asked(&mut line, &mut window).line, "/b C");
+    line.answer(Ok(text("B"))).unwrap();
+    assert_eq!(
+        line.go_on(&mut window).unwrap(),
+        Step::Send("/x A".to_owned())
+    );
+    assert_eq!(window.calls, ["c D", "a B"]);
+}
+
+#[test]
+fn a_line_of_the_window_waits_the_same_way_and_ends_with_what_its_command_gave() {
+    let mut window = Window::new(&[("show", text("done"))]);
+    let mut line = WindowLine::new(Sigil::Client, "show {/one} and {/two}").unwrap();
+    assert_eq!(asked(&mut line, &mut window).line, "/one");
+    line.answer(Ok(CommandValue::Integer(1))).unwrap();
+    assert_eq!(asked(&mut line, &mut window).line, "/two");
+    line.answer(Ok(CommandValue::Integer(2))).unwrap();
+    assert_eq!(line.go_on(&mut window).unwrap(), Step::Show(text("done")));
+    assert_eq!(window.calls, ["show 1 and 2"]);
+}
+
+#[test]
+fn code_waits_for_a_server_hole_inside_a_client_hole_too() {
+    let mut window = Window::new(&[("f", text("F"))]);
+    let mut line = WindowLine::new(Sigil::Code, "x = {.f {/g}}").unwrap();
+    assert_eq!(asked(&mut line, &mut window).line, "/g");
+    line.answer(Ok(CommandValue::None)).unwrap();
+    assert_eq!(
+        line.go_on(&mut window).unwrap(),
+        Step::Send(">x = 'F'".to_owned())
+    );
+}
+
+#[test]
+fn a_failure_of_the_server_stops_the_line_names_the_hole_and_says_what_had_run() {
+    let mut window = Window::new(&[("a", text("A")), ("b", text("B"))]);
+    let mut line = WindowLine::new(Sigil::Server, "x {.a} {.b {/c}}").unwrap();
+    asked(&mut line, &mut window);
+    let failure = line.answer(Err("there is no c".to_owned())).unwrap_err();
+    assert_eq!(
+        failure.to_string(),
+        "hole 3 (at character 13): there is no c (1 hole before it already ran and is not undone)"
+    );
+    assert_eq!(window.calls, ["a"], "`.b` did not run");
+}
+
+#[test]
+fn what_the_server_gives_is_never_read_as_a_hole() {
+    let mut window = Window::new(&[("echo", text("{/boom}"))]);
+    let mut line = WindowLine::new(Sigil::Server, "say {.echo {/c}}").unwrap();
+    asked(&mut line, &mut window);
+    line.answer(Ok(text("{/a} {.b} }"))).unwrap();
+    // the window's command got the braces as text, and what it says goes in escaped; nothing more was asked or run
+    assert_eq!(
+        line.go_on(&mut window).unwrap(),
+        Step::Send(r"/say \{/boom\}".to_owned())
+    );
+    assert_eq!(window.calls, ["echo {/a} {.b} }"]);
+}
+
+#[test]
+fn a_value_too_long_for_a_hole_is_refused_when_it_comes_back() {
+    let mut window = Window::new(&[("a", text("A"))]);
+    let mut line = WindowLine::new(Sigil::Server, "x {.a {/c}}").unwrap();
+    asked(&mut line, &mut window);
+    let failure = line
+        .answer(Ok(text(&"y".repeat(MAXIMUM_RESULT_LENGTH + 1))))
+        .unwrap_err();
+    assert!(
+        failure.message.contains("1025 bytes"),
+        "{}",
+        failure.message
+    );
+}
+
+#[test]
+fn a_question_longer_than_a_line_may_be_is_not_asked() {
+    let mut window = Window::new(&[("big", text(&"a".repeat(1000))), ("a", text("A"))]);
+    let mut line = WindowLine::new(Sigil::Server, "x {.a {/c {.big} {.big}}}").unwrap();
+    let failure = line.go_on(&mut window).unwrap_err();
+    assert!(failure.message.contains("longer"), "{}", failure.message);
     assert_eq!(
         failure.hole,
         Some(HoleName {
             number: 2,
-            column: 12
+            column: 8
         })
     );
-    assert!(failure.to_string().contains("cannot wait for the server"));
 }
 
 #[test]
@@ -193,5 +348,18 @@ fn the_longest_line_there_may_be_counts_its_sigil() {
         failure.message.contains("1025 bytes"),
         "{}",
         failure.message
+    );
+}
+
+#[test]
+fn a_line_that_went_on_after_waiting_still_counts_what_ran_before_it_waited() {
+    let mut window = Window::new(&[("a", text("A")), ("b", text("B"))]);
+    let mut line = WindowLine::new(Sigil::Server, "x {.a} {.b {/c}} {.nope}").unwrap();
+    asked(&mut line, &mut window);
+    line.answer(Ok(CommandValue::None)).unwrap();
+    // `.a` before the wait, the server's command, and `.b` after it
+    assert_eq!(
+        line.go_on(&mut window).unwrap_err().to_string(),
+        "hole 4 (at character 19): unknown client command .nope (3 holes before it already ran and are not undone)"
     );
 }

@@ -190,7 +190,7 @@ fn the_atmosphere_of_a_picture_is_the_suns_and_the_sides_are_shaded_from_one_pla
     player.client_command(".shadows on");
     assert!(crate::view::lit_atmosphere(&player).0.shadows);
     // The fog is the shell's, as it was: its range, and the ambient light the player set.
-    player.client_command(".ambient 33");
+    player.client_command(".ambient 33").unwrap();
     let (lit, _) = crate::view::lit_atmosphere(&player);
     assert_eq!(lit.ambient_light, 33);
     let plain = crate::view::atmosphere(player.fog_radius_bricks(), 33);
@@ -262,11 +262,11 @@ fn the_time_command_pins_the_sun_and_gives_it_back_to_the_clock() {
     let mut player = rig.join(1);
     let by_the_clock = player.sun_view().unwrap().hours;
     // It says what time it is, by the clock.
-    let reply = player.client_command(".time");
+    let reply = player.client_command(".time").unwrap();
     assert_eq!(reply, "it is 06:00 by the world's clock", "{reply}");
 
     assert_eq!(
-        player.client_command(".time 12"),
+        player.client_command(".time 12").unwrap(),
         "the sun stays at 12:00; .time auto goes back to the clock of the world"
     );
     let pinned = player.sun_view().unwrap();
@@ -274,7 +274,7 @@ fn the_time_command_pins_the_sun_and_gives_it_back_to_the_clock() {
     assert!(pinned.direction[1] > 0.999, "{:?}", pinned.direction);
     assert_eq!(pinned.daylight, 1.0);
     assert_eq!(
-        player.client_command(".time"),
+        player.client_command(".time").unwrap(),
         "the sun is pinned at 12:00 (by the world's clock it is 06:00)"
     );
 
@@ -282,12 +282,12 @@ fn the_time_command_pins_the_sun_and_gives_it_back_to_the_clock() {
     rig.run(&mut player, 1_000);
     assert_eq!(player.sun_view().unwrap().hours, 12.0);
     assert_eq!(
-        player.client_command(".time 18:30"),
+        player.client_command(".time 18:30").unwrap(),
         "the sun stays at 18:30; .time auto goes back to the clock of the world"
     );
     assert_eq!(player.sun_view().unwrap().hours, 18.5);
     assert_eq!(
-        player.client_command(".time midnight"),
+        player.client_command(".time midnight").unwrap(),
         "the sun stays at 00:00; .time auto goes back to the clock of the world"
     );
     let midnight = player.sun_view().unwrap();
@@ -295,12 +295,12 @@ fn the_time_command_pins_the_sun_and_gives_it_back_to_the_clock() {
     assert_eq!(midnight.daylight, 0.0, "flat ground: the sun is under it");
     assert_eq!(midnight.sky_color, [0.0; 3]);
     assert_eq!(
-        player.client_command(".time noon"),
+        player.client_command(".time noon").unwrap(),
         "the sun stays at 12:00; .time auto goes back to the clock of the world"
     );
 
     assert_eq!(
-        player.client_command(".time auto"),
+        player.client_command(".time auto").unwrap(),
         "the sun follows the clock of the world again; it is 07:00"
     );
     let after = player.sun_view().unwrap().hours;
@@ -326,7 +326,7 @@ fn what_is_not_a_time_changes_nothing() {
         ".time 1.5",
     ] {
         assert_eq!(
-            player.client_command(bad),
+            player.client_command(bad).unwrap(),
             "usage: .time [HOURS[:MINUTES]|noon|midnight|auto]",
             "{bad}"
         );

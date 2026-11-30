@@ -69,10 +69,20 @@ impl<'a> Context<'a> {
     }
 
     /// Says the command failed: the line it is in stops and the player is told `message` (with the hole it was, if it was one).
-    /// A command that only replies an error, as every command did before this existed, did not fail in this sense, and a line
-    /// goes on after it.
+    /// A command that only replies an error did not fail, and a line goes on after it: see [`Context::answer`].
     pub fn fail(&mut self, message: &str) {
         self.outcome.failure = Some(message.to_owned());
+    }
+
+    /// Answers a command with how it went: `Ok` is replied to `client` as it is, and `Err` is a failure
+    /// ([`Context::fail`]), which the host tells the player and which stops a line that has the command in a hole.
+    ///
+    /// A command fails when it did not do what was asked and what was asked is not already so.
+    pub fn answer(&mut self, client: ClientId, outcome: Result<String, String>) {
+        match outcome {
+            Ok(text) => self.reply(client, &text),
+            Err(message) => self.fail(&message),
+        }
     }
 
     /// The tick being run.

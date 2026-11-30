@@ -21,6 +21,7 @@ use crate::event::{
     ChannelsChanged, PlayerJoined, PlayerLeft, PromptAnswered, ShipParked, UiResponded,
 };
 use crate::forms::{UiAction, UiClose, UiResponse};
+use crate::hole::{HoleAnswer, HoleRequest};
 use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
@@ -270,7 +271,7 @@ impl HoleRunner for CommandRunner<'_> {
                 .iter()
                 .flat_map(|item| item.text.split_whitespace())
                 .collect();
-            for reply in help(registry, &words) {
+            for reply in help(registry, &words)? {
                 world.reply(client, &reply);
             }
             return Ok(CommandValue::None);
@@ -346,24 +347,25 @@ fn command_list(registry: &Registry) -> Vec<CommandSpec> {
     specs
 }
 
-/// The replies to `/help`: a line for every command, or the lines of the one named (or of a subcommand of it).
-fn help(registry: &Registry, words: &[&str]) -> Vec<String> {
+/// The replies to `/help`: a line for every command, or the lines of the one named (or of a subcommand of it). Asking about
+/// what is not there fails.
+fn help(registry: &Registry, words: &[&str]) -> Result<Vec<String>, String> {
     let specs = command_list(registry);
     let help_line = || format!("{}: {}", help_spec().usage(), help_spec().summary());
     match words {
-        [] => specs
+        [] => Ok(specs
             .iter()
             .map(|spec| format!("{}: {}", spec.listing(), spec.summary()))
-            .collect(),
+            .collect()),
         [wanted, path @ ..] => {
             let wanted = wanted.strip_prefix('/').unwrap_or(wanted);
             match specs.iter().find(|spec| spec.name() == wanted) {
                 // (more words than the command has subcommands: what `/help` itself says it takes)
-                Some(spec) => spec.describe(path).unwrap_or_else(|| vec![help_line()]),
+                Some(spec) => spec.describe(path).ok_or_else(help_line),
                 None if path.is_empty() => {
-                    vec![format!("there is no command {wanted}; /help lists them")]
+                    Err(format!("there is no command {wanted}; /help lists them"))
                 }
-                None => vec![help_line()],
+                None => Err(help_line()),
             }
         }
     }
@@ -385,6 +387,10 @@ fn dispatch_message(
     }
     if *kind == UiResponse::kind() {
         respond_to_form(registry, queue, world, tick, client, payload);
+        return;
+    }
+    if *kind == HoleRequest::kind() {
+        answer_hole(registry, queue, world, tick, client, payload);
         return;
     }
     let Some(run) = registry
@@ -412,6 +418,56 @@ fn dispatch_message(
         }
     }
     drain(registry, queue, world, tick);
+}
+
+/// Runs the line of a `/` command, the holes in it first. The commands reply to the player as they go; the error is why the
+/// line did not run to its end.
+fn run_line(
+    registry: &Registry,
+    queue: &mut Queue,
+    world: &mut ServerWorld,
+    tick: Tick,
+    client: ClientId,
+    text: &str,
+) -> Result<CommandValue, String> {
+    // the slash is not needed: a line is a command whatever its first character
+    let text = text.trim_start();
+    let text = text.strip_prefix('/').unwrap_or(text);
+    let line = line_language::scan(Sigil::Server, text).map_err(|error| error.to_string())?;
+    let mut runner = CommandRunner {
+        registry,
+        queue,
+        world,
+        tick,
+        client,
+    };
+    line_language::evaluate(&line, &mut runner).map_err(|failure| failure.to_string())
+}
+
+/// The window asks what a command of a hole it is waiting for gives. The command runs as a typed one does; its value, or why
+/// it failed, goes back in the answer (the window says the failure, naming the hole of its own line).
+fn answer_hole(
+    registry: &Registry,
+    queue: &mut Queue,
+    world: &mut ServerWorld,
+    tick: Tick,
+    client: ClientId,
+    payload: &[u8],
+) {
+    let Ok(HoleRequest { request, line }) = HoleRequest::decode(payload) else {
+        registry.malformed_messages.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    let outcome = run_line(registry, queue, world, tick, client, &line).and_then(|value| {
+        // (a value that no hole could take is not sent)
+        value.check_it_fits_a_hole()?;
+        Ok(value)
+    });
+    world.send(
+        Audience::Client(client),
+        HoleAnswer::kind(),
+        HoleAnswer { request, outcome }.encode(),
+    );
 }
 
 /// A player answers a question: if it is one that was asked of them and the option is one it has, it is over,
@@ -559,25 +615,8 @@ impl GameLogic for PluginHost {
         let Self {
             registry, queue, ..
         } = self;
-        // the slash is not needed: a line is a command whatever its first character
-        let text = text.trim_start();
-        let text = text.strip_prefix('/').unwrap_or(text);
-        let line = match line_language::scan(Sigil::Server, text) {
-            Ok(line) => line,
-            Err(error) => {
-                world.reply(client, &error.to_string());
-                return;
-            }
-        };
-        let mut runner = CommandRunner {
-            registry,
-            queue,
-            world: &mut *world,
-            tick,
-            client,
-        };
-        if let Err(failure) = line_language::evaluate(&line, &mut runner) {
-            world.reply(client, &failure.to_string());
+        if let Err(failure) = run_line(registry, queue, world, tick, client, text) {
+            world.reply(client, &failure);
         }
     }
 

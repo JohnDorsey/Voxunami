@@ -5,12 +5,14 @@
 //! word with the value of the hole if it is a hole) and runs it. The server's runner runs the server's commands, the window's
 //! the window's.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use protocol::MAXIMUM_COMMAND_LENGTH;
 
 use crate::scan::{Hole, Layer, Line, Segment, Sigil};
 use crate::value::CommandValue;
+use crate::window::Language;
 
 /// The most bytes of text one hole may give.
 pub const MAXIMUM_RESULT_LENGTH: usize = MAXIMUM_COMMAND_LENGTH;
@@ -95,15 +97,30 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// What stops an evaluation on its way up: a failure already named, or the message of a runner that the nearest hole above names.
+/// A command of the server that a line of the window has to have run before it can go on (see [`crate::WindowLine`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    /// The hole whose command it is.
+    pub hole: HoleName,
+    /// The line to send the server, `/` and all.
+    pub line: String,
+}
+
+/// What stops an evaluation on its way up: a failure already named, the message of a runner that the nearest hole above names,
+/// or, in the window only, a command of the server that has to be run first.
 pub(crate) enum Stop {
     Failed(Failure),
     Refused(String),
+    Ask(Question),
 }
 
 /// Runs a scanned line. The value is that of the line's own command or code.
 pub fn evaluate(line: &Line, runner: &mut dyn Runner) -> Result<CommandValue, Failure> {
-    let mut evaluation = Evaluation::new(runner);
+    let mut evaluation = Evaluation {
+        runner,
+        holes_run: 0,
+        window: None,
+    };
     match evaluation.run_layer(line.sigil, &line.layer) {
         Ok(value) => Ok(value),
         Err(stop) => Err(evaluation.settle(stop)),
@@ -113,6 +130,15 @@ pub fn evaluate(line: &Line, runner: &mut dyn Runner) -> Result<CommandValue, Fa
 pub(crate) struct Evaluation<'runner> {
     runner: &'runner mut dyn Runner,
     holes_run: usize,
+    /// Present when it is the window that evaluates.
+    pub(crate) window: Option<Window<'runner>>,
+}
+
+/// What the window's evaluation has besides: the text of the line, to cut the line of a question from, and what every hole
+/// that has run gave, so that going on with a line that stopped runs nothing twice.
+pub(crate) struct Window<'line> {
+    pub(crate) text: &'line str,
+    pub(crate) done: &'line mut BTreeMap<usize, CommandValue>,
 }
 
 /// The word being made.
@@ -141,10 +167,11 @@ impl ItemBuilder {
 }
 
 impl<'runner> Evaluation<'runner> {
-    pub(crate) fn new(runner: &'runner mut dyn Runner) -> Self {
+    pub(crate) fn in_the_window(runner: &'runner mut dyn Runner, window: Window<'runner>) -> Self {
         Self {
             runner,
-            holes_run: 0,
+            holes_run: window.done.len(),
+            window: Some(window),
         }
     }
 
@@ -161,10 +188,11 @@ impl<'runner> Evaluation<'runner> {
         match stop {
             Stop::Failed(failure) => failure,
             Stop::Refused(message) => self.failure(None, message),
+            Stop::Ask(_) => unreachable!("only the window asks, and it takes its questions itself"),
         }
     }
 
-    fn run_layer(&mut self, sigil: Sigil, layer: &Layer) -> Result<CommandValue, Stop> {
+    pub(crate) fn run_layer(&mut self, sigil: Sigil, layer: &Layer) -> Result<CommandValue, Stop> {
         match sigil {
             Sigil::Code => {
                 let code = self.code_text(layer)?;
@@ -183,24 +211,52 @@ impl<'runner> Evaluation<'runner> {
             number: hole.number,
             column: hole.column,
         };
+        if let Some(window) = &self.window {
+            if let Some(value) = window.done.get(&hole.number) {
+                return Ok(value.clone());
+            }
+            if hole.sigil == Sigil::Server {
+                return Err(self.question(hole, name));
+            }
+        }
         let value = match self.run_layer(hole.sigil, &hole.body) {
             Ok(value) => value,
             Err(Stop::Refused(message)) => {
                 return Err(Stop::Failed(self.failure(Some(name), message)));
             }
-            Err(failed) => return Err(failed),
+            Err(stopped) => return Err(stopped),
         };
         self.holes_run += 1;
-        let length = value.to_text().len();
-        if length > MAXIMUM_RESULT_LENGTH {
+        if let Err(message) = value.check_it_fits_a_hole() {
             return Err(Stop::Failed(self.failure(
                 Some(name),
-                format!(
-                    "its result is {length} bytes long and a result may be at most {MAXIMUM_RESULT_LENGTH} (the hole has run, and what it did is not undone)"
-                ),
+                format!("{message} (the hole has run, and what it did is not undone)"),
             )));
         }
+        if let Some(window) = &mut self.window {
+            window.done.insert(hole.number, value.clone());
+        }
         Ok(value)
+    }
+
+    /// What to ask the server for a server hole that a command of the window holds: its text with the holes of the window in
+    /// it run, as for a line the player typed.
+    fn question(&mut self, hole: &Hole, name: HoleName) -> Stop {
+        // (the body of a command's hole is between its `{/` and its `}`)
+        let body = hole.start + 2..hole.end - 1;
+        let line = match self.resolved(&hole.body, Language::Command, body) {
+            Ok(text) => format!("/{text}"),
+            Err(stopped) => return stopped,
+        };
+        if line.len() > MAXIMUM_LINE_LENGTH {
+            return Stop::Failed(self.failure(
+                Some(name),
+                format!(
+                    "the line for the server would be longer than {MAXIMUM_LINE_LENGTH} bytes once its holes are filled in"
+                ),
+            ));
+        }
+        Stop::Ask(Question { hole: name, line })
     }
 
     /// The text of code with its client holes written in as Python.

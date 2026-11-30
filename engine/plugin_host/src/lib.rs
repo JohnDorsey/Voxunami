@@ -15,6 +15,7 @@ mod context;
 mod error;
 mod event;
 mod forms;
+mod hole;
 mod host;
 mod order;
 mod prompt;
@@ -34,6 +35,7 @@ pub use event::{
 pub use forms::{
     FormError, FormId, MAXIMUM_FORMS_PER_PLAYER, UiAction, UiClose, UiResponse, UiShow,
 };
+pub use hole::{HoleAnswer, HoleRequest};
 pub use host::{CASCADE_LIMIT, PluginHost};
 pub use line_language::CommandValue;
 pub use prompt::{

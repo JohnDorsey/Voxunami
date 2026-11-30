@@ -101,7 +101,8 @@ impl Plugin for PlayersPlugin {
                 if arguments.subcommand() == ["go"] {
                     words.push(arguments.word(0));
                 }
-                lock(&presence).level_command(client, &words, context.world());
+                let outcome = lock(&presence).level_command(client, &words, context.world());
+                context.answer(client, outcome);
             },
         );
         let presence = Arc::clone(&self.presence);

@@ -4,6 +4,12 @@ What each phase built, and what was measured. History: read the phase you need (
 The decisions that came out of them are in `design-decisions.md`; the plan is in `plan.md`.
 
 ## Built
+Phase S3 (subcommands, failures and waiting, scripting-spec.md phase 3, 2026-11-25 and 2026-11-29; no protocol change):
+
+- Commands are trees with ids and classes (`CommandSpec::subcommand`, `PluginHost::command_nodes`); every Cave command was converted, and `/help` comes from the tree. The golden session of Cave grew by the 85 bytes of the four longer entries in the list of commands.
+- Commands that cannot do what was asked now fail (`Context::answer`), the window's too, so a line stops there. No reply to a bare line changed; the golden streams did not move.
+- A `{.}` hole may hold a `{/}` hole: `line_language::WindowLine` stops and goes on, over two engine game messages. Nothing a player meets gives a value yet, so this is plumbing until commands do.
+
 Phase S2 (the line language, scripting-spec.md phase 2, 2026-11-24; no protocol change; the display time of chat lines doubled to 16 s at the owner's request):
 - New crate `line_language`: `scan` (holes `{/}` `{.}` `{>}`, nested to 8 deep and 64 a line, the escapes `\ \{ \}`, code scanned by the hand-written scanner of spike S2 with `{.` and a letter as a window hole inside code), `evaluate` (innermost first, left to right; `Call`, `Item`, `Runner`; errors name the hole, its number and its character, and say how many holes had already run), `resolve_client_holes` (what the window does before it sends a line: text escaped, code gets Python literals, control characters dropped, 1,024-byte limit with the sigil counted), `CommandValue` (written as Python writes it: floats checked against Python 3 on 30 numbers).
 - `plugin_host`: `command_received` is `scan` then `evaluate` with a `CommandRunner`; `CommandSpec::parse_items` fills typed arguments from hole values (no conversion by guessing); `Context::give` and `Context::fail`; `CommandValue` re-exported. `game_shell`: window commands run through `WindowRunner`; `ClientHost::line_for_the_server`, `Session::send_command_line`; `/` lines go through it.

@@ -62,18 +62,18 @@ impl LightState {
         arguments: &[&str],
         usage: &str,
         context: &mut Context<'_>,
-    ) -> String {
+    ) -> Result<String, String> {
         if arguments.is_empty() {
-            return format!("the light is {}", self.light_model.name());
+            return Ok(format!("the light is {}", self.light_model.name()));
         }
         let Some(model) = LightModel::from_arguments(arguments) else {
-            return format!("usage: {usage} (widths 1 to 32, growing)");
+            return Err(format!("usage: {usage} (widths 1 to 32, growing)"));
         };
         if model == self.light_model {
-            return format!("the light is already {}", model.name());
+            return Ok(format!("the light is already {}", model.name()));
         }
         self.change_light_model(model, context);
-        format!("the light is now {}", model.name())
+        Ok(format!("the light is now {}", model.name()))
     }
 
     fn change_light_model(&mut self, model: LightModel, context: &mut Context<'_>) {
@@ -295,8 +295,8 @@ impl Plugin for LightPlugin {
                 if arguments.subcommand() == ["multiscale"] {
                     words.extend_from_slice(arguments.rest(0));
                 }
-                let reply = locked(&commanded).light_command(&words, arguments.usage(), context);
-                context.reply(client, &reply);
+                let outcome = locked(&commanded).light_command(&words, arguments.usage(), context);
+                context.answer(client, outcome);
             },
         );
 

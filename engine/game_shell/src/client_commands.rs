@@ -204,12 +204,12 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         .with_prefix('.')
         .argument(Argument::word("command").optional()),
         // Answered by the host, which knows every command (see `ClientHost::command`).
-        |_, _| String::new(),
+        |_, _| Ok(String::new()),
     );
     registrar.command(
         CommandSpec::new("keys", "lists what the keys and mouse buttons do").with_prefix('.'),
         // Answered by the host, which knows every action.
-        |_, _| String::new(),
+        |_, _| Ok(String::new()),
     );
     registrar.command(
         CommandSpec::new(
@@ -221,22 +221,25 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |context, arguments| {
             let settings = context.settings_mut();
             if !arguments.present(0) {
-                return format!(
+                return Ok(format!(
                     "ambient light is {} of 255 (the game's own is {})",
                     settings.ambient_light, settings.default_ambient_light
-                );
+                ));
             }
             match arguments.word(0) {
                 "default" => {
                     settings.ambient_light = settings.default_ambient_light;
-                    format!("ambient light is {}, the game's own", settings.ambient_light)
+                    Ok(format!(
+                        "ambient light is {}, the game's own",
+                        settings.ambient_light
+                    ))
                 }
                 value => match value.parse::<u8>() {
                     Ok(value) => {
                         settings.ambient_light = value;
-                        format!("ambient light is now {value} of 255")
+                        Ok(format!("ambient light is now {value} of 255"))
                     }
-                    Err(_) => "usage: .ambient [0-255|default]".to_owned(),
+                    Err(_) => Err("usage: .ambient [0-255|default]".to_owned()),
                 },
             }
         },
@@ -251,7 +254,7 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |context, arguments| {
             let settings = context.settings_mut();
             if !arguments.present(0) {
-                return match (settings.pinned_time, settings.time_of_day) {
+                return Ok(match (settings.pinned_time, settings.time_of_day) {
                     (_, None) => "there is no sun in this level".to_owned(),
                     (None, Some(now)) => {
                         format!("it is {} by the world's clock", clock_text(now))
@@ -261,27 +264,27 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
                         clock_text(pinned),
                         clock_text(now)
                     ),
-                };
+                });
             }
             if arguments.word(0) == "auto" {
                 settings.pinned_time = None;
-                return match settings.time_of_day {
+                return Ok(match settings.time_of_day {
                     Some(now) => format!(
                         "the sun follows the clock of the world again; it is {}",
                         clock_text(now)
                     ),
                     None => "the sun follows the clock of the world again".to_owned(),
-                };
+                });
             }
             match minutes_of_day(arguments.word(0)) {
                 Some(minutes) => {
                     settings.pinned_time = Some(minutes);
-                    format!(
+                    Ok(format!(
                         "the sun stays at {}; .time auto goes back to the clock of the world",
                         clock_text(minutes)
-                    )
+                    ))
                 }
-                None => "usage: .time [HOURS[:MINUTES]|noon|midnight|auto]".to_owned(),
+                None => Err("usage: .time [HOURS[:MINUTES]|noon|midnight|auto]".to_owned()),
             }
         },
     );
@@ -295,18 +298,21 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |context, arguments| {
             let settings = context.settings_mut();
             if !arguments.present(0) {
-                return format!("shadows are {}", if settings.shadows { "on" } else { "off" });
+                return Ok(format!(
+                    "shadows are {}",
+                    if settings.shadows { "on" } else { "off" }
+                ));
             }
             match arguments.word(0) {
                 "on" => {
                     settings.shadows = true;
-                    "shadows are now on".to_owned()
+                    Ok("shadows are now on".to_owned())
                 }
                 "off" => {
                     settings.shadows = false;
-                    "shadows are now off".to_owned()
+                    Ok("shadows are now off".to_owned())
                 }
-                _ => "usage: .shadows [on|off]".to_owned(),
+                _ => Err("usage: .shadows [on|off]".to_owned()),
             }
         },
     );
@@ -320,21 +326,21 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |context, arguments| {
             let settings = context.settings_mut();
             if !arguments.present(0) {
-                return format!(
+                return Ok(format!(
                     "pixelated shadows are {}",
                     if settings.pixelated_shadows { "on" } else { "off" }
-                );
+                ));
             }
             match arguments.word(0) {
                 "on" => {
                     settings.pixelated_shadows = true;
-                    "pixelated shadows are now on".to_owned()
+                    Ok("pixelated shadows are now on".to_owned())
                 }
                 "off" => {
                     settings.pixelated_shadows = false;
-                    "pixelated shadows are now off".to_owned()
+                    Ok("pixelated shadows are now off".to_owned())
                 }
-                _ => "usage: .pixelshadows [on|off]".to_owned(),
+                _ => Err("usage: .pixelshadows [on|off]".to_owned()),
             }
         },
     );
@@ -348,25 +354,25 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |context, arguments| {
             let settings = context.settings_mut();
             if !arguments.present(0) {
-                return format!(
+                return Ok(format!(
                     "pictures made for a map are {} when it is taken away",
                     if settings.release_map_pictures {
                         "let go of"
                     } else {
                         "kept"
                     }
-                );
+                ));
             }
             match arguments.word(0) {
                 "on" => {
                     settings.release_map_pictures = true;
-                    "pictures made for a map are now let go of when it is taken away".to_owned()
+                    Ok("pictures made for a map are now let go of when it is taken away".to_owned())
                 }
                 "off" => {
                     settings.release_map_pictures = false;
-                    "pictures made for a map are now kept when it is taken away".to_owned()
+                    Ok("pictures made for a map are now kept when it is taken away".to_owned())
                 }
-                _ => "usage: .maprelease [on|off]".to_owned(),
+                _ => Err("usage: .maprelease [on|off]".to_owned()),
             }
         },
     );
@@ -380,10 +386,10 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |context, arguments| {
             let settings = context.settings_mut();
             if !arguments.present(0) {
-                return match settings.texture_distance {
+                return Ok(match settings.texture_distance {
                     0 => "pictures on blocks are off".to_owned(),
                     distance => format!("pictures on blocks are drawn up to {distance} voxels away"),
-                };
+                });
             }
             let distance = match arguments.word(0) {
                 "off" => Some(0),
@@ -393,13 +399,15 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
             match distance {
                 Some(0) => {
                     settings.texture_distance = 0;
-                    "pictures on blocks are now off".to_owned()
+                    Ok("pictures on blocks are now off".to_owned())
                 }
                 Some(distance) => {
                     settings.texture_distance = distance;
-                    format!("pictures on blocks are now drawn up to {distance} voxels away")
+                    Ok(format!(
+                        "pictures on blocks are now drawn up to {distance} voxels away"
+                    ))
                 }
-                None => "usage: .textures [VOXELS|off|default]".to_owned(),
+                None => Err("usage: .textures [VOXELS|off|default]".to_owned()),
             }
         },
     );
@@ -433,19 +441,19 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
                         .map_or_else(|| format!("the pack {id}"), |pack| format!("the pack {} ({})", pack.name, pack.id)),
                     None => "the game's own".to_owned(),
                 };
-                return format!("the shader is {in_use}; {}", listed(settings));
+                return Ok(format!("the shader is {in_use}; {}", listed(settings)));
             }
             if arguments.word(0) == "default" {
                 settings.shader_pack = None;
-                return "the shader is the game's own".to_owned();
+                return Ok("the shader is the game's own".to_owned());
             }
             match pick(&settings.shader_packs, arguments.word(0)) {
                 Ok(index) => {
                     let pack = settings.shader_packs[index].clone();
                     settings.shader_pack = Some(pack.id.clone());
-                    format!("the shader is now the pack {} ({}); .shader default goes back", pack.name, pack.id)
+                    Ok(format!("the shader is now the pack {} ({}); .shader default goes back", pack.name, pack.id))
                 }
-                Err(error) => error,
+                Err(error) => Err(error),
             }
         },
     );
@@ -460,41 +468,38 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |context, arguments| {
             let settings = context.settings_mut();
             if !arguments.present(0) {
-                return settings_listed(settings);
+                return Ok(settings_listed(settings));
             }
             let declarations = settings.settings_in_play();
-            let declaration = match pick_setting(&declarations, arguments.word(0)) {
-                Ok(declaration) => declaration,
-                Err(error) => return error,
-            };
+            let declaration = pick_setting(&declarations, arguments.word(0))?;
             let name = declaration.name();
             let default = declaration.default_value();
             let current = settings
                 .chosen_value(name)
                 .unwrap_or_else(|| default.clone());
             if !arguments.present(1) {
-                return format!(
+                return Ok(format!(
                     "{name} is {current}{}: {}; it takes {}",
                     if current == default { " (the default)" } else { "" },
                     declaration.description(),
                     declaration.kind().describe()
-                );
+                ));
             }
             let wanted = match arguments.word(1) {
                 "default" => default.clone(),
                 text => match declaration.kind().parse(text) {
                     Ok(value) => value,
-                    Err(error) => return format!("{name}: {error}"),
+                    Err(error) => return Err(format!("{name}: {error}")),
                 },
             };
             if wanted == default {
                 settings.choose_value(name, None);
-                return format!("{name} is {default}, the default");
+                return Ok(format!("{name} is {default}, the default"));
             }
             settings.choose_value(name, Some(wanted.clone()));
-            format!(
+            Ok(format!(
                 "{name} is now {wanted} (the default is {default}); .shadersetting {name} default goes back"
-            )
+            ))
         },
     );
     registrar.command(
@@ -506,7 +511,7 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         .argument(Argument::word("option")),
         |context, arguments| {
             let Some(prompt) = context.prompt().cloned() else {
-                return "there is no question to answer".to_owned();
+                return Err("there is no question to answer".to_owned());
             };
             match arguments.word(0).parse::<usize>() {
                 Ok(number) if (1..=prompt.options.len()).contains(&number) => {
@@ -514,9 +519,12 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
                         id: prompt.id,
                         choice: (number - 1) as u32,
                     });
-                    format!("you chose {}", prompt.options[number - 1])
+                    Ok(format!("you chose {}", prompt.options[number - 1]))
                 }
-                _ => format!("choose a number from 1 to {}", prompt.options.len()),
+                _ => Err(format!(
+                    "choose a number from 1 to {}",
+                    prompt.options.len()
+                )),
             }
         },
     );
@@ -1031,6 +1039,51 @@ mod tests {
             assert_eq!(run(bad, &mut settings), "usage: .ambient [LEVEL]", "{bad}");
             assert_eq!(settings.ambient_light, 40, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_command_that_fails_in_a_hole_stops_the_line_and_one_that_found_things_so_does_not() {
+        let mut settings = ClientSettings::new(0);
+        settings.ambient_light = 7;
+        for (hole, why) in [
+            (".ambient lots", "usage: .ambient [0-255|default]"),
+            (".time midnightish", "usage: .time "),
+            (".shadows maybe", "usage: .shadows [on|off]"),
+            (".pixelshadows maybe", "usage: .pixelshadows [on|off]"),
+            (".maprelease maybe", "usage: .maprelease [on|off]"),
+            (".textures far", "usage: .textures "),
+            (".shader nothing", "there is no shader pack called"),
+            (
+                ".shadersetting brightness",
+                "there is no shader setting called",
+            ),
+            (".shadersetting relief_depth deep", "relief_depth: "),
+            (".choose 1", "there is no question to answer"),
+            (".help nothing", "there is no client command .nothing"),
+            (".help ambient more", "usage: .help [COMMAND]"),
+        ] {
+            let said = run(&format!(".ambient {{{hole}}}"), &mut settings);
+            assert!(
+                said.starts_with(&format!("hole 1 (at character 10): {why}")),
+                "{hole}: {said}"
+            );
+            assert_eq!(settings.ambient_light, 7, "{hole}: the line stopped");
+        }
+        // what succeeded gives its words to the line, which `.ambient` then refuses as its own
+        for hole in [".shadows on", ".textures off", ".help"] {
+            let said = run(&format!(".ambient {{{hole}}}"), &mut settings);
+            assert!(
+                !said.starts_with("hole "),
+                "{hole} did not fail, so the line went on: {said}"
+            );
+        }
+        // answering a question that is not one of the options fails too
+        let (said, sent) = run_with_questions(".ambient {.choose 9}", &mut settings, &asked());
+        assert!(
+            said.starts_with("hole 1 (at character 10): choose a number from 1 to 2"),
+            "{said}"
+        );
+        assert!(sent.is_empty());
     }
 
     #[test]

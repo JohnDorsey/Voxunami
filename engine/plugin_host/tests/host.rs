@@ -2504,3 +2504,93 @@ fn work_is_pending_while_any_plugin_says_it_has_some() {
     // And a host with no plugin that says so has none.
     assert!(!PluginHost::new(Vec::new(), &world).unwrap().work_pending());
 }
+
+/// The answers to holes a client asked about, as they came, and the replies that came with them.
+fn hole_answers(client: &mut Client) -> (Vec<plugin_host::HoleAnswer>, Vec<String>) {
+    let (mut answers, mut replies) = (Vec::new(), Vec::new());
+    while let Some(frame) = client.connection.receive().unwrap_or(None) {
+        match ServerMessage::decode(&frame) {
+            Ok(ServerMessage::CommandReply { text }) => replies.push(text),
+            Ok(ServerMessage::GameMessage { kind, payload })
+                if kind == plugin_host::HoleAnswer::kind() =>
+            {
+                answers.push(plugin_host::HoleAnswer::decode(&payload).unwrap());
+            }
+            _ => {}
+        }
+    }
+    (answers, replies)
+}
+
+fn ask_about(client: &mut Client, request: u32, line: &str) {
+    client.send(&ClientMessage::GameMessage {
+        kind: plugin_host::HoleRequest::kind(),
+        payload: plugin_host::HoleRequest {
+            request,
+            line: line.to_owned(),
+        }
+        .encode(),
+    });
+}
+
+#[test]
+fn a_hole_the_window_asks_about_is_run_and_answered_with_its_value_or_why_it_failed() {
+    let (mut rig, log) = rig_with_values();
+    let mut client = rig.join();
+    rig.server.step();
+    let _ = client.replies();
+    ask_about(&mut client, 7, "/chatty");
+    ask_about(&mut client, 8, "/pick {/name}");
+    ask_about(&mut client, 9, "/broken");
+    ask_about(&mut client, 10, "/go {/broken}");
+    rig.server.step();
+    rig.server.step();
+    let (answers, replies) = hole_answers(&mut client);
+    let outcomes: Vec<(u32, Result<CommandValue, String>)> = answers
+        .into_iter()
+        .map(|answer| (answer.request, answer.outcome))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (7, Ok(CommandValue::Text("x".to_owned()))),
+            (8, Ok(CommandValue::None)),
+            (9, Err("it broke".to_owned())),
+            (10, Err("hole 1 (at character 5): it broke".to_owned())),
+        ]
+    );
+    // what the commands replied is said as ever; a failure is the window's to say, so the server does not
+    assert_eq!(replies, ["hello", "pick Alex"]);
+    assert_eq!(lines(&log), ["chatty", "name", "broken", "broken"]);
+    assert_eq!(rig.malformed.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_value_no_hole_could_take_is_answered_as_a_failure_and_a_bad_request_is_counted() {
+    let mut rig = build(|_, _| {
+        vec![plugin("test:big", |registrar| {
+            registrar.command(
+                CommandSpec::new("big", "gives too much").class(CommandClass::Read),
+                |context, _, _| context.give(CommandValue::Text("y".repeat(2000))),
+            );
+        })]
+    })
+    .unwrap();
+    let mut client = rig.join();
+    rig.server.step();
+    let _ = client.replies();
+    ask_about(&mut client, 1, "/big");
+    client.send(&ClientMessage::GameMessage {
+        kind: plugin_host::HoleRequest::kind(),
+        payload: vec![255; 3],
+    });
+    rig.server.step();
+    rig.server.step();
+    let (answers, _) = hole_answers(&mut client);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(
+        answers[0].outcome,
+        Err("its result is 2000 bytes long and a result may be at most 1024".to_owned())
+    );
+    assert_eq!(rig.malformed.load(Ordering::Relaxed), 1);
+}

@@ -95,11 +95,14 @@ fn a_hole_runs_a_command_of_the_server_before_the_line_does_and_what_it_did_stay
     rig.settle(&mut [&mut player]);
     player.take_command_replies();
     // `{/fly}` runs first, says what it says, and is worth `None`, which `/tp` is given as the word None, and that is not a number
-    // (`/tp` takes the rest of the line and answers a bad one itself, as it always did, so the answer is its own).
+    // `/tp` fails, and says besides that the hole before it had run.
     let replies = typed(&mut rig, &mut player, "/tp 20.5 {/fly} 3").unwrap();
     assert_eq!(
         replies,
-        ["you are walking", "usage: /tp X Y Z; Y must be a number"]
+        [
+            "you are walking",
+            "usage: /tp X Y Z; Y must be a number (1 hole before it already ran and is not undone)"
+        ]
     );
     // the hole ran, and nothing undid it
     assert_eq!(
@@ -137,7 +140,7 @@ fn a_hole_of_the_window_is_run_by_the_window_and_the_server_gets_its_answer_as_t
     rig.settle(&mut [&mut player]);
     player.take_command_replies();
     // `.shadows` answers with words, and `/fly` takes none: the server was sent them as words
-    let answer = player.client_command(".shadows");
+    let answer = player.client_command(".shadows").unwrap();
     assert!(!answer.is_empty());
     let replies = typed(&mut rig, &mut player, "/fly {.shadows}").unwrap();
     assert_eq!(replies, ["usage: /fly"]);
