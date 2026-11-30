@@ -2896,6 +2896,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "secret_derivation"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "namespaced_id",
+ "rand_core 0.6.4",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

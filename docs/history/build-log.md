@@ -2245,3 +2245,13 @@ So moving the planet already cost 1.7 / 2.4 ms before (the near maps hold it), a
 **Mutants of the new code, each caught:** `take_down` keeping the picture (the unit test, the regression test of the bug, the model); `unload` keeping the picture (three unit tests, a view test, the model: "has a picture and is not loaded"); the tally forgetting what a change removes (four unit tests, the model). **One not caught by the model:** `finish_meshing` accepting the result of a job that was given up (out of range, or reset) is caught by a unit test only, because the result of such a job is thrown away by its version when the cause is an edit or a change of channels, and the rest depends on a worker finishing in a window the test cannot hold open. Believed small; it stays pinned by the unit test.
 
 **Not done:** `LodView` has the same kind of facts in several sets (`wanted`, `shown`, `uploaded`, the `nodes` map, the queue) and a `shown` for bricks that the mesher has too; it has no consistency check. Looked at and not changed (the owner said to leave the LODs for later). Not walked in Cave.
+
+## Procedural materials, step 1: what comes from a world's secret (2026-11-29)
+
+**Built:** the engine crate `secret_derivation` (`WorldSecret`, `MaterialKeys`, `MaterialDraws`): a material's id from the generator, the planet's name and the slot; the value its properties are drawn from, never handed out; one draw for each property and each visible trait. BLAKE3 only (`derive_key` and `keyed_hash`); randomness from the operating system, as `identity` does; no crate new to the lock file. **Nothing uses it yet:** no secret is made or kept by a server.
+
+**The derivation is a file format** (the crate's documentation spells it out). Two tests hold it: one spells it out a second time with the primitive alone, one pins three values.
+
+**Checked:** 12 tests and a `compile_fail` test that the secret is not `Clone`, written before the code (8 of the 12 failed on a stub). 15 deliberate breakages, all caught. Two are caught by one test only: one key for both purposes (only the spelled-out format sees it, since no behaviour differs) and a `Clone` on the secret (only the `compile_fail` test).
+
+**Not done:** the secret is not cleared from memory when dropped (`zeroize` is in the lock file but would be a new direct dependency, and no decision asks for it). The test that searches everything sent for the secret needs a server that holds one, so it comes with the private file.

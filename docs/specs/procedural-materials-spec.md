@@ -1,4 +1,4 @@
-# Procedural materials (decided by the owner, 2026-11-26 to 2026-11-29; not built)
+# Procedural materials (decided by the owner, 2026-11-26 to 2026-11-29; only the derivation is built, section 10)
 
 What materials made for each planet are, who knows what about them, and what is kept. Sections 1 to 7 are **decided**. Section 8 is what the decisions mean for the engine. Section 9 is **not decided**. How this was reached, with the reasoning and the measurements, is `procedural-materials-discussion.md`; the research on secrets is `seed-secrecy-survey.md`.
 
@@ -92,7 +92,7 @@ A server can **partly** recover (owner, 2026-11-29): it **switches to a new secr
 
 ## 8. What the engine needs
 
-None of this is built. Facts about today's code were read there; the rest is my judgement.
+None of these is built. Facts about today's code were read there; the rest is my judgement.
 
 | Need | Today |
 |---|---|
@@ -125,3 +125,7 @@ The right column is **my proposal** only.
 |---|---|
 | Where material ids and finders' names are kept, at scale | each saved file lists only the ids it uses (a ship's or a planet's file; a level's terrain by region, once regions are saved apart); a finder's name is in the material's record; numbers in memory are given out as files load and used again |
 | How much a planet's public kind (ice world, volcanic moon...) may shape its materials | it may move the limits and odds of the random draws, with overlap between kinds, and never decide which material or what value |
+
+## 10. As built
+
+- **The derivation (2026-11-29):** `engine/secret_derivation`. Its documentation spells out the bytes, which are from now on a file format. No server makes or keeps a secret yet.
