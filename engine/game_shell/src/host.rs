@@ -14,7 +14,6 @@ use server::{ServedPack, Server, ServerConfig, ServerError, ShipSettings};
 use transport::loopback::{LoopbackConnection, LoopbackConnector, loopback_listener};
 use transport::tcp::{TcpConnection, TcpServerListener};
 use transport::{ConnectionClosed, Listener, ListenerSet};
-use world_storage::file::write_atomically;
 use world_storage::{DirectoryShipFiles, MemoryShipFiles, ShipFiles, WorldData};
 
 use crate::definition::{GameContent, GameDefinition};
@@ -392,13 +391,10 @@ impl<G: GameDefinition> ServerThread<G> {
                     {
                         last_save = Instant::now();
                         match server.save(&content.registries()) {
-                            // (The files of the ships, then the world file: before the next tick, so that what is written is what was saved.)
+                            // (The private file, the files of the ships, then the world file: before the next tick, so that what is written is
+                            // what was saved.)
                             Ok(save) => {
-                                if let Err(error) = save
-                                    .write_with(server.ship_files_mut(), |bytes| {
-                                        write_atomically(path, bytes)
-                                    })
-                                {
+                                if let Err(error) = save.write(path, server.ship_files_mut()) {
                                     eprintln!("autosave to {} failed: {error}", path.display());
                                 }
                             }

@@ -218,3 +218,18 @@ fn a_generated_secret_is_new_each_time() {
     assert_eq!(secrets.len(), 8);
     assert!(!secrets.contains(&[0; SECRET_LENGTH]));
 }
+
+#[test]
+fn a_secrets_fingerprint_tells_it_apart_and_is_not_made_of_its_bytes() {
+    let fingerprint = |first: u8| WorldSecret::from_bytes(secret_bytes(first)).fingerprint();
+
+    assert_eq!(fingerprint(1), fingerprint(1));
+    assert_ne!(fingerprint(1), fingerprint(2));
+    assert_eq!(
+        fingerprint(1),
+        blake3::derive_key(
+            "voxunami 2026-11-29 materials: fingerprint",
+            &secret_bytes(1)
+        ),
+    );
+}

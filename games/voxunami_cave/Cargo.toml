@@ -40,6 +40,7 @@ world_view.workspace = true
 pack_archive.workspace = true
 
 [dev-dependencies]
+secret_derivation.workspace = true
 pack_archive.workspace = true
 block_models = { workspace = true, features = ["test-support"] }
 server = { workspace = true, features = ["test-support"] }

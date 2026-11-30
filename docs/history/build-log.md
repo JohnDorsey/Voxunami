@@ -2255,3 +2255,13 @@ So moving the planet already cost 1.7 / 2.4 ms before (the near maps hold it), a
 **Checked:** 12 tests and a `compile_fail` test that the secret is not `Clone`, written before the code (8 of the 12 failed on a stub). 15 deliberate breakages, all caught. Two are caught by one test only: one key for both purposes (only the spelled-out format sees it, since no behaviour differs) and a `Clone` on the secret (only the `compile_fail` test).
 
 **Not done:** the secret is not cleared from memory when dropped (`zeroize` is in the lock file but would be a new direct dependency, and no decision asks for it). The test that searches everything sent for the secret needs a server that holds one, so it comes with the private file.
+
+## Procedural materials, step 2: the private file and the records (2026-11-29)
+
+**Built:** `world_storage::PrivateWorld` (secrets, each planet's pinned generator version, a record for each material taken) in `<world>.private`; `engine:secret_fingerprints` in the world file; `WorldSave` writes the private file first and never over one with a secret the world lacks; the game opens it with the world and refuses a world whose file is missing, older or another's, unless told `--without-private-file`. **No world has a secret yet:** nothing starts one until there is a material generator.
+
+**Checked:** tests in `engine/world_storage/tests/private_world.rs`, `games/voxunami_cave/tests/private_file.rs` and the options; among them a search of a recorded join, the world file and the ship files for the secret and a record's word, with the private file as the control that the search finds them.
+
+**Choices made while building, the owner's to overrule:** a private file beside a world that never had materials is refused too (it is some other world's, or what a first save that stopped part way leaves: moving it aside is then right, since that world file names no material); running without the file is offered by every way of running a world (play, serve, screenshot).
+
+**Not covered:** the Unix permission of the private file has a test that does not run on Windows. Parking a ship writes a ship file outside a save, which must write the private file first once ships can hold materials.

@@ -20,6 +20,7 @@ mod fit_orbit;
 mod grid_frame;
 mod hand_over;
 mod moving_grids;
+mod private_world;
 pub mod rail;
 mod ship_file;
 mod ship_files;
@@ -34,6 +35,10 @@ pub use grid_frame::GridFrame;
 #[cfg(any(test, feature = "test-support"))]
 pub use moving_grids::RenumberError;
 pub use moving_grids::{GridStore, GridTerrain, GroupCentre, MovingGrid, ParkedGrid, PilotLogout};
+pub use private_world::{
+    Fingerprint, GeneratorVersion, MaterialGenerator, MaterialOrigin, MaterialRecord, PrivateFile,
+    PrivateFileError, PrivateWorld, WithoutPrivateFile, private_file_beside,
+};
 pub use ship_file::{
     ParsedShip, ShipContents, ShipFileError, ShipFlight, ShipFormat, flight_id, rail_id, ship_id,
     terrain_id,

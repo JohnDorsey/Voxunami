@@ -15,6 +15,8 @@ pub fn play_usage<G: GameDefinition>() -> String {
 Usage: voxunami {command} [options]
   --seed NUMBER                   terrain seed of a new world (default {seed})
   --world FILE                    load this world if it exists, and save to it on exit
+  --without-private-file          run --world without the private file beside it (FILE.private, the secrets
+                                  of its materials), which is otherwise required of a world with materials
   --record FILE                   record what you see, to watch later with `voxunami replay`
   --host [ADDRESS]                also let others join over the network (default port {port})
   --join ADDRESS                  join a game hosted elsewhere instead of starting one
@@ -80,6 +82,8 @@ Usage: voxunami serve {command} [options]
   --listen ADDRESS                where to accept players (default 0.0.0.0:{port})
   --seed NUMBER                   terrain seed of a new world (default {seed})
   --world FILE                    load this world if it exists, and save to it
+  --without-private-file          run --world without the private file beside it (FILE.private, the secrets
+                                  of its materials), which is otherwise required of a world with materials
   --packs DIRECTORY               load the data packs in this folder
   --watch                         read the packs again, and tell the players, when their files change
   --autosave SECONDS              save the world this often (default 60 with --world)
@@ -206,6 +210,8 @@ pub struct PlayOptions {
     pub view: ViewOptions,
     pub seed: u64,
     pub world_file: Option<PathBuf>,
+    /// Run the world without the private file beside it (`--without-private-file`).
+    pub without_private_file: bool,
     pub record: Option<PathBuf>,
     /// Accept players over the network here, as well as the one at this computer.
     pub host: Option<String>,
@@ -230,6 +236,7 @@ impl PlayOptions {
             view: ViewOptions::default(),
             seed: G::default_seed(),
             world_file: None,
+            without_private_file: false,
             record: None,
             host: None,
             join: None,
@@ -361,6 +368,7 @@ pub fn parse_play<G: GameDefinition>(
         match flag.as_str() {
             "--seed" => options.seed = parse_number(&flag, &value(&flag)?)?,
             "--world" => options.world_file = Some(PathBuf::from(value(&flag)?)),
+            "--without-private-file" => options.without_private_file = true,
             "--record" => options.record = Some(PathBuf::from(value(&flag)?)),
             "--host" => options.host = Some(complete_address(&value(&flag)?, "0.0.0.0")),
             "--join" => options.join = Some(complete_address(&value(&flag)?, "127.0.0.1")),
@@ -396,6 +404,9 @@ pub fn parse_play<G: GameDefinition>(
     if options.autosave_seconds.is_some() && options.world_file.is_none() {
         return Err("--autosave needs --world to say where to save".to_owned());
     }
+    if options.without_private_file && options.world_file.is_none() {
+        return Err("--without-private-file needs --world: it is that world's file".to_owned());
+    }
     if options
         .autosave_seconds
         .is_some_and(|seconds| seconds <= 0.0)
@@ -411,6 +422,8 @@ pub struct ServeOptions {
     pub listen: String,
     pub seed: u64,
     pub world_file: Option<PathBuf>,
+    /// Run the world without the private file beside it (`--without-private-file`).
+    pub without_private_file: bool,
     /// A directory of data packs.
     pub packs: Option<PathBuf>,
     /// Read `packs` again by itself when its files change (`--watch`).
@@ -428,6 +441,7 @@ pub fn parse_serve<G: GameDefinition>(
         listen: format!("0.0.0.0:{}", crate::host::DEFAULT_PORT),
         seed: G::default_seed(),
         world_file: None,
+        without_private_file: false,
         packs: None,
         watch: false,
         autosave_seconds: 60.0,
@@ -446,6 +460,7 @@ pub fn parse_serve<G: GameDefinition>(
             "--listen" => options.listen = complete_address(&value(&flag)?, "0.0.0.0"),
             "--seed" => options.seed = parse_number(&flag, &value(&flag)?)?,
             "--world" => options.world_file = Some(PathBuf::from(value(&flag)?)),
+            "--without-private-file" => options.without_private_file = true,
             "--packs" => options.packs = Some(PathBuf::from(value(&flag)?)),
             "--watch" => options.watch = true,
             "--autosave" => {
@@ -477,6 +492,9 @@ pub fn parse_serve<G: GameDefinition>(
             }
             other => return Err(format!("unknown option {other:?}; try --help")),
         }
+    }
+    if options.without_private_file && options.world_file.is_none() {
+        return Err("--without-private-file needs --world: it is that world's file".to_owned());
     }
     // The two distances are a pair: one that does not agree with the other (or with the one it was not given) is refused.
     server::ShipSettings::new(
@@ -640,6 +658,7 @@ mod tests {
                 },
                 seed: 7,
                 world_file: Some(PathBuf::from("w.voxunami")),
+                without_private_file: false,
                 record: Some(PathBuf::from("r.voxreplay")),
                 host: Some("0.0.0.0:4000".to_owned()),
                 join: None,
@@ -809,6 +828,29 @@ mod tests {
     }
 
     #[test]
+    fn running_a_world_without_its_private_file_is_asked_for_and_needs_the_world() {
+        assert!(!play("--world w").without_private_file);
+        assert!(play("--world w --without-private-file").without_private_file);
+        let serve = |text: &str| parse_serve::<ExampleGame>(arguments(text));
+        for (text, expected) in [
+            ("--world w", false),
+            ("--world w --without-private-file", true),
+        ] {
+            let Parsed::Run(options) = serve(text).unwrap() else {
+                panic!("expected options")
+            };
+            assert_eq!(options.without_private_file, expected, "{text}");
+        }
+        let refusals = [
+            parse_play::<ExampleGame>(arguments("--without-private-file")).unwrap_err(),
+            serve("--without-private-file").unwrap_err(),
+        ];
+        for refusal in refusals {
+            assert!(refusal.contains("--world"), "{refusal}");
+        }
+    }
+
+    #[test]
     fn a_dedicated_server_reads_its_options() {
         let parse = |text: &str| parse_serve::<ExampleGame>(arguments(text));
         let Parsed::Run(defaults) = parse("").unwrap() else {
@@ -829,6 +871,7 @@ mod tests {
                 listen: "0.0.0.0:9000".to_owned(),
                 seed: 5,
                 world_file: Some(PathBuf::from("w.voxunami")),
+                without_private_file: false,
                 packs: Some(PathBuf::from("mods")),
                 watch: false,
                 autosave_seconds: 10.0,

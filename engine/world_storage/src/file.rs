@@ -8,6 +8,22 @@ use std::path::Path;
 /// next to it, flushed to disk, and only then renamed over the old file. If anything fails the old
 /// file is untouched.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, Readers::Anyone)
+}
+
+/// As [`write_atomically`], for a file that holds a secret: readable by its owner alone where the system has such a thing (on Windows it has
+/// the permissions of its folder).
+pub(crate) fn write_private_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, Readers::Owner)
+}
+
+#[derive(Clone, Copy)]
+enum Readers {
+    Anyone,
+    Owner,
+}
+
+fn replace(path: &Path, bytes: &[u8], readers: Readers) -> io::Result<()> {
     let file_name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"))?;
@@ -16,7 +32,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = path.with_file_name(temporary_name);
 
     let written = (|| {
-        let mut file = File::create(&temporary)?;
+        let mut file = create_empty(&temporary, readers)?;
         file.write_all(bytes)?;
         file.sync_all()
     })();
@@ -25,6 +41,27 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+fn create_empty(path: &Path, readers: Readers) -> io::Result<File> {
+    match readers {
+        Readers::Anyone => File::create(path),
+        Readers::Owner => {
+            // A file that is there keeps the permissions it was made with, so it is made anew.
+            match fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(path)
+        }
+    }
 }
 
 #[cfg(test)]

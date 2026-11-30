@@ -7,12 +7,76 @@ use std::path::Path;
 use namespaced_id::NamespacedId;
 use replay::RecordingConnection;
 use transport::Connection;
-use world_storage::{DirectoryShipFiles, ParsedWorld, WorldData};
+use world_storage::{DirectoryShipFiles, ParsedWorld, WorldData, private_file_beside};
 
 use crate::definition::GameContent;
 
-/// The world in `path` if the file exists, else a new world with `seed`.
+/// What to do about the private file beside a world file, which holds the secrets of its materials.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrivateFileUse {
+    /// Open it, and refuse a world whose file is missing or is not its own.
+    #[default]
+    Open,
+    /// Leave it alone (`--without-private-file`): no materials are made, and no save writes one.
+    RunWithout,
+}
+
+impl PrivateFileUse {
+    /// What the `--without-private-file` flag of a command line asks for.
+    pub fn from_flag(without: bool) -> Self {
+        if without {
+            Self::RunWithout
+        } else {
+            Self::Open
+        }
+    }
+}
+
+/// The world in `path` if the file exists, else a new world with `seed`, with its private file.
 pub fn open_world<Content: GameContent>(
+    content: &mut Content,
+    path: Option<&Path>,
+    seed: u64,
+) -> Result<WorldData, String> {
+    open_world_with(content, path, seed, PrivateFileUse::Open)
+}
+
+/// As [`open_world`], told what to do about the private file.
+pub fn open_world_with<Content: GameContent>(
+    content: &mut Content,
+    path: Option<&Path>,
+    seed: u64,
+    private_file: PrivateFileUse,
+) -> Result<WorldData, String> {
+    let mut world = read_world(content, path, seed)?;
+    let Some(path) = path else {
+        return Ok(world);
+    };
+    match private_file {
+        PrivateFileUse::RunWithout => world.run_without_private_file(),
+        PrivateFileUse::Open => {
+            let beside = private_file_beside(path);
+            let refused = |why: String| {
+                format!(
+                    "{}: {why} (--without-private-file runs the world without its materials)",
+                    beside.display()
+                )
+            };
+            let bytes = match std::fs::read(&beside) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(refused(error.to_string())),
+            };
+            world
+                .open_private_file(bytes.as_deref())
+                .map_err(|error| refused(error.to_string()))?;
+        }
+    }
+    Ok(world)
+}
+
+/// The world file alone.
+fn read_world<Content: GameContent>(
     content: &mut Content,
     path: Option<&Path>,
     seed: u64,
@@ -37,8 +101,8 @@ pub fn open_world<Content: GameContent>(
     Ok(world)
 }
 
-/// Saves the world to `path`, and the files of its ships to the folder beside it: the files first and the world file last, so that
-/// whatever happens there is a world that can be read.
+/// Saves the world to `path`, its private file beside it if it has materials, and the files of its ships to the folder beside it: the
+/// private file first and the world file last, so that whatever happens there is a world that can be read.
 pub fn save_world<Content: GameContent>(
     content: &Content,
     world: &mut WorldData,

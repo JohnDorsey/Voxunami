@@ -24,7 +24,9 @@ use crate::client_commands::{PaintRequest, is_client_command};
 use crate::client_plugin::MouseButton as GameButton;
 use crate::command_entry::{CommandEntry, opens_a_command};
 use crate::definition::GameDefinition;
-use crate::files::{open_recording, open_world, record_connection, recorded_game, save_world};
+use crate::files::{
+    PrivateFileUse, open_recording, open_world_with, record_connection, recorded_game, save_world,
+};
 use crate::following::{GridFollower, PoseFollower, TickClock, TurnFollower, turned_toward};
 use crate::host::{Autosave, HostSettings, ServerThread, connect_to, listen_on};
 use crate::options::{PlayOptions, ReplayOptions, ViewOptions};
@@ -60,7 +62,12 @@ pub fn play<G: GameDefinition>(options: PlayOptions) -> Result<(), String> {
         Some(address) => (Box::new(connect_to(address)?), None),
         None => {
             let mut content = crate::packs::content_with_packs::<G>(options.packs.as_deref())?;
-            let world = open_world(&mut content, options.world_file.as_deref(), options.seed)?;
+            let world = open_world_with(
+                &mut content,
+                options.world_file.as_deref(),
+                options.seed,
+                PrivateFileUse::from_flag(options.without_private_file),
+            )?;
             let mut settings = HostSettings::local(view.view_radius);
             if let Some(address) = &options.host {
                 settings.network = Some(Box::new(listen_on(address)?));

@@ -7,7 +7,7 @@ use std::time::Duration;
 use transport::tcp::TcpServerListener;
 
 use crate::definition::GameDefinition;
-use crate::files::{open_world, save_world};
+use crate::files::{PrivateFileUse, open_world_with, save_world};
 use crate::host::{Autosave, HostSettings, ServerThread, listen_on};
 use crate::options::ServeOptions;
 
@@ -29,7 +29,12 @@ pub fn serve_until<G: GameDefinition>(
     stop: &AtomicBool,
 ) -> Result<(), String> {
     let mut content = crate::packs::content_with_packs::<G>(options.packs.as_deref())?;
-    let world = open_world(&mut content, options.world_file.as_deref(), options.seed)?;
+    let world = open_world_with(
+        &mut content,
+        options.world_file.as_deref(),
+        options.seed,
+        PrivateFileUse::from_flag(options.without_private_file),
+    )?;
     let mut settings = HostSettings::local(options.view_radius);
     settings.ships = options.ships;
     settings.packs = options.packs.clone();
@@ -78,6 +83,7 @@ mod tests {
             listen: "127.0.0.1:0".to_owned(),
             seed: 1,
             world_file: Some(world_file.clone()),
+            without_private_file: false,
             packs: None,
             watch: false,
             autosave_seconds: 3600.0,

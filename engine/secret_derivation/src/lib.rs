@@ -7,6 +7,7 @@
 //! ```text
 //! id key          = derive_key("voxunami 2026-11-29 materials: id key", secret)
 //! property key    = derive_key("voxunami 2026-11-29 materials: property key", secret)
+//! fingerprint     = derive_key("voxunami 2026-11-29 materials: fingerprint", secret)    (kept in the world file)
 //! material id     = PACK:m + hex(first 16 bytes of keyed_hash(id key, generator, planet, slot))
 //! derived value   = keyed_hash(property key, material id)                   (never handed out)
 //! one draw        = keyed_hash(derived value, kind, name)                   (kind 1 a property, 2 a visible trait)
@@ -33,6 +34,7 @@ pub const SECRET_LENGTH: usize = 32;
 /// What a key is for (BLAKE3's context strings).
 const ID_KEY_PURPOSE: &str = "voxunami 2026-11-29 materials: id key";
 const PROPERTY_KEY_PURPOSE: &str = "voxunami 2026-11-29 materials: property key";
+const FINGERPRINT_PURPOSE: &str = "voxunami 2026-11-29 materials: fingerprint";
 
 /// How many bytes of the hash are in a material's id: 128 bits, so that two materials do not share one.
 const ID_BYTES: usize = 16;
@@ -56,6 +58,12 @@ impl WorldSecret {
     /// The bytes, for the private file beside the world and for nothing else.
     pub fn bytes_for_the_private_file(&self) -> [u8; SECRET_LENGTH] {
         self.0
+    }
+
+    /// A number that tells this secret from others and cannot be run backwards to it: a world file holds it, so that a private file that is
+    /// missing or belongs to another world is noticed.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        blake3::derive_key(FINGERPRINT_PURPOSE, &self.0)
     }
 
     /// The keys the materials of the world are made with.

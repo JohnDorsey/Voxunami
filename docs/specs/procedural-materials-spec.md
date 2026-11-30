@@ -1,4 +1,4 @@
-# Procedural materials (decided by the owner, 2026-11-26 to 2026-11-29; only the derivation is built, section 10)
+# Procedural materials (decided by the owner, 2026-11-26 to 2026-11-29; the derivation, the private file and the records are built, section 10)
 
 What materials made for each planet are, who knows what about them, and what is kept. Sections 1 to 7 are **decided**. Section 8 is what the decisions mean for the engine. Section 9 is **not decided**. How this was reached, with the reasoning and the measurements, is `procedural-materials-discussion.md`; the research on secrets is `seed-secrecy-survey.md`.
 
@@ -49,7 +49,8 @@ A material is a block with a string id. It has **one seed: its id**.
 - **Kept permanently:** the world's secrets, the generators' code and the textures they blend, and a record of each material that has been taken: where it came from, its terrain traits, the generator version, which secret made it, who found it and the name they gave it.
 - A material is **recorded the first time its id enters saved data** (an edited brick, a ship, a held thing) **or a property of it is told** to anyone. An id cannot be turned back into a planet, so without the record its properties could not be worked out again.
 - A planet's slot that has a record keeps the record's id.
-- **The secrets and the records are in a private file beside the world file**, not in it, so a copy of the world gives away neither a secret nor which planet each material came from.
+- **The secrets and the records are in a private file beside the world file**, not in it, so a copy of the world gives away neither a secret nor which planet each material came from. The world file holds a **fingerprint** of each secret, worked out one way, so that a private file that is missing or another world's is noticed.
+- **A world opened without its private file is refused**, unless the program is told to run without it: then its materials are unknown blocks, preserved, none is made, and no new secret takes the old one's place.
 - **The first player to pick a material up names it** and is recorded as its finder. A name is checked like a nickname, an operator may change it, and the finder chooses whether to be shown.
 - A hint about a material's origin is coarse, and the same every time it is asked.
 - **Not kept:** properties. A large server running for decades may discover billions of materials.
@@ -97,7 +98,6 @@ None of these is built. Facts about today's code were read there; the rest is my
 | Need | Today |
 |---|---|
 | Block properties that stay on the server | a block's definition is sent with every property it sets (`BlockDefinition::encode`) |
-| A private file beside the world, for the secrets and the records | a world is one file and its ship files; the description sent to each client holds the seed and the recipes |
 | Blocks made while the world runs, and a client's block table that grows | block definitions reach a client in one package, sent whole |
 | Room for billions of material names | a registry holds every name in memory, removes none and is listed whole to each client; each ship file lists the whole registry (`ShipFormat`); its numbers are 32 bits |
 | Messages for material sets and discovered properties (a change to the wire) | none |
@@ -112,15 +112,6 @@ The time a client takes to draw a planet's textures has not been measured.
 
 The right column is **my proposal** only.
 
-**Needed before the material record is built:**
-
-| Question | Proposal |
-|---|---|
-| How a server knows that the private file is missing or is another world's, when the records are in that file | the world file holds a fingerprint of the secret, worked out one way, which gives nothing of it away (a change to the world file's format) |
-| What happens to a world opened without its private file, such as a copy given to a player | the server refuses to start unless told to run without it; then the materials are unknown blocks, preserved, none is made, and no new secret takes the old one's place |
-
-**Needed later:**
-
 | Question | Proposal |
 |---|---|
 | Where material ids and finders' names are kept, at scale | each saved file lists only the ids it uses (a ship's or a planet's file; a level's terrain by region, once regions are saved apart); a finder's name is in the material's record; numbers in memory are given out as files load and used again |
@@ -128,4 +119,6 @@ The right column is **my proposal** only.
 
 ## 10. As built
 
-- **The derivation (2026-11-29):** `engine/secret_derivation`. Its documentation spells out the bytes, which are from now on a file format. No server makes or keeps a secret yet.
+- **The derivation (2026-11-29):** `engine/secret_derivation`. Its documentation spells out the bytes, which are from now on a file format.
+- **The private file, the records and the fingerprints (2026-11-29):** `engine/world_storage` (`private_world.rs`; the bytes are in `world-file-format.md`), `--without-private-file`, and a test that searches what a client is sent and every file but the private one for the secret.
+- **What is not built, so that no world has a secret yet:** nothing starts one, there is no command that changes a secret after a leak, and a record has no finder or name. **Before the first material is placed:** a ship put away while the server runs writes its file at once, so the private file must be written before it, not only at a save.
