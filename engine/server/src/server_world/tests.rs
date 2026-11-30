@@ -2993,3 +2993,97 @@ fn a_ship_that_nothing_generates_still_reads_its_default_and_its_stored_bricks_o
     let (brick, _) = at.split();
     assert!(world.edits[&(ship, brick)].created);
 }
+
+// ---- a whole brick at once: what the colliders of a body read (it must be what reading the voxels one at a time gives) ----
+
+/// The voxels of a brick, each with its place in the brick.
+fn voxels_of(brick: BrickCoordinate) -> impl Iterator<Item = (VoxelCoordinate, LocalVoxelIndex)> {
+    LocalVoxelIndex::all().map(move |local| {
+        let voxel = VoxelCoordinate::new(
+            brick.x() * 32 + i128::from(local.x()),
+            brick.y() * 32 + i128::from(local.y()),
+            brick.z() * 32 + i128::from(local.z()),
+        );
+        assert_eq!(voxel.split(), (brick, local));
+        (voxel, local)
+    })
+}
+
+/// Whether the brick holds what reading each voxel of the grid gives.
+fn assert_the_brick_is_the_voxels(
+    world: &mut ServerWorld,
+    grid: GridId,
+    channel: ChannelIndex,
+    coordinate: BrickCoordinate,
+    brick: &Brick,
+) {
+    for (voxel, local) in voxels_of(coordinate) {
+        let one_by_one = world.grid(grid).unwrap().get(channel, voxel).unwrap();
+        assert_eq!(brick.get(channel, local), one_by_one, "{grid:?} {voxel:?}");
+    }
+}
+
+#[test]
+fn a_brick_of_the_terrain_holds_what_reading_its_voxels_gives_edited_or_not() {
+    let (mut world, channel, calls) = counting_world();
+    let level = LevelIndex::MAIN;
+    let edited = BrickCoordinate::new(0, 0, 0);
+    let at = VoxelCoordinate::new(5, 20, 7);
+    assert!(
+        world
+            .grid(GridId::root(level))
+            .unwrap()
+            .set(channel, at, 1)
+            .unwrap()
+    );
+    for coordinate in [
+        edited,
+        BrickCoordinate::new(1, 0, 0),
+        BrickCoordinate::new(-3, -2, 5),
+    ] {
+        let brick = world.terrain_brick(level, coordinate).unwrap();
+        assert_the_brick_is_the_voxels(
+            &mut world,
+            GridId::root(level),
+            channel,
+            coordinate,
+            &brick,
+        );
+    }
+    // The edit is in the brick that was read.
+    let brick = world.terrain_brick(level, edited).unwrap();
+    assert_eq!(brick.get(channel, at.split().1), 1);
+    // Each brick was made once, whether it was asked for whole or a voxel at a time.
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert!(matches!(
+        world.terrain_brick(LevelIndex::new(1), edited),
+        Err(AccessError::NoSuchLevel(_))
+    ));
+}
+
+#[test]
+fn a_brick_of_a_ship_holds_what_reading_its_voxels_gives_stored_made_or_neither() {
+    // A planet: a stored brick, one its generator makes, and one outside its extent.
+    let (mut world, planet, channel, _) = world_with_a_planet();
+    let at = VoxelCoordinate::new(5, 20, 7);
+    assert!(world.grid(planet).unwrap().set(channel, at, 1).unwrap());
+    // A ship with no terrain: a stored brick and one where nothing was put.
+    let ship = world
+        .create_grid(LevelIndex::MAIN, GridPose::identity())
+        .unwrap();
+    assert!(world.grid(ship).unwrap().set(channel, at, 1).unwrap());
+    for (grid, coordinate) in [
+        (planet, BrickCoordinate::new(0, 0, 0)),
+        (planet, BrickCoordinate::new(1, -1, 0)),
+        (planet, BrickCoordinate::new(40, 0, 0)),
+        (ship, BrickCoordinate::new(0, 0, 0)),
+        (ship, BrickCoordinate::new(0, -1, 0)),
+    ] {
+        let brick = world.moving_brick(grid, coordinate).unwrap();
+        assert_the_brick_is_the_voxels(&mut world, grid, channel, coordinate, &brick);
+    }
+    assert!(matches!(
+        world.moving_brick(GridId::new(999), BrickCoordinate::ORIGIN),
+        Err(AccessError::NoSuchGrid(_))
+    ));
+}

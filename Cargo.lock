@@ -423,6 +423,7 @@ dependencies = [
  "libm",
  "proptest",
  "region_octree",
+ "rustc-hash 2.1.3",
  "voxel_space",
 ]
 
@@ -995,6 +996,7 @@ dependencies = [
  "server",
  "terrain",
  "thiserror 2.0.21",
+ "thread-priority",
  "transport",
  "ui",
  "voxel_grid",
@@ -2722,6 +2724,7 @@ dependencies = [
  "pollster",
  "proptest",
  "region_octree",
+ "rustc-hash 2.1.3",
  "thiserror 2.0.21",
  "voxel_grid",
  "voxel_meshing",
@@ -3231,6 +3234,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "thread-priority"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d2e834949be5111506bb252643498af1514f600d9e1dceedaa42afae155b67f"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+ "log",
+ "rustversion",
+ "windows",
 ]
 
 [[package]]
@@ -4254,6 +4271,7 @@ dependencies = [
  "content_registry",
  "proptest",
  "region_octree",
+ "rustc-hash 2.1.3",
  "terrain",
  "voxel_grid",
  "voxel_meshing",

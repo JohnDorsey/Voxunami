@@ -2848,3 +2848,21 @@ The owner asked that hinges couple only with hinges and never become balls, and 
 ## The map's keys and frame rate (2026-11-26)
 
 The owner flew with the map up and found it took the rocket's keys, and ran at 8 fps zoomed out. A map takes no key now (the mouse turns it, the wheel zooms: it never had zoomed while the mouse was captured). The frame rate: a box eight times what was seen (74,355 cubes), swap planning of 80 to 90 ms a frame, 4,000 bricks at every zoom, every face drawn. Bricks only very close in and in a smaller ball, cells twice as large, a fitted box, a cut chosen again only across a node, faces that look away left out. Integrated GPU zoomed out: 92 ms to 8 to 10. Spec 9s.
+
+## The Thanksgiving demo's speedups, the first group (2026-11-29, branch `worktree-demo-speedups`)
+
+From the write-up on the branch `thanksgiving-demo`, in its numbering: 22 colliders read each brick once, 15 far terrain meshed by rows of bits, 16 bricks read in bulk, 5 and 6 the swap planner does less and hashes with FxHash, 18 the renderer wastes less a frame, 1, 2 and 3 the brick mesher's threads are kept fed, the drawing and server-tick threads run above normal (Windows only, through the `thread-priority` crate: the owner chose it over two kernel32 calls of our own under `#[allow(unsafe_code)]`) and 128 new cubes go on the screen in an update. Only these: not the terrain generation, the renderer's shaders, the idle view or the build settings. Each gives the same output, held by the demo's differential tests and by some added where it had none (brick reads against voxel reads, the planner against a copy of the old one, the shared merge against a copy of the old one, the job feed).
+
+Measured without a window (Ryzen 5 7600X, RTX 3090, 1280x720, release, view radius 12, frames paced at 60 a second), medians of three runs of each, alternated, against `main` at f4a98ac. A place has arrived when the terrain and every planet's view are settled and nothing but poses changed for 2 s; both drew the same number of quads at every arrival.
+
+| Cave | `main` | with these |
+|---|---|---|
+| World load (to a loaded view, and 60 frames) | 9.4 s | 8.2 s |
+| Teleport across the planet (latitude 70, longitude 120) | 13.7 s | 7.1 s |
+| late frames while it arrives, and the worst | 483 of 519, 145 ms | 36 of 371, 105 ms |
+| Teleport back over the pole | 6.8 s | 4.9 s |
+| late frames while it arrives | 67 of 349 | 5 of 261 |
+| Main-thread time a frame: standing, turning, flying, flying fast | 6.7, 6.5, 9.2, 12.5 ms | 5.5, 5.5, 6.8, 8.3 ms |
+| late frames of 600, flying fast | 202 | 39 |
+
+Not run: Linux, and the integrated adapter (its driver has been resetting since 2026-11-28). A trap in measuring this: a planet has views of its own, so a program that watches only the terrain mesher's jobs calls a teleport on a planet over while it is still being drawn.
