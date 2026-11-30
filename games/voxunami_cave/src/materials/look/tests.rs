@@ -130,7 +130,7 @@ fn the_pictures_of_three_materials_are_pinned() {
         .collect();
     assert_eq!(
         hashes,
-        ["d6efbdfb77a29088", "71441ed6ebf65250", "af2ea1af5bccc067"]
+        ["ef2fa34f87bf649c", "fa403ab5d0e13653", "f84cb16a12e10b9c"]
     );
 }
 
@@ -196,14 +196,14 @@ fn with_no_intensity_a_channel_is_the_middle_of_its_range_raised_to_its_exponent
         };
         let expected = libm::pow(0.5, number(exponent));
         for (low, high) in [(0, 0), (60_000, -60_000), (-65_536, -65_536)] {
-            let found = number(channel.value(low, high));
+            let found = number(channel.value(low, high, Raised::Value));
             assert!((found - expected).abs() < 2e-4, "{found} and {expected}");
         }
     }
 }
 
 #[test]
-fn the_exponent_works_on_what_the_noise_made_between_the_minimum_and_the_maximum() {
+fn raising_the_value_works_on_what_the_noise_made_between_the_minimum_and_the_maximum() {
     // Not on the noise before it is put in its range: with the range a single value, the result is that value to the power.
     for (value, exponent) in [
         (ONE / 4, ONE / 2),
@@ -217,8 +217,52 @@ fn the_exponent_works_on_what_the_noise_made_between_the_minimum_and_the_maximum
             ..flat(value)
         };
         let expected = libm::pow(number(value), number(exponent));
-        let found = number(channel.value(40_000, -20_000));
+        let found = number(channel.value(40_000, -20_000, Raised::Value));
         assert!((found - expected).abs() < 2e-4, "{found} and {expected}");
+    }
+}
+
+#[test]
+fn the_exponent_of_brightness_acts_on_the_noise_and_those_of_hue_and_saturation_on_the_result() {
+    // The same numbers in all three, and no noise: half way from a fifth to four fifths, with an exponent of two.
+    let channel = Channel {
+        minimum: ONE / 5,
+        maximum: ONE * 4 / 5,
+        low_intensity: 0,
+        high_intensity: 0,
+        exponent: ONE * 2,
+    };
+    let mut look = Look::of(&material(7));
+    look.parameters = Parameters {
+        hue: channel,
+        saturation: channel,
+        brightness: channel,
+    };
+    // Hue and saturation: (0.2 + 0.6 * 0.5)^2. Brightness: 0.2 + 0.6 * 0.5^2.
+    for (which, expected) in [(0, 0.25), (1, 0.25), (2, 0.35)] {
+        for value in look.channel_values(which) {
+            let found = number(value);
+            assert!(
+                (found - expected).abs() < 2e-4,
+                "channel {which}: {found} and {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_brightness_of_a_material_never_leaves_its_minimum_and_maximum() {
+    for n in 0..200 {
+        let look = Look::of(&material(n));
+        let Channel {
+            minimum, maximum, ..
+        } = look.parameters.brightness;
+        for value in look.channel_values(2) {
+            assert!(
+                (minimum..=maximum).contains(&value),
+                "material {n}: {value} not in {minimum}..={maximum}"
+            );
+        }
     }
 }
 
@@ -231,28 +275,42 @@ fn each_frequency_moves_a_channel_by_its_own_intensity() {
         high_intensity: 0,
         exponent: ONE,
     };
-    let middle = base.value(20_000, 20_000);
+    let middle = base.value(20_000, 20_000, Raised::Value);
     assert_eq!(middle, ONE / 2);
     let low = Channel {
         low_intensity: ONE,
         ..base
     };
-    assert!(low.value(20_000, 0) > middle && low.value(-20_000, 0) < middle);
-    assert_eq!(low.value(0, 30_000), middle, "the high noise is not heard");
+    assert!(
+        low.value(20_000, 0, Raised::Value) > middle
+            && low.value(-20_000, 0, Raised::Value) < middle
+    );
+    assert_eq!(
+        low.value(0, 30_000, Raised::Value),
+        middle,
+        "the high noise is not heard"
+    );
     let high = Channel {
         high_intensity: ONE,
         ..base
     };
-    assert!(high.value(0, 20_000) > middle && high.value(0, -20_000) < middle);
-    assert_eq!(high.value(30_000, 0), middle, "the low noise is not heard");
+    assert!(
+        high.value(0, 20_000, Raised::Value) > middle
+            && high.value(0, -20_000, Raised::Value) < middle
+    );
+    assert_eq!(
+        high.value(30_000, 0, Raised::Value),
+        middle,
+        "the low noise is not heard"
+    );
     // Half the intensity moves it half as far.
     let half = Channel {
         low_intensity: ONE / 2,
         ..base
     };
     let (moved, half_moved) = (
-        low.value(20_000, 0) - middle,
-        half.value(20_000, 0) - middle,
+        low.value(20_000, 0, Raised::Value) - middle,
+        half.value(20_000, 0, Raised::Value) - middle,
     );
     assert!(
         (moved / 2).abs_diff(half_moved) <= 4,
@@ -273,10 +331,31 @@ proptest! {
             high_intensity: high,
             exponent,
         };
-        let value = number(channel.value(low_noise, high_noise));
+        let value = number(channel.value(low_noise, high_noise, Raised::Value));
         let least = libm::pow(number(a.min(b)), number(exponent));
         let most = libm::pow(number(a.max(b)), number(exponent));
         prop_assert!(value >= least - 2e-4 && value <= most + 2e-4, "{} not in {}..{}", value, least, most);
+    }
+
+    #[test]
+    fn raising_the_share_keeps_a_channel_between_its_minimum_and_its_maximum(
+        a in 0..=ONE, b in 0..=ONE, low in 0..=ONE, high in 0..=ONE, exponent in ONE / 4..=ONE * 4,
+        low_noise in -(ONE as i64)..=ONE as i64, high_noise in -(ONE as i64)..=ONE as i64,
+    ) {
+        let channel = Channel {
+            minimum: a.min(b),
+            maximum: a.max(b),
+            low_intensity: low,
+            high_intensity: high,
+            exponent,
+        };
+        let value = channel.value(low_noise, high_noise, Raised::Share);
+        prop_assert!((a.min(b)..=a.max(b)).contains(&value), "{} not in {}..={}", value, a.min(b), a.max(b));
+        // The share of the way that the noise gives, from the sum of the two noises, is what is raised.
+        let sum = number(low) * low_noise as f64 / f64::from(ONE) + number(high) * high_noise as f64 / f64::from(ONE);
+        let share = libm::pow((0.5 + sum).clamp(0.0, 1.0), number(exponent));
+        let expected = number(a.min(b)) + (number(a.max(b)) - number(a.min(b))) * share;
+        prop_assert!((number(value) - expected).abs() < 5e-4, "{} and {}", number(value), expected);
     }
 
     #[test]

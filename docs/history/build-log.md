@@ -2279,3 +2279,9 @@ So moving the planet already cost 1.7 / 2.4 ms before (the near maps hold it), a
 **Mutation experiments:** 21 deliberate breakages, all caught.
 
 **Pins moved, each for a known cause:** the golden session's stream is 32 bytes longer (the reply to an unknown command lists the new one; the old pins passed with the plugin left out), `play.rs`'s expected reply has the command, and the block table has one more holder (`table_reads.rs`). The saved world's hash did not move.
+
+## Procedural materials: the exponent of brightness works before the minimum and maximum (2026-11-30)
+
+**Built:** the owner's change to the prototype generator, for brightness only (`Raised` in `materials/look.rs`): `minimum + (maximum - minimum) * t ^ exponent`, so the brightness of a material stays between its minimum and maximum. Hue and saturation are as they were. Every material looks different where its exponent of brightness is not 1.
+
+**Checked:** two new tests failed on the old code and pass now, and a property test of the new order; the three pinned pictures were pinned anew. **Measured:** of 20,000 ids, nearly black pictures 11.2% before and 2.7% after, dim ones 24.8% and 15.6%.

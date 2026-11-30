@@ -9,10 +9,12 @@
 //! | minimum, maximum | 0 to 1 | the noise moves the channel between these and never past them |
 //! | low frequency intensity | 0 to 1 | how far noise of [`LOW_CELLS`] cells across a face moves it |
 //! | high frequency intensity | 0 to 1 | how far noise of [`HIGH_CELLS`] cells across a face moves it |
-//! | exponent | 0.25 to 4, evenly in its logarithm | the channel is what the noise made, raised to it |
+//! | exponent | 0.25 to 4, evenly in its logarithm | post-processing of what the noise made, raised to it (see below) |
 //!
-//! With the noise `low` and `high` each from -1 to 1: `t = 1/2 + low_intensity * low + high_intensity * high`, held between 0 and 1; then
-//! `value = (minimum + (maximum - minimum) * t) ^ exponent`. At the pixels of a face nine in ten values of either noise are within about
+//! With the noise `low` and `high` each from -1 to 1: `t = 1/2 + low_intensity * low + high_intensity * high`, held between 0 and 1. Then,
+//! for hue and saturation, `value = (minimum + (maximum - minimum) * t) ^ exponent`, and for brightness
+//! `value = minimum + (maximum - minimum) * t ^ exponent` (the owner, 2026-11-30), so that the minimum and maximum of brightness are its
+//! limits whatever the exponent ([`Raised`]). At the pixels of a face nine in ten values of either noise are within about
 //! half of nothing (measured over 2,000 materials: -0.51 to 0.51 low, -0.46 to 0.46 high), so one frequency at full intensity takes about
 //! the whole of the range, and two together reach its ends and stay there in places.
 //!
@@ -66,19 +68,32 @@ pub struct Channel {
     pub exponent: u32,
 }
 
+/// What a channel's exponent is applied to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Raised {
+    /// The share of the way from the minimum to the maximum that the noise gives, so that those two stay the limits of the channel
+    /// (brightness).
+    Share,
+    /// The value between the minimum and the maximum (hue and saturation).
+    Value,
+}
+
 impl Channel {
     /// The channel where the two noises are `low` and `high` (from -[`ONE`] to [`ONE`]).
-    fn value(&self, low: i64, high: i64) -> u32 {
+    fn value(&self, low: i64, high: i64, raised: Raised) -> u32 {
         let one = i64::from(ONE);
         let sum =
             (i64::from(self.low_intensity) * low + i64::from(self.high_intensity) * high) >> 16;
-        let share = (one / 2 + sum).clamp(0, one);
-        let range = i64::from(self.maximum) - i64::from(self.minimum);
-        let between = i64::from(self.minimum) + ((range * share) >> 16);
-        power(
-            u32::try_from(between).expect("between a minimum and a maximum"),
-            self.exponent,
-        )
+        let share = u32::try_from((one / 2 + sum).clamp(0, one)).expect("from none to one");
+        let between = |share: u32| {
+            let range = i64::from(self.maximum) - i64::from(self.minimum);
+            let value = i64::from(self.minimum) + ((range * i64::from(share)) >> 16);
+            u32::try_from(value).expect("between a minimum and a maximum")
+        };
+        match raised {
+            Raised::Share => between(power(share, self.exponent)),
+            Raised::Value => power(between(share), self.exponent),
+        }
     }
 }
 
@@ -138,10 +153,10 @@ impl Look {
 
     /// The values of the channel numbered `which` (hue, saturation, brightness), pixel after pixel, row after row.
     fn channel_values(&self, which: usize) -> Vec<u32> {
-        let channel = [
-            self.parameters.hue,
-            self.parameters.saturation,
-            self.parameters.brightness,
+        let (channel, raised) = [
+            (self.parameters.hue, Raised::Value),
+            (self.parameters.saturation, Raised::Value),
+            (self.parameters.brightness, Raised::Share),
         ][which];
         let (low, high) = self.gradients[which].split_at((LOW_CELLS * LOW_CELLS) as usize);
         // The middle of a pixel, in cells.
@@ -155,6 +170,7 @@ impl Look {
                 channel.value(
                     stretched(x, y, LOW_CELLS, low),
                     stretched(x, y, HIGH_CELLS, high),
+                    raised,
                 )
             })
             .collect()
