@@ -23,7 +23,7 @@ use crate::event::{
 use crate::forms::{UiAction, UiClose, UiResponse};
 use crate::hole::{HoleAnswer, HoleRequest};
 use crate::perm_command::{self, PERM_COMMAND};
-use crate::permission::{Actor, Permissions, Roots};
+use crate::permission::{Actor, Ops, Permissions, Roots};
 use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
@@ -68,7 +68,6 @@ impl PluginHost {
         plugins: Vec<Box<dyn Plugin>>,
         world: &WorldData,
     ) -> Result<Self, RegistrationError> {
-        let permissions = Permissions::read(world.opaque_sections());
         let sequence = registration_order(&plugins)?;
         let mut builder = Builder::default();
         builder.define_engine_events();
@@ -79,10 +78,7 @@ impl PluginHost {
         }
         Ok(Self {
             registry: finish(builder)?,
-            queue: Queue {
-                permissions,
-                ..Queue::default()
-            },
+            queue: Queue::default(),
             tick: Tick::ZERO,
             prepared: false,
         })
@@ -91,6 +87,12 @@ impl PluginHost {
     /// The same, with these roots. Without them nobody is root.
     pub fn with_roots(mut self, roots: Roots) -> Self {
         self.queue.permissions.set_roots(roots);
+        self
+    }
+
+    /// The same, with these ops. Without them nobody is an op.
+    pub fn with_ops(mut self, ops: Ops) -> Self {
+        self.queue.permissions.set_ops(ops);
         self
     }
 
@@ -870,7 +872,6 @@ impl GameLogic for PluginHost {
             .iter()
             .flat_map(|entry| (entry.write)())
             .collect();
-        sections.extend(self.queue.permissions.section());
         sections.sort_by(|first, second| first.identifier.cmp(&second.identifier));
         sections
     }

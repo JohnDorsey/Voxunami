@@ -10,7 +10,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use plugin_host::{Plugin, PluginHost, Roots};
+use plugin_host::{Ops, Plugin, PluginHost, Roots};
 use protocol::PlayerKey;
 use server::{FarShipSettings, Server, ServerConfig, ServerError, ShipSettings};
 use transport::loopback::{LoopbackConnection, LoopbackConnector, loopback_listener};
@@ -20,6 +20,7 @@ use world_storage::file::write_atomically;
 use world_storage::{DirectoryShipFiles, MemoryShipFiles, ShipFiles, WorldData};
 
 use crate::definition::{GameContent, GameDefinition};
+use crate::key_lists::{ops_file, ops_kept_in};
 
 /// How far beyond the drawn distance a client watches, so every drawn brick has its neighbours.
 pub const WATCH_MARGIN_BRICKS: i128 = 2;
@@ -57,11 +58,12 @@ fn server_config<G: GameDefinition>(
     config
 }
 
-/// Who can reach a server, which decides what it takes on trust.
+/// Who can reach a server, which decides what it takes on trust, and who may do what with it.
 struct Reach {
     /// Challenges from a counter, so that a session is the same every time: only for clients in this process.
     counted_challenges: bool,
     roots: Roots,
+    ops: Ops,
 }
 
 impl Reach {
@@ -70,6 +72,7 @@ impl Reach {
         Self {
             counted_challenges: true,
             roots: Roots::everyone(),
+            ops: Ops::none(),
         }
     }
 }
@@ -95,7 +98,8 @@ fn new_server<G: GameDefinition>(
     // the game that its tests find, not a condition to recover from.
     let logic = PluginHost::new(plugins, &world)
         .unwrap_or_else(|error| panic!("the plugins of {} cannot be registered: {error}", G::id()))
-        .with_roots(reach.roots);
+        .with_roots(reach.roots)
+        .with_ops(reach.ops);
     // Every message the plugins declare is tested on its samples before a client can send one.
     if let Err(errors) = logic.check_messages() {
         panic!("a message of {} does not round-trip: {errors:#?}", G::id());
@@ -186,6 +190,7 @@ pub fn build_server_with_roots<G: GameDefinition>(
         Reach {
             counted_challenges: true,
             roots,
+            ops: Ops::none(),
         },
     )?;
     Ok((server, connector))
@@ -262,8 +267,8 @@ pub struct HostSettings {
     /// Where players on other machines connect, if anywhere.
     pub network: Option<Box<dyn Listener>>,
     /// The file the world is kept in, if it is kept in one. The files of its ships are in the folder beside it, and an autosave
-    /// writes there.
-    pub world_file: Option<PathBuf>,
+    /// writes there. Said with [`HostSettings::keep_world_and_ops`], so that no world is kept without its ops.
+    world_file: Option<PathBuf>,
     pub autosave: Option<Autosave>,
     /// Print a line when a player joins or leaves.
     pub announce_players: bool,
@@ -272,6 +277,8 @@ pub struct HostSettings {
     pub ships: ShipSettings,
     /// Who is root. Nobody, unless said: a server that others can reach must not make a root of whoever comes.
     pub roots: Roots,
+    /// Who is an op. Nobody, unless said or read from a list ([`HostSettings::keep_world_and_ops`]).
+    pub ops: Ops,
 }
 
 impl HostSettings {
@@ -285,7 +292,23 @@ impl HostSettings {
             announce_players: false,
             ships: ShipSettings::default(),
             roots: Roots::nobody(),
+            ops: Ops::none(),
         }
+    }
+
+    /// Keeps the world in `world_file`, if one is named, and reads the ops from their list, where every change to them is
+    /// then written: `ops_list`, or the file beside the world file under its name with `.ops` after it. With neither, the ops
+    /// last as long as the server. The error is why the list could not be read.
+    pub fn keep_world_and_ops(
+        &mut self,
+        world_file: Option<PathBuf>,
+        ops_list: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if let Some(list) = ops_file(world_file.as_deref(), ops_list) {
+            self.ops = ops_kept_in(list)?;
+        }
+        self.world_file = world_file;
+        Ok(())
     }
 
     /// A server started by the player at this computer, who is this key: they are root and nobody else is, whether or not
@@ -402,6 +425,7 @@ impl<G: GameDefinition> ServerThread<G> {
             Reach {
                 counted_challenges: false,
                 roots: settings.roots,
+                ops: settings.ops,
             },
         )?;
         let (console, typed) = channel::<ConsoleLine>();

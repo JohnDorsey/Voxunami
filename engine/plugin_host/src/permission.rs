@@ -1,18 +1,16 @@
 //! Who may use which command (scripting-spec.md sections 6 and 7): an actor, the root keys, the group of ops, and the check.
 //!
 //! A command says whom it is for until an administrator says otherwise ([`crate::CommandSpec::default_access`]): everyone
-//! (the default), the ops, or nobody. Root may use everything, as the console may. Which keys are root is for the program that
-//! runs the server to say ([`Roots`]); who is an op is part of the world and saved with it.
+//! (the default), the ops, or nobody. Root may use everything, as the console may. Which keys are root and which are ops is for
+//! the program that runs the server to say ([`Roots`], [`Ops`]) and to keep ([`ListKeeper`]). Neither is part of the world: a
+//! world that someone else made says nothing of who may do what with the server that runs it.
 //!
 //! Groups, grants and the two layers of rules are not here yet (phase 4b).
 
 use std::collections::BTreeSet;
 use std::fmt;
 
-use binary_codec::{ByteReader, ByteWriter, DecodeError};
-use namespaced_id::NamespacedId;
 use protocol::{Nickname, PlayerKey, Tick};
-use world_storage::Section;
 
 use crate::command::DefaultAccess;
 
@@ -23,14 +21,6 @@ pub const SETUP_CODE_WAIT_TICKS: u64 = 100;
 pub(crate) const OPS: &str = "op";
 /// The group every player is in.
 pub(crate) const EVERYONE: &str = "everyone";
-
-const SECTION_VERSION: u32 = 1;
-
-fn section_id() -> NamespacedId {
-    "engine:permissions"
-        .parse()
-        .expect("constant identifier is valid")
-}
 
 /// Who is doing something.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,8 +69,8 @@ pub struct Decision {
     pub rule: Rule,
 }
 
-/// Where the list of root keys is kept, and who is told what an administrator should know.
-pub trait RootKeeper: Send {
+/// Where one of the server's lists of keys is kept, and who is told what an administrator should know.
+pub trait ListKeeper: Send {
     /// The list changed. The error is why it could not be kept.
     fn keep(&mut self, keys: &BTreeSet<PlayerKey>) -> Result<(), String>;
 
@@ -97,7 +87,7 @@ pub struct Roots {
     keys: BTreeSet<PlayerKey>,
     /// The code that makes the first player to give it root, while there is no root key.
     setup_code: Option<String>,
-    keeper: Option<Box<dyn RootKeeper>>,
+    keeper: Option<Box<dyn ListKeeper>>,
 }
 
 impl fmt::Debug for Roots {
@@ -139,7 +129,7 @@ impl Roots {
         self
     }
 
-    pub fn kept_by(mut self, keeper: Box<dyn RootKeeper>) -> Self {
+    pub fn kept_by(mut self, keeper: Box<dyn ListKeeper>) -> Self {
         self.keeper = Some(keeper);
         self
     }
@@ -152,44 +142,57 @@ fn normalized(code: &str) -> String {
         .collect()
 }
 
+/// The ops of a server: who they are when it starts, and where a change is kept. A server told nothing has none.
+#[derive(Default)]
+pub struct Ops {
+    keys: BTreeSet<PlayerKey>,
+    keeper: Option<Box<dyn ListKeeper>>,
+}
+
+impl fmt::Debug for Ops {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Ops")
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Ops {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn of(keys: impl IntoIterator<Item = PlayerKey>) -> Self {
+        Self {
+            keys: keys.into_iter().collect(),
+            keeper: None,
+        }
+    }
+
+    /// With somewhere to keep the list. Without one, a change lasts as long as the server.
+    pub fn kept_by(mut self, keeper: Box<dyn ListKeeper>) -> Self {
+        self.keeper = Some(keeper);
+        self
+    }
+}
+
 /// The roots, the ops and the state of the setup code of one running server.
 #[derive(Debug, Default)]
 pub(crate) struct Permissions {
     roots: Roots,
-    ops: BTreeSet<PlayerKey>,
-    /// Whether the world has, or has had, a list of ops. From then on one is saved even when it is empty: a section that is
-    /// not written again stays in the world as it was.
-    keeps_a_section: bool,
+    ops: Ops,
     wrong_codes: u32,
     next_attempt: Tick,
 }
 
 impl Permissions {
-    /// The ops the world was saved with. The roots are said later ([`Permissions::set_roots`]).
-    pub fn read(sections: &[Section]) -> Self {
-        let section = sections.iter().find(|section| {
-            section.identifier == section_id() && section.version == SECTION_VERSION
-        });
-        let ops = section
-            .and_then(|section| decode(&section.payload).ok())
-            .unwrap_or_default();
-        Self {
-            keeps_a_section: section.is_some(),
-            ops,
-            ..Self::default()
-        }
-    }
-
-    pub fn section(&self) -> Option<Section> {
-        self.keeps_a_section.then(|| Section {
-            identifier: section_id(),
-            version: SECTION_VERSION,
-            payload: encode(&self.ops),
-        })
-    }
-
     pub fn set_roots(&mut self, roots: Roots) {
         self.roots = roots;
+    }
+
+    pub fn set_ops(&mut self, ops: Ops) {
+        self.ops = ops;
     }
 
     pub fn is_root(&self, actor: &Actor) -> bool {
@@ -200,11 +203,11 @@ impl Permissions {
     }
 
     pub fn is_op(&self, key: &PlayerKey) -> bool {
-        self.ops.contains(key)
+        self.ops.keys.contains(key)
     }
 
     pub fn ops(&self) -> impl Iterator<Item = &PlayerKey> {
-        self.ops.iter()
+        self.ops.keys.iter()
     }
 
     /// Whether `actor` may use something that is for `access`.
@@ -232,15 +235,22 @@ impl Permissions {
         }
     }
 
-    /// Puts a key into the ops, or takes it out. Returns whether that changed anything.
-    pub fn set_op(&mut self, key: PlayerKey, op: bool) -> bool {
+    /// Puts a key into the ops, or takes it out, and has the list kept. Returns whether that changed anything. The error is
+    /// why the changed list could not be kept: the change stands until the server stops.
+    pub fn set_op(&mut self, key: PlayerKey, op: bool) -> Result<bool, String> {
         let changed = if op {
-            self.ops.insert(key)
+            self.ops.keys.insert(key)
         } else {
-            self.ops.remove(&key)
+            self.ops.keys.remove(&key)
         };
-        self.keeps_a_section |= changed;
-        changed
+        if changed
+            && let Some(keeper) = &mut self.ops.keeper
+            && let Err(error) = keeper.keep(&self.ops.keys)
+        {
+            keeper.note(&format!("the list of ops could not be written: {error}"));
+            return Err(error);
+        }
+        Ok(changed)
     }
 
     /// Whether there is a setup code that a player could give.
@@ -291,34 +301,6 @@ impl Permissions {
     }
 }
 
-/// The lists of the groups: how many, and for each its name and its keys. (Only the ops for now.)
-fn encode(ops: &BTreeSet<PlayerKey>) -> Vec<u8> {
-    let mut writer = ByteWriter::new();
-    writer.write_varint(1);
-    writer.write_string(OPS);
-    writer.write_varint(ops.len() as u64);
-    for key in ops {
-        writer.write_raw(key.bytes());
-    }
-    writer.into_bytes()
-}
-
-fn decode(payload: &[u8]) -> Result<BTreeSet<PlayerKey>, DecodeError> {
-    let mut reader = ByteReader::new(payload);
-    let mut ops = BTreeSet::new();
-    for _ in 0..reader.read_count(2)? {
-        let group = reader.read_string()?.to_owned();
-        for _ in 0..reader.read_count(32)? {
-            let key = PlayerKey::new(reader.read_raw(32)?.try_into().expect("32 bytes were read"));
-            if group == OPS {
-                ops.insert(key);
-            }
-        }
-    }
-    reader.finish()?;
-    Ok(ops)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,8 +316,8 @@ mod tests {
     fn each_actor_gets_the_rule_that_decided_for_each_kind_of_command() {
         let mut permissions = Permissions::default();
         permissions.set_roots(Roots::of([PlayerKey::new([1; 32])]));
-        assert!(permissions.set_op(PlayerKey::new([2; 32]), true));
-        assert!(!permissions.set_op(PlayerKey::new([2; 32]), true));
+        assert_eq!(permissions.set_op(PlayerKey::new([2; 32]), true), Ok(true));
+        assert_eq!(permissions.set_op(PlayerKey::new([2; 32]), true), Ok(false));
         use DefaultAccess::{Everyone, Nobody, Ops};
         for (actor, access, allowed, rule) in [
             (Actor::Console, Nobody, true, Rule::Console),
@@ -360,17 +342,5 @@ mod tests {
     fn an_actor_is_written_with_the_start_of_the_key() {
         assert_eq!(player(0xab).to_string(), "Alex (abababab)");
         assert_eq!(Actor::Console.to_string(), "console");
-    }
-
-    #[test]
-    fn the_ops_are_read_back_as_written_and_a_damaged_section_gives_none() {
-        let ops: BTreeSet<PlayerKey> = [3, 9].map(|byte| PlayerKey::new([byte; 32])).into();
-        assert_eq!(decode(&encode(&ops)).unwrap(), ops);
-        assert_eq!(decode(&encode(&BTreeSet::new())).unwrap(), BTreeSet::new());
-        let bytes = encode(&ops);
-        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
-        let mut longer = bytes.clone();
-        longer.push(0);
-        assert!(decode(&longer).is_err());
     }
 }

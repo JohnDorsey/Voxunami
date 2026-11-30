@@ -41,7 +41,7 @@ pub use forms::{
 pub use hole::{HoleAnswer, HoleRequest};
 pub use host::{CASCADE_LIMIT, PluginHost};
 pub use line_language::CommandValue;
-pub use permission::{Actor, Decision, RootKeeper, Roots, Rule, SETUP_CODE_WAIT_TICKS};
+pub use permission::{Actor, Decision, ListKeeper, Ops, Roots, Rule, SETUP_CODE_WAIT_TICKS};
 pub use prompt::{
     MAXIMUM_PROMPT_OPTIONS, MAXIMUM_PROMPT_TEXT, Prompt, PromptAnswer, PromptClosed, PromptError,
     PromptId,

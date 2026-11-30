@@ -4,9 +4,13 @@ What each phase built, and what was measured. History: read the phase you need (
 The decisions that came out of them are in `design-decisions.md`; the plan is in `plan.md`.
 
 ## Built
+Phase S4a, a change: the ops are a server file (2026-11-30, the owner's decision; no protocol change):
+
+- The ops moved out of the world (`engine:permissions` is no longer read or written) into a list beside the world file (`<world>.ops`, or `serve --ops FILE`), written at each change: a world from someone else brings no ops. `RootKeeper` became `ListKeeper`, `root_list.rs` became `key_lists.rs`, and `HostSettings` takes the world file only with its ops (`keep_world_and_ops`). No pinned stream or saved world moved.
+
 Phase S4a (actors and ops, scripting-spec.md phase 4a, 2026-11-29; no protocol change):
 
-- `plugin_host` checks every command against whom it is for; `/perm`, the ops (saved with the world), root keys and a setup code. `game_shell`: the player at this computer is root; a dedicated server has a root file, `--roots`, `--root`, a console on its standard input; `.key`. Cave's `/gamemode`, `/light` and `/tp` are for ops.
+- `plugin_host` checks every command against whom it is for; `/perm`, the ops (saved with the world at first, see above), root keys and a setup code. `game_shell`: the player at this computer is root; a dedicated server has a root file, `--roots`, `--root`, a console on its standard input; `.key`. Cave's `/gamemode`, `/light` and `/tp` are for ops.
 - Cave's pinned stream grew by the 15 bytes of `, /perm [group]` in the list of commands (its player is root, being in the process); 2048 and Eels never ask for the list and did not move; no saved world moved.
 
 Phase S3 (subcommands, failures and waiting, scripting-spec.md phase 3, 2026-11-25 and 2026-11-29; no protocol change):

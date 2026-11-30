@@ -72,6 +72,7 @@ impl DedicatedServer {
             view_radius: VIEW_RADIUS,
             ships: server::ShipSettings::default(),
             roots_file: None,
+            ops_file: None,
             root_keys: Vec::new(),
         };
         let thread = std::thread::spawn(move || serve_until::<Cave>(&options, listener, &stopping));
@@ -500,6 +501,7 @@ fn a_dedicated_server_does_not_start_when_its_packs_have_problems() {
         view_radius: VIEW_RADIUS,
         ships: server::ShipSettings::default(),
         roots_file: None,
+        ops_file: None,
         root_keys: Vec::new(),
     };
     let error = serve_until::<Cave>(&options, listener, &AtomicBool::new(true)).unwrap_err();
@@ -546,6 +548,8 @@ fn a_dedicated_server_makes_root_of_the_keys_it_is_told_of_and_has_a_console() {
     let owner = Identity::from_secret([201; 32]);
     let listener = TcpServerListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_address().unwrap();
+    let folder = scratch_directory("dedicated_ops");
+    let op_list = folder.join("ops");
     let options = ServeOptions {
         listen: address.to_string(),
         seed: SEED,
@@ -555,6 +559,7 @@ fn a_dedicated_server_makes_root_of_the_keys_it_is_told_of_and_has_a_console() {
         view_radius: VIEW_RADIUS,
         ships: server::ShipSettings::default(),
         roots_file: None,
+        ops_file: Some(op_list.clone()),
         root_keys: vec![owner.player_key()],
     };
     let stop = Arc::new(AtomicBool::new(false));
@@ -596,8 +601,12 @@ fn a_dedicated_server_makes_root_of_the_keys_it_is_told_of_and_has_a_console() {
         answer(&mut other, "/gamemode"),
         ["this world is in creative mode"]
     );
+    // written at once, in the file that was named
+    let written = std::fs::read_to_string(&op_list).unwrap();
+    assert!(written.contains(&key.to_string()), "{written}");
     stop.store(true, Ordering::Relaxed);
     thread.join().unwrap().unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -626,4 +635,57 @@ fn a_hosted_game_makes_root_of_the_player_who_hosts_it_and_of_nobody_who_joins()
     drop(at_home);
     drop(remote);
     host.stop().unwrap();
+}
+
+#[test]
+fn the_ops_of_a_world_are_in_a_list_beside_its_file_and_are_there_at_the_next_start() {
+    let folder = scratch_directory("ops_beside");
+    let hosting = Identity::from_secret([205; 32]);
+    let guest = Identity::from_secret([206; 32]);
+    let settings_for = |world_file: PathBuf| {
+        let mut settings = HostSettings::of_the_player(VIEW_RADIUS, hosting.player_key());
+        settings
+            .keep_world_and_ops(Some(world_file), None)
+            .map(|()| settings)
+    };
+    let start = |world_file: PathBuf| {
+        let content = CaveContent::new();
+        let world = content.new_overworld_world(SEED);
+        ServerThread::<Cave>::start(content, world, settings_for(world_file).unwrap()).unwrap()
+    };
+    let join =
+        |host: &ServerThread<Cave>, who: &Identity| join_as(Box::new(host.connect().unwrap()), who);
+    const REFUSED: &str = "you may not use /gamemode: it is for ops";
+    const ALLOWED: &str = "this world is in creative mode";
+
+    let host = start(folder.join("world.vox"));
+    let mut at_home = join(&host, &hosting);
+    let mut visitor = join(&host, &guest);
+    assert_eq!(answer(&mut visitor, "/gamemode"), [REFUSED]);
+    let added = answer(
+        &mut at_home,
+        &format!("/perm group add op {}", guest.player_key()),
+    );
+    assert!(added[0].ends_with(" is now an op"), "{added:?}");
+    drop((at_home, visitor));
+    host.stop().unwrap();
+    let list = std::fs::read_to_string(folder.join("world.vox.ops")).unwrap();
+    assert!(list.contains(&guest.player_key().to_string()), "{list}");
+
+    // the next start of this world has them; a world with no list beside it has none
+    for (world_file, answered) in [("world.vox", ALLOWED), ("elsewhere.vox", REFUSED)] {
+        let host = start(folder.join(world_file));
+        let mut visitor = join(&host, &guest);
+        // (a player told that they are an op as they join says so first)
+        let replies = answer(&mut visitor, "/gamemode");
+        assert_eq!(replies, [answered], "{world_file}");
+        drop(visitor);
+        host.stop().unwrap();
+    }
+
+    // a list that cannot be read whole stops the start
+    std::fs::write(folder.join("world.vox.ops"), "not a key\n").unwrap();
+    let error = settings_for(folder.join("world.vox")).unwrap_err();
+    assert!(error.contains("line 1"), "{error}");
+    std::fs::remove_dir_all(&folder).unwrap();
 }

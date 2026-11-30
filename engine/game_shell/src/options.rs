@@ -132,6 +132,8 @@ Usage: voxunami serve {command} [options]
   --roots FILE                    the keys of those who may use everything, one a line (default: the world file with
                                   .roots after its name)
   --root KEY                      add a player's key to that list (a player's .key shows theirs); may be said again
+  --ops FILE                      the keys of the ops, one a line, written when /perm changes them (default: the world
+                                  file with .ops after its name)
   --help                          show this text
 
 While the list is empty the server prints a code, and the first player to type /perm become_root CODE becomes root.
@@ -486,6 +488,8 @@ pub struct ServeOptions {
     pub roots_file: Option<PathBuf>,
     /// Keys to add to the list (`--root`).
     pub root_keys: Vec<protocol::PlayerKey>,
+    /// Where the list of ops is kept (`--ops`): `None` is beside the world file, or nowhere without one.
+    pub ops_file: Option<PathBuf>,
 }
 
 pub fn parse_serve<G: GameDefinition>(
@@ -501,6 +505,7 @@ pub fn parse_serve<G: GameDefinition>(
         ships: server::ShipSettings::default(),
         roots_file: None,
         root_keys: Vec::new(),
+        ops_file: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
@@ -528,6 +533,7 @@ pub fn parse_serve<G: GameDefinition>(
                 }
             }
             "--roots" => options.roots_file = Some(PathBuf::from(value(&flag)?)),
+            "--ops" => options.ops_file = Some(PathBuf::from(value(&flag)?)),
             "--root" => {
                 let typed = value(&flag)?;
                 options.root_keys.push(typed.parse().map_err(|_| {
@@ -955,6 +961,7 @@ mod tests {
                 view_radius: 6,
                 ships: server::ShipSettings::default(),
                 roots_file: None,
+                ops_file: None,
                 root_keys: Vec::new(),
             }
         );
@@ -971,12 +978,14 @@ mod tests {
             |text: &str| parse_serve::<ExampleGame>(text.split_whitespace().map(str::to_owned));
         let first = protocol::PlayerKey::new([7; 32]);
         let second = protocol::PlayerKey::new([9; 32]);
-        let Parsed::Run(options) =
-            parse(&format!("--roots who.txt --root {first} --root {second}")).unwrap()
-        else {
+        let Parsed::Run(options) = parse(&format!(
+            "--roots who.txt --root {first} --root {second} --ops them.txt"
+        ))
+        .unwrap() else {
             panic!("expected options")
         };
         assert_eq!(options.roots_file, Some(PathBuf::from("who.txt")));
+        assert_eq!(options.ops_file, Some(PathBuf::from("them.txt")));
         assert_eq!(options.root_keys, [first, second]);
         assert!(
             parse("--root me")
@@ -985,7 +994,7 @@ mod tests {
         );
         assert!(parse("--root").unwrap_err().contains("needs a value"));
         let usage = serve_usage::<ExampleGame>();
-        for text in ["--roots", "--root KEY", "become_root"] {
+        for text in ["--roots", "--root KEY", "--ops", "become_root"] {
             assert!(usage.contains(text), "{text}");
         }
     }

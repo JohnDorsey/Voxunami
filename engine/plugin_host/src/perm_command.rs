@@ -74,7 +74,9 @@ pub(crate) fn run(
             let op = *change == "add";
             let (key, client) = find_player(world, arguments.word(1))?;
             let name = named(world, &key, client, false);
-            if !permissions.set_op(key, op) {
+            let word = if op { "now" } else { "no longer" };
+            let kept = permissions.set_op(key, op);
+            if kept == Ok(false) {
                 format!(
                     "{name} is {}",
                     if op { "an op already" } else { "not an op" }
@@ -85,10 +87,14 @@ pub(crate) fn run(
                 if let Some(client) = client
                     && !own
                 {
-                    let word = if op { "now" } else { "no longer" };
                     world.reply(client, &format!("you are {word} an op"));
                 }
-                format!("{name} is {} an op", if op { "now" } else { "no longer" })
+                if let Err(error) = kept {
+                    return Err(format!(
+                        "{name} is {word} an op until the server stops, but the list of ops could not be written: {error}"
+                    ));
+                }
+                format!("{name} is {word} an op")
             }
         }
         other => unreachable!("/perm has no subcommand {other:?}"),

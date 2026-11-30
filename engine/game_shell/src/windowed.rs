@@ -69,7 +69,7 @@ pub fn play<G: GameDefinition>(options: PlayOptions) -> Result<(), String> {
                 settings.network = Some(Box::new(listen_on(address)?));
                 settings.announce_players = true;
             }
-            settings.world_file = options.world_file.clone();
+            settings.keep_world_and_ops(options.world_file.clone(), None)?;
             if let (Some(seconds), Some(_)) = (options.autosave_seconds, &options.world_file) {
                 settings.autosave = Some(Autosave {
                     interval: Duration::from_secs_f32(seconds),

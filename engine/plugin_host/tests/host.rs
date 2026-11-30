@@ -11,9 +11,9 @@ use entities::{ComponentBag, EntityKindSpec, ItemSpec};
 use namespaced_id::NamespacedId;
 use plugin_host::{
     Argument, CASCADE_LIMIT, CommandClass, CommandSpec, CommandValue, DefaultAccess,
-    EntityDespawned, EntitySpawned, Event, HandlerSpec, Phase, PlayerJoined, PlayerLeft, Plugin,
-    PluginHost, Registrar, RegistrationError, RootKeeper, Roots, SETUP_CODE_WAIT_TICKS, SaveScope,
-    ShipParked, SystemSpec, Verdict,
+    EntityDespawned, EntitySpawned, Event, HandlerSpec, ListKeeper, Ops, Phase, PlayerJoined,
+    PlayerLeft, Plugin, PluginHost, Registrar, RegistrationError, Roots, SETUP_CODE_WAIT_TICKS,
+    SaveScope, ShipParked, SystemSpec, Verdict,
 };
 use protocol::{ClientMessage, EntityId, Message, PlayerKey, ServerMessage};
 use server::test_support::{log_in, test_identity};
@@ -233,11 +233,22 @@ fn build_in(
     make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
     roots: Roots,
 ) -> Result<Rig, RegistrationError> {
+    build_with_lists(world, make, roots, Ops::none())
+}
+
+fn build_with_lists(
+    world: world_storage::WorldData,
+    make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
+    roots: Roots,
+    ops: Ops,
+) -> Result<Rig, RegistrationError> {
     let game = game();
     let layout = world.main().overrides.layout().clone();
     let block = layout.channel_index(&id("core:block")).unwrap();
     let temperature = layout.channel_index(&id("core:temperature")).unwrap();
-    let host = PluginHost::new(make(block, temperature), &world)?.with_roots(roots);
+    let host = PluginHost::new(make(block, temperature), &world)?
+        .with_roots(roots)
+        .with_ops(ops);
     let (malformed, declared, checked) = (
         host.malformed_messages_counter(),
         host.declared_messages(),
@@ -2626,20 +2637,22 @@ fn a_value_no_hole_could_take_is_answered_as_a_failure_and_a_bad_request_is_coun
 
 // ---- who may use which command (scripting-spec.md 6 and 7) ----
 
-/// What a program that runs a server keeps of its root list, and what it is told.
+/// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]
 struct Kept {
     keys: Arc<Mutex<Vec<Vec<PlayerKey>>>>,
     notes: Log,
+    /// Why the list cannot be written, if it cannot.
+    failure: Option<&'static str>,
 }
 
-impl RootKeeper for Kept {
+impl ListKeeper for Kept {
     fn keep(&mut self, keys: &BTreeSet<PlayerKey>) -> Result<(), String> {
         self.keys
             .lock()
             .unwrap()
             .push(keys.iter().copied().collect());
-        Ok(())
+        self.failure.map_or(Ok(()), |why| Err(why.to_owned()))
     }
 
     fn note(&mut self, line: &str) {
@@ -2920,52 +2933,108 @@ fn the_console_is_root_and_runs_what_needs_no_player() {
 }
 
 #[test]
-fn the_ops_are_saved_with_the_world_and_one_who_was_removed_stays_removed() {
-    let mut rig = rig_with_roots(Roots::of([key_of(1)]));
+fn the_ops_are_those_the_server_is_told_of_and_each_change_is_handed_back_to_be_kept() {
+    let kept = Kept::default();
+    let mut rig = build_with_lists(
+        sample_world(&game()),
+        |_, _| vec![plugin_with_access()],
+        Roots::of([key_of(1)]),
+        Ops::of([key_of(2)]).kept_by(Box::new(kept.clone())),
+    )
+    .unwrap();
     let mut root = rig.join();
-    let _ = root.replies();
-    let section = id("engine:permissions");
-    let saved = |sections: &[Section]| {
-        sections
-            .iter()
-            .find(|saved| saved.identifier == section)
-            .cloned()
-    };
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), ["ruled"]);
+    assert!(
+        kept.keys.lock().unwrap().is_empty(),
+        "nothing has changed yet"
+    );
+    let third = key_of(3);
+    say(&mut rig, &mut root, &format!("/perm group add op {third}"));
+    say(&mut rig, &mut root, "/perm group remove op player_2");
     assert_eq!(
-        saved(&rig.save_sections()),
-        None,
-        "a world with no op saves nothing"
+        say(&mut rig, &mut other, "/rule tides"),
+        ["you are no longer an op", NOT_FOR_YOU]
     );
     say(
         &mut rig,
         &mut root,
-        &format!("/perm group add op {}", key_of(2)),
+        &format!("/perm group remove op {third}"),
     );
-    let with_one = saved(&rig.save_sections()).expect("the ops are saved");
-    // a world that was saved with an op has them when it is loaded again
-    let reload = |section: Section| {
-        let mut world = sample_world(&game());
-        world.set_opaque_section(section);
-        build_in(
-            world,
-            |_, _| vec![plugin_with_access()],
-            Roots::of([key_of(1)]),
-        )
-        .unwrap()
+    // what changes nothing is not written again
+    say(&mut rig, &mut root, "/perm group remove op player_2");
+    let mut both = vec![key_of(2), third];
+    both.sort();
+    assert_eq!(*kept.keys.lock().unwrap(), [both, vec![third], vec![]]);
+    assert!(
+        rig.save_sections()
+            .iter()
+            .all(|section| section.identifier != id("engine:permissions")),
+        "the world holds nothing about them"
+    );
+}
+
+#[test]
+fn a_world_brings_no_ops_with_it_and_what_one_was_once_given_is_left_as_it_is() {
+    // what the first build of ops wrote into a world: one group, "op", of one key (the second player's)
+    let mut payload = vec![1, 2, b'o', b'p', 1];
+    payload.extend_from_slice(key_of(2).bytes());
+    let old = Section {
+        identifier: id("engine:permissions"),
+        version: 1,
+        payload,
     };
-    let mut again = reload(with_one);
-    let mut root = again.join();
-    let mut other = again.join();
+    let mut world = sample_world(&game());
+    world.set_opaque_section(old.clone());
+    let mut rig = build_in(
+        world,
+        |_, _| vec![plugin_with_access()],
+        Roots::of([key_of(1)]),
+    )
+    .unwrap();
+    let mut root = rig.join();
+    let mut other = rig.join();
     let (_, _) = (root.replies(), other.replies());
-    assert_eq!(say(&mut again, &mut other, "/rule tides"), ["ruled"]);
-    // and when the last op is taken away, the world is still told that there are none: its old list does not come back
-    say(&mut again, &mut root, "/perm group remove op player_2");
-    let emptied = saved(&again.save_sections()).expect("an empty list is saved over a full one");
-    let mut last = reload(emptied);
-    let mut root = last.join();
-    let mut other = last.join();
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), [NOT_FOR_YOU]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        ["there are no ops"]
+    );
+    say(&mut rig, &mut root, "/perm group add op player_2");
+    // nothing reads or writes it any more, so it is kept like any data nobody knows
+    assert!(rig.save_sections().contains(&old));
+}
+
+#[test]
+fn an_op_whose_list_cannot_be_written_is_one_until_the_server_stops_and_that_is_said() {
+    let kept = Kept {
+        failure: Some("the disk is full"),
+        ..Kept::default()
+    };
+    let mut rig = build_with_lists(
+        sample_world(&game()),
+        |_, _| vec![plugin_with_access()],
+        Roots::of([key_of(1)]),
+        Ops::none().kept_by(Box::new(kept.clone())),
+    )
+    .unwrap();
+    let mut root = rig.join();
+    let mut other = rig.join();
     let (_, _) = (root.replies(), other.replies());
-    assert_eq!(say(&mut last, &mut other, "/rule tides"), [NOT_FOR_YOU]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group add op player_2"),
+        [format!(
+            "player_2 ({}) is now an op until the server stops, but the list of ops could not be written: the disk is full",
+            short_key_of(2)
+        )]
+    );
+    assert_eq!(other.replies(), ["you are now an op"]);
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        lines(&kept.notes),
+        ["the list of ops could not be written: the disk is full"]
+    );
 }
 
 #[test]
