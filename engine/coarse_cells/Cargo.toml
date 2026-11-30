@@ -9,6 +9,7 @@ description = "Coarse cells: what a cell of 2^n voxels is drawn as (its dominant
 [dependencies]
 binary_codec.workspace = true
 region_octree.workspace = true
+rustc-hash.workspace = true
 voxel_space.workspace = true
 
 [dev-dependencies]

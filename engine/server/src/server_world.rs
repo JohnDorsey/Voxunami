@@ -726,6 +726,40 @@ impl ServerWorld {
         self.clients.get(&client).copied()
     }
 
+    /// The brick of the terrain of a level at `coordinate` as [`GridView::get`] reads it: the edited one, else the one the terrain generator makes.
+    pub fn terrain_brick(
+        &mut self,
+        level: LevelIndex,
+        coordinate: BrickCoordinate,
+    ) -> Result<Arc<Brick>, AccessError> {
+        let data = self
+            .data
+            .level(level)
+            .ok_or(AccessError::NoSuchLevel(level))?;
+        if let Some(edited) = data.overrides.brick(coordinate) {
+            return Ok(Arc::clone(edited));
+        }
+        self.generated_brick(level, coordinate)
+    }
+
+    /// The brick of a ship at `coordinate`, in the ship's own coordinates, as [`ServerWorld::moving_voxel`] reads it: the stored one, else the one the ship's terrain
+    /// generator makes (the brick of the defaults where it makes none).
+    pub fn moving_brick(
+        &self,
+        grid: GridId,
+        coordinate: BrickCoordinate,
+    ) -> Result<Arc<Brick>, AccessError> {
+        let moving = self
+            .data
+            .grids()
+            .get(grid)
+            .ok_or(AccessError::NoSuchGrid(grid))?;
+        if let Some(stored) = moving.voxels.brick(coordinate) {
+            return Ok(Arc::clone(stored));
+        }
+        self.generated_ship_brick(grid, coordinate)
+    }
+
     /// The value of a voxel of a level's terrain, from the edited brick if there is one, else from the terrain generator. (Rules and games read voxels
     /// through [`GridView`](crate::GridView), which is this for the terrain of a level and the ship's own bricks for a ship.)
     pub(crate) fn root_voxel(
