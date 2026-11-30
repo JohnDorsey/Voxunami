@@ -284,6 +284,12 @@ impl ShipTerrainMesher {
         self.bricks_mut().set_channels(channels);
     }
 
+    /// Meshes the planet's bricks from now on with `table`, and keeps what is drawn (see [`WorldMesher::set_block_table`]). The coarse nodes beyond them
+    /// are drawn by their blocks' numbers alone and need no table.
+    pub fn set_block_table(&mut self, table: Arc<BlockTable>) {
+        self.bricks_mut().set_block_table(table);
+    }
+
     /// Forgets every brick and all work in progress, and takes down every mesh that was shown.
     pub fn reset(&mut self) -> Vec<MeshUpdate> {
         let updates = match &mut self.drawn {

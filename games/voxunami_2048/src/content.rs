@@ -278,8 +278,11 @@ mod tests {
                 assert!(table.is_opaque_cube(model), "{material:?} {number}");
             }
         }
-        // A palette entry for each block, then each material's colours for its numbers.
-        assert_eq!(table.palette().len(), 4 + 3 * NUMBER_COLOR_COUNT);
+        // A palette entry for each block, then (past the room for blocks) each material's colours for its numbers.
+        assert_eq!(
+            table.palette().len(),
+            block_models::BLOCK_COLOR_ROOM + 3 * NUMBER_COLOR_COUNT
+        );
     }
 
     #[test]

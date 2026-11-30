@@ -3522,6 +3522,7 @@ dependencies = [
  "transport",
  "ui",
  "voxel_grid",
+ "voxel_meshing",
  "voxel_space",
  "wgpu",
  "wide_float",

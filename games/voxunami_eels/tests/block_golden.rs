@@ -64,11 +64,16 @@ const PINNED_PACKAGE: (usize, u64) = (1413, 12_124_095_517_510_165_630);
 
 /// Moved on 2026-11-09 by the new word `joint none` in every line (the dev ball joint, `decisions/joints-and-cars.md`, step 2): the behaviour digests are of text that has the word, and
 /// the control is that the old text, with the word taken out, has the old digest for every block (5 of 5) and the palette line is as it was.
+///
+/// **Material numbers moved on 2026-11-30, and nothing a block is or looks like** (`docs/specs/package-replacement-spec.md`, "Appended blocks keep the meshes"): what a block draws besides its
+/// own colour begins at 4,096 (`BLOCK_COLOR_ROOM`), block after block, and no longer right after the last block, so that appending a block moves no number. The face numbers, the behaviour
+/// digests (they are of text that has the numbers) and the palette line moved (21 to 4112 entries, of which the room for blocks is the difference). Checked before re-pinning: for every block,
+/// state, orientation and face, the colour and the picture drawn, the shape, the flags and the number of a shape that stops the sun were identical to what they were.
 const PINNED_TABLE: &[&str] = &[
     " 0 voxunami_eels:air: colour #000000, 1 states, state 0 faces [0 0 0 0 0 0], front none, axis none, docking none, joint none, placement Fixed, behaviour 67ba0384e7f1d7a0",
     " 1 voxunami_eels:wall: colour #1a1f38, 1 states, state 0 faces [1 1 1 1 1 1], front none, axis none, docking none, joint none, placement Fixed, behaviour 4e0e4ea92b9a6ebb",
     " 2 voxunami_eels:wall_line: colour #40bff2, 1 states, state 0 faces [2 2 2 2 2 2], front none, axis none, docking none, joint none, placement Fixed, behaviour 0fd4c5bb6ffb02b8",
-    " 3 voxunami_eels:trail: colour #e63333, 1 states, state 0 faces [5 5 5 5 5 5], front none, axis none, docking none, joint none, placement Fixed, behaviour 69f9ccec52495d37",
-    " 4 voxunami_eels:head: colour #f4a3a3, 1 states, state 0 faces [13 13 13 13 13 13], front none, axis none, docking none, joint none, placement Fixed, behaviour d0a2b9ec627060f8",
-    "palette: 21 colours, digest dfb345c9ae2453ee, pictures 0 on it, digest 6975f1271857fe35",
+    " 3 voxunami_eels:trail: colour #e63333, 1 states, state 0 faces [4096 4096 4096 4096 4096 4096], front none, axis none, docking none, joint none, placement Fixed, behaviour edaa6a8531ea7df5",
+    " 4 voxunami_eels:head: colour #f4a3a3, 1 states, state 0 faces [4104 4104 4104 4104 4104 4104], front none, axis none, docking none, joint none, placement Fixed, behaviour f3d8885d929b8045",
+    "palette: 4112 colours, digest 3585fd6ed99cd62e, pictures 0 on it, digest ff9bcb8574620825",
 ];

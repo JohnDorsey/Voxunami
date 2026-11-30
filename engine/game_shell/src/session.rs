@@ -159,7 +159,8 @@ pub struct Session<C: Connection, G: GameDefinition> {
     pack_check_for: Option<(Vec<pack_archive::Hash>, bool, u64)>,
     /// Whether a disagreement of the check has been handed to the program ([`Session::take_pack_check_report`]).
     pack_check_reported: bool,
-    /// What the renderer must change that no update of the view has said yet: the meshes taken down when the package was replaced.
+    /// What the renderer must change that no update of the view has said yet: the meshes taken down when the package was replaced by one that draws the
+    /// blocks otherwise.
     pending_updates: Vec<MeshUpdate>,
     /// The channels the view reads, before the client plugins have their say.
     view_channels: ViewChannels,
@@ -843,9 +844,10 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         std::mem::take(&mut self.package_replaced)
     }
 
-    /// The server replaced the package (`ServerMessage::PackageReplaced`, `docs/specs/package-replacement-spec.md`): the table, the meshes and the settings that follow the
-    /// game are made again from the new one. Everything is built beside what there is and swapped in only if all of it is good; if not, the session is as it was and the
-    /// error says why (the server checks a reload before it sends it, so this is a bug, and the session stops).
+    /// The server replaced the package (`ServerMessage::PackageReplaced`, `docs/specs/package-replacement-spec.md`): the table and the settings that follow the game are made
+    /// again from the new one, and the meshes too unless the new table draws every block there was as the old did (blocks were appended, or only colours changed).
+    /// Everything is built beside what there is and swapped in only if all of it is good; if not, the session is as it was and the error says why (the server checks a
+    /// reload before it sends it, so this is a bug, and the session stops).
     fn replace_package(
         &mut self,
         appended: &[protocol::RegistryAdditions],
@@ -909,9 +911,32 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         self.package = package;
         self.sent_package = sent_package;
         self.package_version += 1;
+        let keeps_the_meshes =
+            view_channels == self.view_channels && table.keeps_the_meshes_of(&self.block_table);
         self.block_table = Arc::new(table);
         self.view_channels = view_channels;
-        // The meshes were made with the old table: the terrain's are taken down and made again around the camera, the ships and planets are told to the renderer again.
+        if keeps_the_meshes {
+            self.give_the_meshers_the_table();
+        } else {
+            self.make_the_meshes_again();
+        }
+        self.package_replaced = true;
+        Ok(())
+    }
+
+    /// The meshes there are stay: they are what the new table would make (`BlockTable::keeps_the_meshes_of`). What is meshed from now on is meshed with it.
+    fn give_the_meshers_the_table(&mut self) {
+        let table = &self.block_table;
+        self.terrain.mesher_mut().set_block_table(Arc::clone(table));
+        for planet in self.planets.values_mut() {
+            planet.set_block_table(Arc::clone(table));
+        }
+        self.grid_mesher.set_block_table(Arc::clone(table));
+    }
+
+    /// The meshes were made with a table that draws otherwise than the new one: the terrain's are taken down and made again around the camera, and the ships and planets
+    /// are told to the renderer again.
+    fn make_the_meshes_again(&mut self) {
         let detail = match &self.terrain {
             TerrainView::Bricks(_) => None,
             TerrainView::Coarse(coarse) => Some(coarse.detail),
@@ -942,8 +967,6 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             }
         }
         self.pending_updates.extend(taken_down);
-        self.package_replaced = true;
-        Ok(())
     }
 
     /// The players among the entities the client was told of: the ones whose entity says whose it is, where
@@ -1756,7 +1779,8 @@ mod package_tests {
         assert_eq!(
             refused(&too_many),
             PackageError::TooManyMaterials {
-                materials: renderer::MAXIMUM_GAME_MATERIALS + 4,
+                // (The state colours come after the room for blocks.)
+                materials: block_models::BLOCK_COLOR_ROOM + renderer::MAXIMUM_GAME_MATERIALS,
                 limit: renderer::MAXIMUM_GAME_MATERIALS
             }
         );
@@ -2098,8 +2122,12 @@ mod package_tests {
         }
     }
 
-    #[test]
-    fn the_ships_the_session_knows_are_taken_down_and_meshed_again_with_the_new_table() {
+    /// A scripted session that has drawn a ship of one brick with one block of stone in it, and the ship's number.
+    fn with_a_ship_drawn() -> (
+        Session<Box<dyn Connection>, ExampleGame>,
+        LoopbackConnection,
+        GridId,
+    ) {
         use protocol::GridState;
         use voxel_space::{BrickBox, GridPose, LocalVoxelIndex, WorldPosition};
         let (mut session, mut server) = joined_scripted(&compiled_in());
@@ -2150,15 +2178,9 @@ mod package_tests {
             ServerMessage::TickCompleted { tick: Tick::new(1) },
         );
         session.advance_one_tick().unwrap();
-        let uploads_of_the_ship = |updates: &[MeshUpdate]| {
-            updates
-                .iter()
-                .filter(|update| matches!(update, MeshUpdate::UploadGridBrick { grid, .. } if *grid == ship))
-                .count()
-        };
         let first = session.update_view();
         assert_eq!(
-            uploads_of_the_ship(&first),
+            uploads_of(&first, ship),
             1,
             "the control: the ship's brick is meshed"
         );
@@ -2167,10 +2189,34 @@ mod package_tests {
                 .iter()
                 .any(|update| matches!(update, MeshUpdate::RemoveGrid(_)))
         );
-        // The package is replaced: the renderer is told the ship is gone, and then of it again, with its brick meshed again.
+        (session, server, ship)
+    }
+
+    fn uploads_of(updates: &[MeshUpdate], ship: GridId) -> usize {
+        updates
+            .iter()
+            .filter(|update| matches!(update, MeshUpdate::UploadGridBrick { grid, .. } if *grid == ship))
+            .count()
+    }
+
+    /// Stone painted otherwise, which no mesh holds, and stone that is seen through, which changes what a mesh is.
+    fn stone_repainted() -> PackageData {
         let mut changed = compiled_in();
         *stone_of(&mut changed) = Some(BlockDefinition::cube([0.9, 0.1, 0.2]));
-        replace(&mut server, Vec::new(), &changed, 2);
+        changed
+    }
+
+    fn stone_seen_through() -> PackageData {
+        let mut changed = compiled_in();
+        *stone_of(&mut changed) = Some(BlockDefinition::cube([0.5; 3]).with_sight_through(true));
+        changed
+    }
+
+    #[test]
+    fn the_ships_the_session_knows_are_taken_down_and_meshed_again_with_the_new_table() {
+        let (mut session, mut server, ship) = with_a_ship_drawn();
+        // The package is replaced: the renderer is told the ship is gone, and then of it again, with its brick meshed again.
+        replace(&mut server, Vec::new(), &stone_seen_through(), 2);
         session.advance_one_tick().unwrap();
         let second = session.update_view();
         assert!(
@@ -2182,7 +2228,7 @@ mod package_tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            uploads_of_the_ship(&second),
+            uploads_of(&second, ship),
             1,
             "and its brick is meshed again"
         );
@@ -2193,7 +2239,7 @@ mod package_tests {
         );
         // Nothing more is made of it, or told, in the next update.
         let third = session.update_view();
-        assert_eq!(uploads_of_the_ship(&third), 0);
+        assert_eq!(uploads_of(&third, ship), 0);
         assert!(
             !third
                 .iter()
@@ -2202,7 +2248,32 @@ mod package_tests {
     }
 
     #[test]
-    fn the_meshers_are_made_again_with_the_new_table_and_not_left_with_the_old() {
+    fn a_replacement_that_only_repaints_leaves_the_mesh_of_a_ship_as_it_is() {
+        let (mut session, mut server, ship) = with_a_ship_drawn();
+        replace(&mut server, Vec::new(), &stone_repainted(), 2);
+        session.advance_one_tick().unwrap();
+        assert!(
+            session.take_package_replaced(),
+            "the palette is to be made again"
+        );
+        let updates = session.update_view();
+        assert_eq!(uploads_of(&updates, ship), 0);
+        assert!(
+            !updates
+                .iter()
+                .any(|update| matches!(update, MeshUpdate::RemoveGrid(_)))
+        );
+    }
+
+    #[test]
+    fn the_meshers_have_the_new_table_and_are_not_left_with_the_old_whether_the_meshes_stay_or_not()
+    {
+        for changed in [stone_repainted(), stone_seen_through()] {
+            the_meshers_have_the_table_after(&changed);
+        }
+    }
+
+    fn the_meshers_have_the_table_after(changed: &PackageData) {
         let (mut session, mut server) = joined_scripted(&compiled_in());
         let held_by_the_meshers = |session: &Session<Box<dyn Connection>, ExampleGame>| {
             (
@@ -2216,9 +2287,7 @@ mod package_tests {
             "the control: they are made with the session's table"
         );
         let before = Arc::clone(&session.block_table);
-        let mut changed = compiled_in();
-        *stone_of(&mut changed) = Some(BlockDefinition::cube([0.9, 0.1, 0.2]));
-        replace(&mut server, Vec::new(), &changed, 1);
+        replace(&mut server, Vec::new(), changed, 1);
         session.advance_one_tick().unwrap();
         assert!(
             !Arc::ptr_eq(&before, &session.block_table),

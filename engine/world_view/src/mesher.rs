@@ -207,6 +207,8 @@ enum Job {
         channels: ViewChannels,
         /// Whether to say which voxels of the brick block the sun as well (see [`WorldMesher::enable_occupancy`]).
         want_occupancy: bool,
+        /// What the blocks are, as it is when the job is made (see [`WorldMesher::set_block_table`]).
+        table: Arc<BlockTable>,
     },
 }
 
@@ -324,7 +326,6 @@ impl WorldMesher {
             .map(|_| {
                 let job_receiver = Arc::clone(&job_receiver);
                 let result_sender = result_sender.clone();
-                let table = Arc::clone(&table);
                 std::thread::spawn(move || {
                     loop {
                         // Hold the lock only while waiting for the next job, not while running it.
@@ -350,6 +351,7 @@ impl WorldMesher {
                                 snapshot,
                                 channels,
                                 want_occupancy,
+                                table,
                             } => {
                                 // A game with a bulk light hook says how bright each voxel is.
                                 let center_light =
@@ -531,6 +533,14 @@ impl WorldMesher {
     /// The table this mesher makes its meshes with.
     pub fn block_table(&self) -> &Arc<BlockTable> {
         &self.table
+    }
+
+    /// Makes the meshes from now on with `table`, and keeps those there are, shown and held. So `table` must be one that would make them as they are
+    /// ([`BlockTable::keeps_the_meshes_of`]), as one with blocks appended is; with any other table, make a new mesher. (A job that a worker has not
+    /// done yet is done with the table it was made with, which comes to the same mesh.)
+    pub fn set_block_table(&mut self, table: Arc<BlockTable>) {
+        debug_assert!(table.keeps_the_meshes_of(&self.table));
+        self.table = table;
     }
 
     /// Jobs handed to workers and not yet finished.
@@ -773,6 +783,7 @@ impl WorldMesher {
                         snapshot: Box::new(snapshot),
                         channels: self.channels.clone(),
                         want_occupancy: self.occupancy.is_enabled(),
+                        table: Arc::clone(&self.table),
                     })
                     .expect("workers are running");
                 scheduled += 1;

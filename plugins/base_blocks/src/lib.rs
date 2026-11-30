@@ -783,16 +783,13 @@ mod tests {
     {
         let mut blocks = BaseBlocks::new();
         let table = blocks.block_table();
-        // The flat colours are the blocks, then the colours a fire is drawn in as it ages, then the colour of the ends of a log; after them come the colours with a
+        // Past the room for blocks, the flat colours are those a fire is drawn in as it ages and the colour of the ends of a log; the rest are colours with a
         // picture on them, which are not flat.
-        let with_pictures = table
-            .palette_pictures()
-            .iter()
-            .filter(|word| **word != 0)
-            .count();
+        let words = table.palette_pictures();
+        let with_pictures = words.iter().filter(|word| **word != 0).count();
         assert_eq!(
-            table.palette().len() - with_pictures,
-            10 + FIRE_LIFETIME as usize + 1
+            words.len() - block_models::BLOCK_COLOR_ROOM - with_pictures,
+            FIRE_LIFETIME as usize + 1
         );
         assert!(with_pictures > 0);
         assert_eq!(
@@ -835,6 +832,7 @@ mod tests {
             .register_missing(identifier("elsewhere:marble"));
         assert_eq!(missing.raw(), 10);
         let table = blocks.block_table();
+        assert_eq!(table.block_count(), 11, "it has an entry of its own");
         assert_eq!(table.palette()[10], MISSING_BLOCK_COLOR);
         assert!(table.is_opaque_cube(table.model_of(10, 0, 0)));
     }

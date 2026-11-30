@@ -53,6 +53,7 @@ client.workspace = true
 png = "0.18.1"
 terrain = { workspace = true, features = ["test-support"] }
 voxel_grid = { workspace = true, features = ["test-support"] }
+voxel_meshing.workspace = true
 wide_float.workspace = true
 
 [lints]

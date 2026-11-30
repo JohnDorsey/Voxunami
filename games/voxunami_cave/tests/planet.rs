@@ -22,6 +22,7 @@ use voxunami_cave::aboard::in_voxels;
 use voxunami_cave::content::{CaveContent, mini_cosmos_id};
 use voxunami_cave::game::PULLING_MASS;
 use world_storage::GridTerrain;
+use world_view::MeshUpdate;
 
 /// The radius of the planet, in voxels (metres).
 const RADIUS: f64 = 63_710.0;
@@ -1069,4 +1070,76 @@ fn a_walker_on_a_planet_cannot_buckle_to_it() {
         say(&mut scene, &mut player, "/ship buckle"),
         "ship 0 is a planet: there is nothing to be carried by"
     );
+}
+
+#[test]
+fn a_discovery_leaves_what_is_drawn_of_a_planet_and_of_a_ship_and_a_material_put_in_either_is_drawn_with_its_picture()
+ {
+    const MATERIAL: &str = "voxunami_cave:m000000000000000000000000000000c3";
+    let mut scene = Scene::new();
+    make_the_planet(&mut scene);
+    // A small ship held in the air over the planet, within sight of the player.
+    make_ship(
+        &mut scene,
+        pose_at(2.0, TOP_OF_THE_PLANET + 8.0, 6.0),
+        true,
+        [3; 3],
+        |_| true,
+    );
+    let ship = ship_id(1);
+    let mut player = scene
+        .rig
+        .join([0.5, TOP_OF_THE_PLANET + 15.0, 0.5], 0.0, 0.0);
+    player.enable_grid_detail(Cave::grid_detail().expect("Cave draws planets far"));
+    let updates = common::view_after(&mut scene, &mut player);
+    for drawn in [planet(), ship] {
+        assert!(updates.iter().any(
+            |update| matches!(update, MeshUpdate::UploadGridBrick { grid, .. } if *grid == drawn)
+        ));
+    }
+    assert!(updates.iter().any(
+        |update| matches!(update, MeshUpdate::UploadGridCoarse { mesh, .. } if !mesh.is_empty())
+    ));
+
+    player.send_command(&format!("/dev_discover_material {MATERIAL}"));
+    scene.rig.settle(&mut [&mut player]);
+    assert_eq!(common::host_between_ticks(&mut scene), 1);
+    let updates = common::updates_of_settling(&mut scene, &mut player);
+    assert!(player.take_package_replaced());
+    assert_eq!(
+        common::pictures_made_or_taken_down(&updates),
+        Vec::<&MeshUpdate>::new()
+    );
+
+    // A voxel of it on top of the ship, and one on the ground of the planet.
+    let number = common::raw_in(&scene.rig.content, MATERIAL);
+    let channel = CaveContent::new().block_channel();
+    let on_the_ship = VoxelCoordinate::new(1, 3, 1);
+    let on_the_ground = VoxelCoordinate::new(0, top_of_the_column(0, 0) + 1, 0);
+    scene.run(move |world| {
+        for (grid, voxel) in [(ship, on_the_ship), (planet(), on_the_ground)] {
+            world
+                .grid(grid)
+                .unwrap()
+                .set(channel, voxel, number)
+                .unwrap();
+        }
+    });
+    let updates = common::updates_of_settling(&mut scene, &mut player);
+    for (drawn, voxel) in [(ship, on_the_ship), (planet(), on_the_ground)] {
+        let faces: usize = updates
+            .iter()
+            .filter_map(|update| match update {
+                MeshUpdate::UploadGridBrick {
+                    grid,
+                    coordinate,
+                    mesh,
+                } if *grid == drawn && *coordinate == voxel.split().0 => Some(mesh),
+                _ => None,
+            })
+            .map(|mesh| common::faces_drawn_with_the_picture_of(&player, mesh, number))
+            .sum();
+        // (Every face of the voxel but the one it stands on.)
+        assert!(faces >= 5, "{drawn:?}: {faces}");
+    }
 }

@@ -2285,3 +2285,15 @@ So moving the planet already cost 1.7 / 2.4 ms before (the near maps hold it), a
 **Built:** the owner's change to the prototype generator, for brightness only (`Raised` in `materials/look.rs`): `minimum + (maximum - minimum) * t ^ exponent`, so the brightness of a material stays between its minimum and maximum. Hue and saturation are as they were. Every material looks different where its exponent of brightness is not 1.
 
 **Checked:** two new tests failed on the old code and pass now, and a property test of the new order; the three pinned pictures were pinned anew. **Measured:** of 20,000 ids, nearly black pictures 11.2% before and 2.7% after, dim ones 24.8% and 15.6%.
+
+## An appended block keeps the meshes (2026-11-30)
+
+**Built:** a replaced package whose table draws every old block as before no longer makes the client mesh again (`package-replacement-spec.md`, "Appended blocks keep the meshes", has the rules and the figures). In `engine/block_models`: the palette's entries that are not a block's own colour begin at the next multiple of 4,096 and are in the order of the blocks; `BlockTable::keeps_the_meshes_of`. In `engine/world_view`: `set_block_table` on the meshers, and the table travels with each mesh job (the worker threads held the one they were started with). In `engine/game_shell`: the session swaps the table or makes everything again.
+
+**Measured:** a discovery went from 0.39, 0.96 and 5.8 s of redrawing (view radius 4, 6, 12) to a view that settles in under 0.03 s with no mesh removed or made.
+
+**Checked:** table tests (appending any kind of block leaves the old materials and entries, also in random orders; each way of drawing a block otherwise is noticed), mesher tests, and Cave end to end: ground, a ship, a planet with its nodes, the nodes of space, a late joiner with the same mesh, a replay across a discovery with the meshes that were live, and a reload that does change a block still remaking. 16 deliberate breakages, all caught in the end (one survived first: no test told two slabs with the same shape number apart).
+
+**Pins moved:** the three `block_golden.rs` tables (material numbers only).
+
+**Not done or not seen:** not looked at in a window; the server's coarse nodes keep the table it started with (right for materials).

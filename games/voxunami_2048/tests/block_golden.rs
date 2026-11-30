@@ -63,10 +63,15 @@ const PINNED_PACKAGE: (usize, u64) = (3370, 6_471_202_151_299_478_554);
 
 /// Moved on 2026-11-09 by the new word `joint none` in every line (the dev ball joint, `decisions/joints-and-cars.md`, step 2): the behaviour digests are of text that has the word, and
 /// the control is that the old text, with the word taken out, has the old digest for every block (4 of 4) and the palette line is as it was.
+///
+/// **Material numbers moved on 2026-11-30, and nothing a block is or looks like** (`docs/specs/package-replacement-spec.md`, "Appended blocks keep the meshes"): what a block draws besides its
+/// own colour begins at 4,096 (`BLOCK_COLOR_ROOM`), block after block, and no longer right after the last block, so that appending a block moves no number. The face numbers, the behaviour
+/// digests (they are of text that has the numbers) and the palette line moved (187 to 4279 entries, of which the room for blocks is the difference). Checked before re-pinning: for every block,
+/// state, orientation and face, the colour and the picture drawn, the shape, the flags and the number of a shape that stops the sun were identical to what they were.
 const PINNED_TABLE: &[&str] = &[
     " 0 voxunami_2048:air: colour #000000, 1 states, state 0 faces [0 0 0 0 0 0], front none, axis none, docking none, joint none, placement Fixed, behaviour 67ba0384e7f1d7a0",
-    " 1 voxunami_2048:stone: colour #b3b3b3, 1 states, state 0 faces [4 4 4 4 4 4], front none, axis none, docking none, joint none, placement Fixed, behaviour 7eb062a847a2466e",
-    " 2 voxunami_2048:ice: colour #c6d2d9, 1 states, state 0 faces [65 65 65 65 65 65], front none, axis none, docking none, joint none, placement Fixed, behaviour 9c0fddc3a388074b",
-    " 3 voxunami_2048:spring_ice: colour #d9cfac, 1 states, state 0 faces [126 126 126 126 126 126], front none, axis none, docking none, joint none, placement Fixed, behaviour c890872e95772f3b",
-    "palette: 187 colours, digest 42a4a72f5966cadc, pictures 0 on it, digest 3d334905d0001615",
+    " 1 voxunami_2048:stone: colour #b3b3b3, 1 states, state 0 faces [4096 4096 4096 4096 4096 4096], front none, axis none, docking none, joint none, placement Fixed, behaviour edaa6a8531ea7df5",
+    " 2 voxunami_2048:ice: colour #c6d2d9, 1 states, state 0 faces [4157 4157 4157 4157 4157 4157], front none, axis none, docking none, joint none, placement Fixed, behaviour 43ab5eb8dff9bcdd",
+    " 3 voxunami_2048:spring_ice: colour #d9cfac, 1 states, state 0 faces [4218 4218 4218 4218 4218 4218], front none, axis none, docking none, joint none, placement Fixed, behaviour 8484779e90b886a5",
+    "palette: 4279 colours, digest 437bfcdc3a7d3b5c, pictures 0 on it, digest 9b31e42c2d8de8d5",
 ];

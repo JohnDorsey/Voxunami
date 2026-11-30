@@ -15,6 +15,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use block_models::FacePicture;
 use game_shell::host::build_server_with;
 use game_shell::session::{Mode, Session};
 use game_shell::view::camera_at;
@@ -27,6 +28,7 @@ use renderer::Camera;
 use server::{GridView, Server, ServerWorld, ShipSettings};
 use transport::Connection;
 use transport::loopback::LoopbackConnector;
+use voxel_meshing::PackedBrickMesh;
 use voxel_space::{
     BrickCoordinate, EntityPose, GravitySettings, GridId, GridPose, LevelIndex, Orientation,
     VoxelCoordinate, WorldPosition,
@@ -35,6 +37,7 @@ use voxunami_cave::aboard::in_voxels;
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
 use world_storage::{MemoryShipFiles, ParsedWorld, ShipFileName, ShipFiles};
+use world_view::MeshUpdate;
 
 pub const VIEW_RADIUS: i128 = 3;
 pub const SEED: u64 = 2024;
@@ -1097,4 +1100,59 @@ pub fn top_of_the_column(x: i128, z: i128) -> i128 {
         }
     }
     panic!("no ground in the column");
+}
+
+/// What the host of a running server does between two ticks: makes the blocks the rules asked for. Returns how many were new.
+pub fn host_between_ticks(scene: &mut Scene) -> usize {
+    let wanted = scene.rig.server.take_requested_blocks();
+    let Scene { rig, package, .. } = scene;
+    game_shell::add_blocks(&mut rig.content, &wanted, package, &mut rig.server)
+        .expect("the server takes the new package")
+}
+
+/// Ticks the server until the player's view is quiet; returns what the renderer was told on the way.
+pub fn updates_of_settling(scene: &mut Scene, player: &mut Player) -> Vec<MeshUpdate> {
+    player.send_pose();
+    let server = &mut scene.rig.server;
+    player
+        .settle(|| {
+            server.step();
+        })
+        .unwrap()
+}
+
+/// The updates that take down or make the picture of something: not where a ship is, or which grid is the ground of a planet.
+pub fn pictures_made_or_taken_down(updates: &[MeshUpdate]) -> Vec<&MeshUpdate> {
+    updates
+        .iter()
+        .filter(|update| {
+            !matches!(
+                update,
+                MeshUpdate::GridPose { .. } | MeshUpdate::GridIsGround(_)
+            )
+        })
+        .collect()
+}
+
+/// How many faces of the whole cubes in `mesh` the player's palette draws with the picture of the block numbered `number`.
+pub fn faces_drawn_with_the_picture_of(
+    player: &Player,
+    mesh: &PackedBrickMesh,
+    number: u32,
+) -> usize {
+    let block = player.package().blocks[number as usize]
+        .1
+        .as_ref()
+        .expect("the client has its definition");
+    let tile = block.pictures().expect("the client drew its picture").top;
+    let words = player.block_table().palette_pictures();
+    mesh.quads
+        .iter()
+        .filter(|quad| {
+            words
+                .get(quad.unpack().material as usize)
+                .and_then(|&word| FacePicture::from_word(word))
+                .is_some_and(|picture| picture.tile == tile)
+        })
+        .count()
 }

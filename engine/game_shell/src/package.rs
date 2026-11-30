@@ -2059,7 +2059,7 @@ mod tests {
     fn packs_whose_blocks_need_more_colours_than_can_be_drawn_are_refused_and_change_nothing() {
         let mut content = package();
         let before = content.package_data();
-        // Two blocks of the game, one of the pack, and as many colours for the states of one as can be drawn.
+        // Two blocks of the game, one of the pack, and as many colours for the states of one as can be drawn, which come after the room for blocks.
         let most = renderer::MAXIMUM_GAME_MATERIALS;
         let colors = vec!["[0, 0, 0]"; most].join(", ");
         let heavy = format!(r#"{{ "color": [0,0,0], "state_colors": [{colors}] }}"#);
@@ -2070,7 +2070,7 @@ mod tests {
             errors.to_string(),
             format!(
                 "the packs together: the blocks need {} colours and at most {most} can be drawn",
-                most + 3
+                block_models::BLOCK_COLOR_ROOM + most
             )
         );
         assert_eq!(content.package_data(), before);
