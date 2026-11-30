@@ -48,7 +48,7 @@ A material is a block with a string id. It has **one seed: its id**.
 - Origin, traits and version are written **the first time the id enters saved data** (an edited brick, a ship, a held thing). An id cannot be turned back into a planet, so without them its properties could not be worked out again.
 - **The first player to pick a material up names it** and is recorded as its finder. A name is checked like a nickname, an operator may change it, and the finder chooses whether to be shown.
 - A hint about a material's origin is coarse, and the same every time it is asked.
-- **Not kept:** properties (a leak is the exception, below). A large server running for decades may discover billions of materials.
+- **Not kept:** properties. A large server running for decades may discover billions of materials.
 
 ### The secret
 
@@ -57,7 +57,7 @@ A material is a block with a string id. It has **one seed: its id**.
 
 ### Recovering from a leaked secret
 
-A server can **partly** recover (owner, 2026-11-29): it stores the properties of every material discovered before as fixed data, and switches to a new secret. The details are in section 9.
+A server can **partly** recover (owner, 2026-11-29): it **switches to a new secret and keeps the old one for the materials already recorded**, and each record says which secret made it. Those materials stay as they were, and what the thief could work out about them stays known. Everything without a record is protected again. Properties are still not stored. What counts as recorded, and what happens to the rest, are in section 9.
 
 ## 6. Overrides and packs
 
@@ -73,12 +73,14 @@ A server can **partly** recover (owner, 2026-11-29): it stores the properties of
 - **A look is a fingerprint.** Whoever has been sent a planet's set can match a bought block to that planet.
 - **Behaviour reveals.** Walking, bouncing and how a ship moves show some properties without a machine.
 - Where each slot lies can be computed by anyone from the public terrain seeds. What fills it cannot.
-- **Losing the world's secret changes every material** that is not stored. A copy of a world without it cannot work out any such material, discovered ones included.
+- **Losing a world's secret changes every material made with it.** A copy of a world without it cannot work out any such material, discovered ones included.
 - **Materials do not move between worlds**: another server did not make the id, so it does not accept it. In a build brought from another world they stay as unknown blocks, preserved.
 - **A recording** holds ids and visible traits, so it must carry the texture generator, or name it by hash and keep it, or old looks change or go missing.
 
 ### The first version
 
+- **Built first:** the derivation from the secret and the material record. It needs neither the wasm host nor a new dependency (BLAKE3 and the operating system's randomness are used already).
+- **Interactive prototypes** are made and tried with the owner before the built-in texture generator is built.
 - A measuring machine **shows its reading**; the server keeps no record of who knows what.
 - **Texture code built into the client** first; third-party wasm texture generators later.
 - It may keep material names in today's block registry (perhaps 150 to 200 MB for a million materials; an estimate), which **must be replaced before the first release**.
@@ -106,12 +108,22 @@ The time a client takes to draw a planet's textures has not been measured.
 
 The right column is **my proposal** only.
 
+**Needed before the first build:**
+
+| Question | Proposal |
+|---|---|
+| Where the secret and the records live | in a private file beside the world file, not in it, so that a copy of the world gives away neither the secret nor which planet each material came from. A server that has records and no secret refuses to start, and never makes a new one in its place |
+| What makes a planet the same planet | its body's name in the world (`voxunami_cave:planet`; two bodies cannot share a name), so it keeps its materials when its terrain generator is upgraded or it is moved |
+| Whether a level's own terrain (the overworld, the great rivers) has materials | not in the first version: bodies only |
+| Which material generator makes a planet's materials, where a world has several | the body's definition names it, and otherwise a world's default; installing another generator then changes nothing that exists |
+| A material generator updated after a planet was seen but nothing was taken | the planet keeps the version in force when its set was first sent, as terrain regions keep theirs; this is a small record for each planet visited |
+| After a leak, which materials keep the old secret | every material with its id in saved data, or with a property told to anyone, those taken between the leak and its discovery included |
+| After a leak, a material that was seen but never taken | it changes: new id, look and properties |
+| Who draws the separate numbers of a third-party generator | the engine: the generator is given one number for each property it declares, and not the derived value, so a careless generator cannot tie them (section 3 would change to say so) |
+
+**Needed later:**
+
 | Question | Proposal |
 |---|---|
 | Where material ids and finders' names are kept, at scale | each saved file lists only the ids it uses (a ship's or a planet's file; a level's terrain by region, once regions are saved apart); a finder's name is in the material's record; numbers in memory are given out as files load and used again |
 | How much a planet's public kind (ice world, volcanic moon...) may shape its materials | it may move the limits and odds of the random draws, with overlap between kinds, and never decide which material or what value |
-| What to build first | the secret's derivation and the material record; the wasm host's steps 1 to 3 (`wasm-generator-host-spec.md`, section 9) serve terrain generators, which the first version of materials does not need |
-| After a leak, whether properties must be stored | no: keep the old secret for the materials already recorded, and write in each record which secret made it. Storing their properties is no safer, since the leaker has them already, and takes far more room |
-| After a leak, which materials count as discovered | every material with its id in saved data, or with a property told to anyone. The record says when it was first written, so an operator can leave out what was taken after the leak |
-| After a leak, a material that was seen but never taken | it changes: new id, look and properties |
-| Who draws the separate numbers of a third-party generator | the engine: the generator is given one number for each property it declares, and not the derived value, so a careless generator cannot tie them (section 3 would change to say so) |

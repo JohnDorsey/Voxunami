@@ -80,7 +80,8 @@ Every game gets: multiplayer, replay recording to video, lossless save round-tri
   secret is handled is in `specs/procedural-materials-spec.md`, section 5).
 - Procedural materials (owner, 2026-11-29; **not built**): each planet has its own. A material's id is public and means nothing; a client draws its look from the id
   and the visible traits the server sends; properties stay on the server, recomputed with a world secret and never saved, and are sent only as they are
-  discovered, each drawn separately so that one never gives away another. A server can partly recover from a leaked secret. A material generator stays a
+  discovered, each drawn separately so that one never gives away another. After a leak a server switches secrets and keeps the old one for what is
+  already recorded. A material generator stays a
   dependency of a world that used it. Definitions may override a material in part; each pack is sent whole or lazily. `specs/procedural-materials-spec.md`.
 
 ## Decided (rules for lattice simulation and physics)
