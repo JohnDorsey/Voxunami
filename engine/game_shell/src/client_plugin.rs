@@ -16,7 +16,7 @@ use line_language::{Call, CommandValue, Failure, Runner, Sigil, Step, WindowLine
 use namespaced_id::NamespacedId;
 use player_presence::PlayerState;
 use plugin_host::{Arguments, CommandSpec, Prompt};
-use protocol::{ClientId, Message, Tick, check_message};
+use protocol::{ClientId, Message, PlayerKey, Tick, check_message};
 use renderer::Camera;
 use winit::keyboard::KeyCode;
 use world_view::{RayHit, ViewChannels};
@@ -132,6 +132,8 @@ pub(crate) struct SessionView<'a> {
     pub tick: Tick,
     pub mode: Mode,
     pub own_client: ClientId,
+    /// The player's public key: who they are to a server. A recording being watched has none of its own.
+    pub own_key: PlayerKey,
 }
 
 impl std::fmt::Debug for ClientContext<'_> {
@@ -237,6 +239,11 @@ impl<'a> ClientContext<'a> {
     /// This client's identifier on the server.
     pub fn own_client(&self) -> ClientId {
         self.view.own_client
+    }
+
+    /// The player's public key, if they are playing: who they are to a server, which they may be asked for.
+    pub fn own_key(&self) -> Option<PlayerKey> {
+        (self.view.mode == Mode::Playing).then_some(self.view.own_key)
     }
 
     pub fn mode(&self) -> Mode {
@@ -873,6 +880,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         let result = with(&mut host, &mut context);
         (result, context.into_outgoing())
@@ -1141,6 +1149,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         assert_eq!(
             context
@@ -1542,6 +1551,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         assert_eq!(context.blocks_with(&FLAG), [id("a:one"), id("b:four")]);
     }

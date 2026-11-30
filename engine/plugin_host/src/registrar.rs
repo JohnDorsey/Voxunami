@@ -305,7 +305,10 @@ impl<'a> Registrar<'a> {
         spec: CommandSpec,
         run: impl FnMut(&mut Context<'_>, ClientId, &Arguments<'_>) + Send + 'static,
     ) {
-        if spec.name == crate::host::HELP_COMMAND || self.builder.commands.contains_key(spec.name) {
+        // (the host's own names are taken)
+        if [crate::host::HELP_COMMAND, crate::perm_command::PERM_COMMAND].contains(&spec.name)
+            || self.builder.commands.contains_key(spec.name)
+        {
             self.builder
                 .errors
                 .push(RegistrationError::DuplicateCommand(spec.name.to_owned()));

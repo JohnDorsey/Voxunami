@@ -64,7 +64,7 @@ pub fn play<G: GameDefinition>(options: PlayOptions) -> Result<(), String> {
         None => {
             let mut content = crate::packs::content_with_packs::<G>(options.packs.as_deref())?;
             let world = open_world(&mut content, options.world_file.as_deref(), options.seed)?;
-            let mut settings = HostSettings::local(view.view_radius);
+            let mut settings = HostSettings::of_the_player(view.view_radius, identity.player_key());
             if let Some(address) = &options.host {
                 settings.network = Some(Box::new(listen_on(address)?));
                 settings.announce_players = true;

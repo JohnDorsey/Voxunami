@@ -258,6 +258,24 @@ One grammar for every change **[proposed, D10]**, each printing a summary of wha
 | `/perm export`, `/perm import` | the whole rule set as one string, for backup (later) |
 | `/perm become_root CODE` | on a server with no root key yet, the first player to give the console's one-time code becomes root (7.8) |
 
+### As built (phase 4a, actors and ops, 2026-11-29)
+
+The check is in `engine/plugin_host` (`permission.rs`, and `/perm` in `perm_command.rs`). What differs from the text above, or was not said there:
+
+- **Actors** are a player (their key; the nickname is only for reading) and the console. Command blocks and functions get theirs with their phases.
+- **The check** runs after a call has been read against its tree and before it runs, for every command of the server, those in holes and those the window waits for included. It gives a record (`Decision { allowed, rule }`; the other fields of 7.4 come with the rules they describe). A refusal is a failure (S12) with words: `you may not use /tp: it is for ops`.
+- **Whom a command is for** is said on its tree (`CommandSpec::default_access`: everyone, ops or nobody), inherited by subcommands. This is the pack's proposal of 7.5, with nothing above it yet to override it. In Cave `/gamemode`, `/light` and `/tp` are for ops, **their reading forms too** (`/gamemode` alone, `/tp` alone), as "op-only: gamemode, light, tp" says.
+- **The groups** are `op` and `everyone`, and the only rule of them is that. `/perm group add|remove|members op PLAYER` (a connected player's nickname, without regard to case, or anyone's key). **Only root and the console may use `/perm group`**; delegation (7.6) is 4b's. A bare `/perm` says what you are, to anyone.
+- **`/help` and the list of commands** show each player only what they may use. `/help NAME` for a command that is not for them says whom it is for. `/perm` is listed only for one who can do something with it besides asking what they are.
+- **The ops are saved with the world** (`engine:permissions`, version 1), and once a world has had a list one is written even when it is empty, or the old list would stay in the file.
+- **Who is root is not in the world** (`Roots`, said by the program that runs the server). Singleplayer, hosted over the network or not (`--host`): the key of the player at this computer, and nobody else. A server only this process reaches (tests, screenshots): everyone. A dedicated server: a text file of keys, one a line (`--roots FILE`, else the world file's name with `.roots`), to which `--root KEY` adds; a line that is not a key stops the server from starting. `HostSettings` says nobody unless told.
+- **The setup code** (7.8) is printed on the dedicated server's console while the list is empty: 64 bits as four groups of four hexadecimal digits, dashes and case ignored. After a wrong code nobody's attempt counts for 100 ticks (5 s), and the console is told who tried and how often, never the code.
+- **The console** is the standard input of a dedicated server. A line is a command with or without its slash; `/help` and `/perm` work there, and a command of a game answers that it needs a player.
+- **`.key`** shows a player their public key.
+- No protocol change.
+- **Not built, with 4b:** grants and the two layers, delegation, expiry, the change log, `why/what/who`, `/perm new`.
+- **Open to the owner:** `/ship distance` changes a setting of the server and is for everyone (it was not in the list of op-only commands); whether reading forms should be open; **whether the ops belong in the world at all**: a world file got from someone else brings its op list with it, so whoever made it is an op on the server that runs it (they may then use what is for ops, not `/perm group`). The other place is a server file beside the root list.
+
 ## 8. Commands become richer
 
 ### 8.1 Subcommands in `CommandSpec`
@@ -370,7 +388,7 @@ Tests first in each phase, the safest piece next, verify, continue (the project'
 | **1 chat** | nicknames (charset, uniqueness, protocol bump), the `chat` message, rate limit, box opens on a non-sigil line | wire round-trip; charset property test; two players with the same wish get distinct names; replay shows chat |
 | **2 line language** *(built 2026-11-24, see "As built" after 4.7)* | scanner and evaluator for `/` and `.` holes (no Monty yet), escapes, typed slots, return values, errors that name the hole | scanner property tests; golden table of section 4.7; "results are never rescanned" test; client `{.}` escaping test |
 | **3 subcommands** *(built 2026-11-29 with S11 and S12, see "As built" after 8.1; the result classes of S14 wait for phase 5)* | the tree in `CommandSpec`, ids, classes, usage and `help` from the tree, the self-check | every existing command parses the same text as before; usage lines unchanged except the new ones (the owner unpinned them on 2026-11-29) |
-| **4a actors and ops** | `Actor`, the `op` group, op-only defaults, `/perm become_root`, the root list, console as root | `/gamemode`, `light`, `tp` refused for a non-op with words; the first-start flow; empty list means nobody |
+| **4a actors and ops** *(built 2026-11-29, see "As built" after 7.9)* | `Actor`, the `op` group, op-only defaults, `/perm become_root`, the root list, console as root | `/gamemode`, `light`, `tp` refused for a non-op with words; the first-start flow; empty list means nobody |
 | **4b groups and grants** | groups, grants, the two layers, delegation, expiry in ticks, change log, `why/what/who`, `/perm new`, packs' proposed defaults | decision-record golden tests; the two-dimension conflict fixtures; a ban in the guardrail layer beats a personal allow; expiry is by tick (a clock-free test); a rename keeps grants |
 | **P playtest** | the protocol in `docs/history/permissions-survey/notes-5-models-and-method.md` (five testers, three rounds, success criteria first) on tasks T3, T8, T11, T13 first | **no later than the first prototype of 4b's two layers** (P10) |
 | **data review** | a document: what Monty sees, and its Python names, for the owner's yes | owner's review; no code |

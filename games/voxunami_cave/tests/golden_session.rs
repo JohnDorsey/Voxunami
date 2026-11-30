@@ -411,8 +411,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// more block). Windows only.
 /// Both together (the merge of 2026-11-29): main's 7,222,906, plus chat's 7, less the 6 of the `/level` line: 7,222,907; the hash is measured.
 /// The cave's commands as trees (2026-11-29): the list of commands in the reply to `/nonsense` names their subcommands (`/gamemode [creative|survival]`, `/joint lock|unlock|...`, `/light [classic|multiscale]`, `/ship create|push|...`), 10 + 24 + 5 + 46 = 85 bytes more, 7,222,907 to 7,222,992; the sum of the four strings is what the run gave. The saved world's hash did not move.
+/// `/perm` (2026-11-29, scripting phase 4a): the player of this session is root, being in the process, so the list of commands in the reply to `/nonsense` names `/perm [group]`, `, ` and 13 bytes, 15 in all, 7,222,992 to 7,223,007, as predicted. The saved world's hash did not move (a world with no op saves nothing of permissions).
 const PINNED: (u64, usize, u64) = (
-    17_422_506_817_224_718_560,
-    7_222_992,
+    5_365_125_686_879_208_960,
+    7_223_007,
     10_072_587_723_607_525_272,
 );

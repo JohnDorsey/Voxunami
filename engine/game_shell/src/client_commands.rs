@@ -207,6 +207,17 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
         |_, _| Ok(String::new()),
     );
     registrar.command(
+        CommandSpec::new(
+            "key",
+            "shows your public key: who you are to a server, to give to whoever runs one (it is no secret)",
+        )
+        .with_prefix('.'),
+        |context, _| match context.own_key() {
+            Some(key) => Ok(format!("your key is {key}")),
+            None => Err("a recording is being watched: there is no key of yours here".to_owned()),
+        },
+    );
+    registrar.command(
         CommandSpec::new("keys", "lists what the keys and mouse buttons do").with_prefix('.'),
         // Answered by the host, which knows every action.
         |_, _| Ok(String::new()),
@@ -574,6 +585,7 @@ mod tests {
             tick: protocol::Tick::ZERO,
             mode: Mode::Playing,
             own_client: protocol::ClientId::new(1),
+            own_key: protocol::PlayerKey::new([0xab; 32]),
         });
         let reply = host.command(line, &mut context);
         (reply, context.into_outgoing())
@@ -1087,23 +1099,32 @@ mod tests {
     }
 
     #[test]
+    fn key_shows_the_public_key_of_the_player() {
+        let mut settings = ClientSettings::new(0);
+        assert_eq!(
+            run(".key", &mut settings),
+            format!("your key is {}", "ab".repeat(32))
+        );
+    }
+
+    #[test]
     fn help_and_unknown_commands_say_what_there_is() {
         let mut settings = ClientSettings::new(0);
         assert!(run(".help", &mut settings).starts_with("client commands: .ambient"));
         assert_eq!(
             run(".dance", &mut settings),
-            "unknown client command .dance; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .keys, .maprelease [ON|OFF], .pixelshadows [ON|OFF], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "unknown client command .dance; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .pixelshadows [ON|OFF], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         assert_eq!(
             run(".", &mut settings),
-            "client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .keys, .maprelease [ON|OFF], .pixelshadows [ON|OFF], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .pixelshadows [ON|OFF], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         assert!(
             run(".help ambient", &mut settings).starts_with(".ambient [LEVEL]: sets how bright")
         );
         assert_eq!(
             run(".help nothing", &mut settings),
-            "there is no client command .nothing; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .keys, .maprelease [ON|OFF], .pixelshadows [ON|OFF], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "there is no client command .nothing; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .pixelshadows [ON|OFF], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         // Spaces round the words do not matter.
         assert_eq!(

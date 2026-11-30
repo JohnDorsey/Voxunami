@@ -18,7 +18,7 @@ use player_presence::{
 use plugin_host::{
     FormId, HoleAnswer, HoleRequest, Prompt, PromptClosed, UiAction, UiClose, UiResponse, UiShow,
 };
-use protocol::{ClientId, Message};
+use protocol::{ClientId, Message, PlayerKey};
 use renderer::{Camera, SunOccluder};
 use transport::Connection;
 use voxel_grid::Grid;
@@ -220,6 +220,8 @@ pub struct Session<C: Connection, G: GameDefinition> {
     /// The level the meshes are of: the one the server last confirmed watching.
     meshed_level: Option<LevelIndex>,
     command_replies: Vec<String>,
+    /// The public key this session logged in with.
+    own_key: PlayerKey,
     /// Lines that wait for the server to run a command of a hole, by the number of the request sent for it.
     waiting_lines: BTreeMap<u32, WindowLine>,
     next_hole_request: u32,
@@ -347,6 +349,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             level: LevelIndex::MAIN,
             watched_center: None,
             meshed_level: None,
+            own_key: identity.player_key(),
             command_replies: Vec::new(),
             waiting_lines: BTreeMap::new(),
             next_hole_request: 0,
@@ -1592,6 +1595,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             tick,
             mode: self.mode,
             own_client,
+            own_key: self.own_key,
         });
         let result = with(&mut self.client_host, &mut context);
         let outgoing = context.into_outgoing();

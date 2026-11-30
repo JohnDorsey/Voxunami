@@ -1,6 +1,7 @@
 //! What the plugin host does, checked through a real server and the pretend game of
 //! `world_storage::test_support`.
 
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,12 +10,13 @@ use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use entities::{ComponentBag, EntityKindSpec, ItemSpec};
 use namespaced_id::NamespacedId;
 use plugin_host::{
-    Argument, CASCADE_LIMIT, CommandClass, CommandSpec, CommandValue, EntityDespawned,
-    EntitySpawned, Event, HandlerSpec, Phase, PlayerJoined, PlayerLeft, Plugin, PluginHost,
-    Registrar, RegistrationError, SaveScope, ShipParked, SystemSpec, Verdict,
+    Argument, CASCADE_LIMIT, CommandClass, CommandSpec, CommandValue, DefaultAccess,
+    EntityDespawned, EntitySpawned, Event, HandlerSpec, Phase, PlayerJoined, PlayerLeft, Plugin,
+    PluginHost, Registrar, RegistrationError, RootKeeper, Roots, SETUP_CODE_WAIT_TICKS, SaveScope,
+    ShipParked, SystemSpec, Verdict,
 };
-use protocol::{ClientMessage, EntityId, Message, ServerMessage};
-use server::test_support::log_in;
+use protocol::{ClientMessage, EntityId, Message, PlayerKey, ServerMessage};
+use server::test_support::{log_in, test_identity};
 use server::{GameLogic, GridView, Server, ServerConfig};
 use transport::Connection;
 use transport::loopback::{LoopbackConnection, loopback_listener};
@@ -216,12 +218,26 @@ fn game() -> Game {
 fn build(
     make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
 ) -> Result<Rig, RegistrationError> {
+    build_with_roots(make, Roots::nobody())
+}
+
+fn build_with_roots(
+    make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
+    roots: Roots,
+) -> Result<Rig, RegistrationError> {
+    build_in(sample_world(&game()), make, roots)
+}
+
+fn build_in(
+    world: world_storage::WorldData,
+    make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
+    roots: Roots,
+) -> Result<Rig, RegistrationError> {
     let game = game();
-    let world = sample_world(&game);
     let layout = world.main().overrides.layout().clone();
     let block = layout.channel_index(&id("core:block")).unwrap();
     let temperature = layout.channel_index(&id("core:temperature")).unwrap();
-    let host = PluginHost::new(make(block, temperature), &world)?;
+    let host = PluginHost::new(make(block, temperature), &world)?.with_roots(roots);
     let (malformed, declared, checked) = (
         host.malformed_messages_counter(),
         host.declared_messages(),
@@ -260,6 +276,12 @@ impl Rig {
             self.joined,
         );
         client
+    }
+
+    /// The sections a save of the world would hold.
+    fn save_sections(&mut self) -> Vec<Section> {
+        self.server.save(&game().registries()).unwrap();
+        self.server.world().opaque_sections().to_vec()
     }
 
     fn voxel(&mut self, channel: ChannelIndex, x: i128) -> u32 {
@@ -1539,7 +1561,14 @@ fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcomm
         nodes,
         [
             ("engine:help".to_owned(), read, true),
-            // `/zone` runs alone and reads; `list` takes that; `go` and `mark` change; `add` takes that and `remove` grants
+            // `/perm`, the host's own too: all of it is about permissions
+            ("engine:perm".to_owned(), permission, true),
+            ("engine:perm.become_root".to_owned(), permission, true),
+            ("engine:perm.group".to_owned(), permission, false),
+            ("engine:perm.group.add".to_owned(), permission, true),
+            ("engine:perm.group.remove".to_owned(), permission, true),
+            ("engine:perm.group.members".to_owned(), permission, true),
+            //`/zone` runs alone and reads; `list` takes that; `go` and `mark` change; `add` takes that and `remove` grants
             ("test:zone".to_owned(), read, true),
             ("test:zone.list".to_owned(), read, true),
             ("test:zone.go".to_owned(), change, true),
@@ -2593,4 +2622,387 @@ fn a_value_no_hole_could_take_is_answered_as_a_failure_and_a_bad_request_is_coun
         Err("its result is 2000 bytes long and a result may be at most 1024".to_owned())
     );
     assert_eq!(rig.malformed.load(Ordering::Relaxed), 1);
+}
+
+// ---- who may use which command (scripting-spec.md 6 and 7) ----
+
+/// What a program that runs a server keeps of its root list, and what it is told.
+#[derive(Clone, Default)]
+struct Kept {
+    keys: Arc<Mutex<Vec<Vec<PlayerKey>>>>,
+    notes: Log,
+}
+
+impl RootKeeper for Kept {
+    fn keep(&mut self, keys: &BTreeSet<PlayerKey>) -> Result<(), String> {
+        self.keys
+            .lock()
+            .unwrap()
+            .push(keys.iter().copied().collect());
+        Ok(())
+    }
+
+    fn note(&mut self, line: &str) {
+        note(&self.notes, line.to_owned());
+    }
+}
+
+fn key_of(ordinal: u8) -> PlayerKey {
+    test_identity(ordinal).player_key()
+}
+
+fn short_key_of(ordinal: u8) -> String {
+    key_of(ordinal).to_string()[..8].to_owned()
+}
+
+/// `/build` is for everyone, `/rule tides` for ops (the subcommand says nothing of its own), `/word` replies its words.
+fn plugin_with_access() -> Box<dyn Plugin> {
+    plugin("test:access", |registrar| {
+        registrar.command(
+            CommandSpec::new("build", "builds").class(CommandClass::Change),
+            |context, client, _| context.reply(client, "built"),
+        );
+        registrar.command(
+            CommandSpec::new("rule", "changes a rule")
+                .class(CommandClass::Change)
+                .default_access(DefaultAccess::Ops)
+                .subcommand(CommandSpec::new("tides", "turns the tides")),
+            |context, client, _| context.reply(client, "ruled"),
+        );
+        registrar.command(
+            CommandSpec::new("word", "says its words")
+                .class(CommandClass::Read)
+                .argument(Argument::rest("words").optional()),
+            |context, client, arguments| context.reply(client, &arguments.rest(0).join(" ")),
+        );
+    })
+}
+
+fn rig_with_roots(roots: Roots) -> Rig {
+    build_with_roots(|_, _| vec![plugin_with_access()], roots).unwrap()
+}
+
+fn say(rig: &mut Rig, client: &mut Client, command: &str) -> Vec<String> {
+    client.send(&ClientMessage::Command {
+        text: command.to_owned(),
+    });
+    rig.server.step();
+    rig.server.step();
+    client.replies()
+}
+
+const NOT_FOR_YOU: &str = "you may not use /rule tides: it is for ops";
+const CODE: &str = "1a2b-3c4d-5e6f-7081";
+
+#[test]
+fn a_command_for_ops_is_refused_with_words_to_a_player_who_is_not_one_and_stops_a_line() {
+    // an empty list of roots means nobody
+    let mut rig = rig_with_roots(Roots::nobody());
+    let mut alex = rig.join();
+    let _ = alex.replies();
+    assert_eq!(say(&mut rig, &mut alex, "/build"), ["built"]);
+    assert_eq!(say(&mut rig, &mut alex, "/rule tides"), [NOT_FOR_YOU]);
+    assert_eq!(
+        say(&mut rig, &mut alex, "/word {/rule tides} after"),
+        [format!("hole 1 (at character 7): {NOT_FOR_YOU}")]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm"),
+        ["you may use what everyone may"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm group add op player"),
+        ["you may not use /perm group add: only root may"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm become_root 1234"),
+        ["this server has no setup code to give"]
+    );
+}
+
+#[test]
+fn root_may_use_everything_and_decides_who_is_an_op_and_an_op_may_not_say_who_is() {
+    let mut rig = rig_with_roots(Roots::of([key_of(1)]));
+    let mut root = rig.join();
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(say(&mut rig, &mut root, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm"),
+        ["you are root: you may use everything"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        ["there are no ops"]
+    );
+    // the second player to join is called player_2, and a nickname is looked up without regard to case
+    let second = format!("player_2 ({})", short_key_of(2));
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group add op PLAYER_2"),
+        [format!("{second} is now an op")]
+    );
+    assert_eq!(other.replies(), ["you are now an op"]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group add op player_2"),
+        [format!("{second} is an op already")]
+    );
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), ["ruled"]);
+    assert_eq!(say(&mut rig, &mut other, "/perm"), ["you are an op"]);
+    assert_eq!(
+        say(&mut rig, &mut other, "/perm group remove op player"),
+        ["you may not use /perm group remove: only root may"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        [format!("the ops: {second}")]
+    );
+    // by the key, which works for a player who is not here
+    let third = key_of(3);
+    assert_eq!(
+        say(&mut rig, &mut root, &format!("/perm group add op {third}")),
+        [format!("{} is now an op", short_key_of(3))]
+    );
+    // in the order of the keys, one who is not here by the whole key
+    let mut members = [(key_of(2), second.clone()), (third, third.to_string())];
+    members.sort();
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        [format!("the ops: {}, {}", members[0].1, members[1].1)]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group remove op player_2"),
+        [format!("{second} is no longer an op")]
+    );
+    assert_eq!(other.replies(), ["you are no longer an op"]);
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), [NOT_FOR_YOU]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group remove op player_2"),
+        [format!("{second} is not an op")]
+    );
+    for (wrong, why) in [
+        (
+            "/perm group add op nobody_at_all",
+            "there is no player nobody_at_all here: name one who is connected, or give their key",
+        ),
+        (
+            "/perm group add wizards player_2",
+            "there is no group wizards; there is op",
+        ),
+        (
+            "/perm group add everyone player_2",
+            "every player is in everyone: it cannot be changed",
+        ),
+    ] {
+        assert_eq!(say(&mut rig, &mut root, wrong), [why], "{wrong}");
+    }
+}
+
+#[test]
+fn an_in_process_server_makes_every_player_root() {
+    let mut rig = rig_with_roots(Roots::everyone());
+    let mut anyone = rig.join();
+    let _ = anyone.replies();
+    assert_eq!(say(&mut rig, &mut anyone, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        say(&mut rig, &mut anyone, "/perm"),
+        ["you are root: you may use everything"]
+    );
+}
+
+#[test]
+fn the_list_of_commands_and_help_show_each_player_what_they_may_use() {
+    let mut rig = rig_with_roots(Roots::of([key_of(1)]));
+    let mut root = rig.join();
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(
+        say(&mut rig, &mut other, "/nonsense"),
+        ["unknown command; try /build, /help [COMMAND], /word [WORDS...]"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/nonsense"),
+        [
+            "unknown command; try /build, /help [COMMAND], /perm [group], /rule tides, /word [WORDS...]"
+        ]
+    );
+    assert_eq!(say(&mut rig, &mut other, "/help").len(), 3);
+    assert_eq!(say(&mut rig, &mut root, "/help").len(), 5);
+    assert_eq!(
+        say(&mut rig, &mut other, "/help rule"),
+        ["you may not use /rule: it is for ops"]
+    );
+    assert_eq!(say(&mut rig, &mut root, "/help rule").len(), 2);
+}
+
+#[test]
+fn the_first_player_to_give_the_setup_code_becomes_root_and_wrong_codes_are_counted_and_slowed() {
+    let kept = Kept::default();
+    let roots = Roots::nobody()
+        .with_setup_code(CODE)
+        .kept_by(Box::new(kept.clone()));
+    let mut rig = rig_with_roots(roots);
+    let mut alex = rig.join();
+    let mut second = rig.join();
+    let (_, _) = (alex.replies(), second.replies());
+    assert_eq!(
+        say(&mut rig, &mut alex, "/nonsense"),
+        ["unknown command; try /build, /help [COMMAND], /perm [become_root], /word [WORDS...]"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm become_root 0000-0000-0000-0000"),
+        ["that is not the code"]
+    );
+    // the next attempt, by anyone, has to wait
+    let right = format!("/perm become_root {CODE}");
+    assert_eq!(
+        say(&mut rig, &mut second, &right),
+        ["a wrong code was given a moment ago: wait and try again"]
+    );
+    for _ in 0..SETUP_CODE_WAIT_TICKS {
+        rig.server.step();
+    }
+    // the case and the dashes do not matter
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm become_root 1A2B3C4D5E6F7081"),
+        ["you are root now: you may use everything"]
+    );
+    assert_eq!(say(&mut rig, &mut alex, "/rule tides"), ["ruled"]);
+    assert_eq!(*kept.keys.lock().unwrap(), [vec![key_of(1)]]);
+    assert_eq!(
+        say(&mut rig, &mut second, &right),
+        ["this server has no setup code to give"]
+    );
+    let notes = lines(&kept.notes);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes[0].starts_with("a wrong setup code from player ("),
+        "{notes:?}"
+    );
+    assert!(notes[1].ends_with(") is root now"), "{notes:?}");
+    assert!(
+        notes.iter().all(|line| !line.contains("1a2b")),
+        "the code is not written down: {notes:?}"
+    );
+}
+
+#[test]
+fn a_server_that_has_a_root_already_takes_no_setup_code() {
+    let mut rig = rig_with_roots(Roots::of([key_of(9)]).with_setup_code(CODE));
+    let mut alex = rig.join();
+    let _ = alex.replies();
+    assert_eq!(
+        say(&mut rig, &mut alex, &format!("/perm become_root {CODE}")),
+        ["this server has no setup code to give"]
+    );
+}
+
+#[test]
+fn the_console_is_root_and_runs_what_needs_no_player() {
+    let mut rig = rig_with_roots(Roots::nobody());
+    let mut alex = rig.join();
+    let _ = alex.replies();
+    assert_eq!(
+        rig.server.run_console_command("perm group add op player"),
+        [format!("player ({}) is now an op", short_key_of(1))]
+    );
+    rig.server.step();
+    assert_eq!(alex.replies(), ["you are now an op"]);
+    assert_eq!(say(&mut rig, &mut alex, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        rig.server.run_console_command("/perm"),
+        ["you are the console: you may use everything"]
+    );
+    assert_eq!(
+        rig.server.run_console_command("/build"),
+        ["/build needs a player: the console is not one"]
+    );
+    assert_eq!(rig.server.run_console_command("/help").len(), 5);
+}
+
+#[test]
+fn the_ops_are_saved_with_the_world_and_one_who_was_removed_stays_removed() {
+    let mut rig = rig_with_roots(Roots::of([key_of(1)]));
+    let mut root = rig.join();
+    let _ = root.replies();
+    let section = id("engine:permissions");
+    let saved = |sections: &[Section]| {
+        sections
+            .iter()
+            .find(|saved| saved.identifier == section)
+            .cloned()
+    };
+    assert_eq!(
+        saved(&rig.save_sections()),
+        None,
+        "a world with no op saves nothing"
+    );
+    say(
+        &mut rig,
+        &mut root,
+        &format!("/perm group add op {}", key_of(2)),
+    );
+    let with_one = saved(&rig.save_sections()).expect("the ops are saved");
+    // a world that was saved with an op has them when it is loaded again
+    let reload = |section: Section| {
+        let mut world = sample_world(&game());
+        world.set_opaque_section(section);
+        build_in(
+            world,
+            |_, _| vec![plugin_with_access()],
+            Roots::of([key_of(1)]),
+        )
+        .unwrap()
+    };
+    let mut again = reload(with_one);
+    let mut root = again.join();
+    let mut other = again.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(say(&mut again, &mut other, "/rule tides"), ["ruled"]);
+    // and when the last op is taken away, the world is still told that there are none: its old list does not come back
+    say(&mut again, &mut root, "/perm group remove op player_2");
+    let emptied = saved(&again.save_sections()).expect("an empty list is saved over a full one");
+    let mut last = reload(emptied);
+    let mut root = last.join();
+    let mut other = last.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(say(&mut last, &mut other, "/rule tides"), [NOT_FOR_YOU]);
+}
+
+#[test]
+fn help_of_a_command_that_is_only_partly_for_a_player_says_only_that_part() {
+    // a command whose subcommands are all for ops, though it says nothing of itself
+    let part = || {
+        plugin("test:part", |registrar| {
+            registrar.command(
+                CommandSpec::new("tide", "moves the sea")
+                    .class(CommandClass::Change)
+                    .subcommand(
+                        CommandSpec::new("turn", "turns it").default_access(DefaultAccess::Ops),
+                    ),
+                |_, _, _| {},
+            );
+        })
+    };
+    let mut rig = build(|_, _| vec![part()]).unwrap();
+    let mut player = rig.join();
+    let _ = player.replies();
+    assert_eq!(
+        say(&mut rig, &mut player, "/help perm"),
+        ["/perm: says what you may use"],
+        "nothing about groups, or about a code there is none of"
+    );
+    assert_eq!(
+        say(&mut rig, &mut player, "/help tide"),
+        ["you may not use any of /tide"]
+    );
+    let mut with_a_code =
+        build_with_roots(|_, _| vec![part()], Roots::nobody().with_setup_code(CODE)).unwrap();
+    let mut player = with_a_code.join();
+    let _ = player.replies();
+    let lines = say(&mut with_a_code, &mut player, "/help perm");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].starts_with("/perm become_root CODE: "),
+        "{lines:?}"
+    );
 }

@@ -655,7 +655,7 @@ fn commands_the_game_does_not_know_are_answered() {
     assert_eq!(
         player.take_command_replies(),
         [
-            "unknown command; try /fly, /gamemode [creative|survival], /help [COMMAND], /joint lock|unlock|mobilize|immobilize|decouple, /level [list|go], /light [classic|multiscale], /ship create|push|hold|pilot|sit|buckle|unbuckle|undock|vanish|distance, /thrusters, /tp [WHERE] [NUMBERS...]",
+            "unknown command; try /fly, /gamemode [creative|survival], /help [COMMAND], /joint lock|unlock|mobilize|immobilize|decouple, /level [list|go], /light [classic|multiscale], /perm [group], /ship create|push|hold|pilot|sit|buckle|unbuckle|undock|vanish|distance, /thrusters, /tp [WHERE] [NUMBERS...]",
             "you are in voxunami_cave:overworld"
         ]
     );

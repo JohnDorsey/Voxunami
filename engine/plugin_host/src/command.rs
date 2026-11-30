@@ -132,6 +132,18 @@ impl CommandClass {
     }
 }
 
+/// Whom a command is for until an administrator says otherwise: what the pack that has it proposes. Root and the console may
+/// use everything (see [`crate::Roots`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DefaultAccess {
+    #[default]
+    Everyone,
+    /// The ops, and root.
+    Ops,
+    /// Nobody but root.
+    Nobody,
+}
+
 /// The id of a command or one of its subcommands, as a permission names it: `pack:command.subcommand`. The pack is the part
 /// before the colon of the id of the plugin that registered the command. (The parts are not [`NamespacedId`]s: a dot divides them.)
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -196,6 +208,7 @@ pub struct CommandSpec {
     runs_alone: bool,
     shown_as: &'static [&'static str],
     class: Option<CommandClass>,
+    default_access: Option<DefaultAccess>,
     prefix: char,
 }
 
@@ -209,6 +222,7 @@ impl CommandSpec {
             runs_alone: false,
             shown_as: &[],
             class: None,
+            default_access: None,
             prefix: '/',
         }
     }
@@ -218,6 +232,61 @@ impl CommandSpec {
     pub fn class(mut self, class: CommandClass) -> Self {
         self.class = Some(class);
         self
+    }
+
+    /// Whom the command is for until an administrator says otherwise: everyone, if nothing is said. A subcommand that says
+    /// nothing takes its parent's.
+    pub fn default_access(mut self, access: DefaultAccess) -> Self {
+        self.default_access = Some(access);
+        self
+    }
+
+    /// Whom the node the words name is for: this command if there are none (the words are those of
+    /// [`Arguments::subcommand`]).
+    pub(crate) fn access_of(&self, words: &[&str]) -> DefaultAccess {
+        let mut node = self;
+        let mut access = self.default_access.unwrap_or_default();
+        for word in words {
+            let Some(child) = node.subcommands.iter().find(|child| child.name == *word) else {
+                break;
+            };
+            node = child;
+            access = child.default_access.unwrap_or(access);
+        }
+        access
+    }
+
+    /// The command as someone who may use only what `allowed` says sees it: without the subcommands that are not for them,
+    /// and without being typed alone if that is not. `None` if nothing of it is left.
+    pub(crate) fn seen_by(&self, allowed: &dyn Fn(DefaultAccess) -> bool) -> Option<CommandSpec> {
+        self.seen_under(DefaultAccess::Everyone, allowed)
+    }
+
+    fn seen_under(
+        &self,
+        inherited: DefaultAccess,
+        allowed: &dyn Fn(DefaultAccess) -> bool,
+    ) -> Option<CommandSpec> {
+        let access = self.default_access.unwrap_or(inherited);
+        if self.subcommands.is_empty() {
+            return allowed(access).then(|| self.clone());
+        }
+        let subcommands: Vec<CommandSpec> = self
+            .subcommands
+            .iter()
+            .filter_map(|child| child.seen_under(access, allowed))
+            .collect();
+        let runs_alone = self.runs_alone && allowed(access);
+        (runs_alone || !subcommands.is_empty()).then(|| CommandSpec {
+            subcommands,
+            runs_alone,
+            ..self.clone()
+        })
+    }
+
+    /// Whether the command has any subcommand.
+    pub(crate) fn has_subcommands(&self) -> bool {
+        !self.subcommands.is_empty()
     }
 
     /// Adds a subcommand: a word typed after this command's name, with its own summary, arguments or subcommands. A command has

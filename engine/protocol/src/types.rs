@@ -89,6 +89,27 @@ impl PlayerKey {
     }
 }
 
+/// A text that is not a key: not 64 hexadecimal digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotAPlayerKey;
+
+impl std::str::FromStr for PlayerKey {
+    type Err = NotAPlayerKey;
+
+    /// Reads a key as [`PlayerKey`] is written: 64 hexadecimal digits, of either case.
+    fn from_str(text: &str) -> Result<Self, NotAPlayerKey> {
+        if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(NotAPlayerKey);
+        }
+        let mut bytes = [0; 32];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16)
+                .map_err(|_| NotAPlayerKey)?;
+        }
+        Ok(Self(bytes))
+    }
+}
+
 impl fmt::Display for PlayerKey {
     /// The key as 64 hexadecimal digits.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -272,6 +293,29 @@ mod nickname_tests {
             let suffix = format!("_{number}");
             prop_assert!(numbered.as_str().ends_with(&suffix));
             prop_assert!(!base.same_as(&numbered));
+        }
+    }
+}
+
+#[cfg(test)]
+mod player_key_tests {
+    use super::*;
+
+    #[test]
+    fn a_player_key_is_read_as_it_is_written_and_nothing_else_is_one() {
+        let key = PlayerKey::new(std::array::from_fn(|index| (index * 9) as u8));
+        let written = key.to_string();
+        assert_eq!(written.parse(), Ok(key));
+        assert_eq!(written.to_uppercase().parse(), Ok(key));
+        for wrong in [
+            "",
+            "ab",
+            &written[1..],
+            &format!("{written}0"),
+            &format!("g{}", &written[1..]),
+            &format!("+{}", &written[1..]),
+        ] {
+            assert_eq!(wrong.parse::<PlayerKey>(), Err(NotAPlayerKey), "{wrong:?}");
         }
     }
 }

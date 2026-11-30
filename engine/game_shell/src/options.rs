@@ -129,7 +129,13 @@ Usage: voxunami serve {command} [options]
                                   not less than the simulation distance)
   --ship-logout-policy POLICY     chair, always-stay or always-vanish: what a pilot's logout does to their ship
                                   (default chair: each ship does what it says)
+  --roots FILE                    the keys of those who may use everything, one a line (default: the world file with
+                                  .roots after its name)
+  --root KEY                      add a player's key to that list (a player's .key shows theirs); may be said again
   --help                          show this text
+
+While the list is empty the server prints a code, and the first player to type /perm become_root CODE becomes root.
+What is typed here is run as a command of the console, which may use everything (/perm group add op NAME, say).
 
 Players join with `voxunami {command} --join HOST[:PORT]`. The server saves on Ctrl-C.
 There are no passwords or encryption: run it on networks you trust.",
@@ -476,6 +482,10 @@ pub struct ServeOptions {
     pub view_radius: i128,
     /// How ships are kept.
     pub ships: server::ShipSettings,
+    /// Where the list of root keys is kept (`--roots`): `None` is beside the world file, or nowhere without one.
+    pub roots_file: Option<PathBuf>,
+    /// Keys to add to the list (`--root`).
+    pub root_keys: Vec<protocol::PlayerKey>,
 }
 
 pub fn parse_serve<G: GameDefinition>(
@@ -489,6 +499,8 @@ pub fn parse_serve<G: GameDefinition>(
         autosave_seconds: 60.0,
         view_radius: ViewOptions::default().view_radius,
         ships: server::ShipSettings::default(),
+        roots_file: None,
+        root_keys: Vec::new(),
     };
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
@@ -514,6 +526,15 @@ pub fn parse_serve<G: GameDefinition>(
                 if !(1..=16).contains(&options.view_radius) {
                     return Err("--view-radius must be between 1 and 16".to_owned());
                 }
+            }
+            "--roots" => options.roots_file = Some(PathBuf::from(value(&flag)?)),
+            "--root" => {
+                let typed = value(&flag)?;
+                options.root_keys.push(typed.parse().map_err(|_| {
+                    format!(
+                        "--root: {typed:?} is not a player's key (64 hexadecimal digits; .key shows a player theirs)"
+                    )
+                })?);
             }
             "--ship-simulation-distance" => {
                 options.ships.simulation_distance = parse_number(&flag, &value(&flag)?)?;
@@ -933,6 +954,8 @@ mod tests {
                 autosave_seconds: 10.0,
                 view_radius: 6,
                 ships: server::ShipSettings::default(),
+                roots_file: None,
+                root_keys: Vec::new(),
             }
         );
         assert_eq!(parse("--help").unwrap(), Parsed::ShowHelp);
@@ -940,6 +963,31 @@ mod tests {
         assert!(parse("--autosave -1").unwrap_err().contains("positive"));
         assert!(parse("--view-radius 99").unwrap_err().contains("between"));
         assert!(serve_usage::<ExampleGame>().contains("voxunami serve example"));
+    }
+
+    #[test]
+    fn a_dedicated_server_is_told_who_is_root_and_refuses_a_key_that_is_none() {
+        let parse =
+            |text: &str| parse_serve::<ExampleGame>(text.split_whitespace().map(str::to_owned));
+        let first = protocol::PlayerKey::new([7; 32]);
+        let second = protocol::PlayerKey::new([9; 32]);
+        let Parsed::Run(options) =
+            parse(&format!("--roots who.txt --root {first} --root {second}")).unwrap()
+        else {
+            panic!("expected options")
+        };
+        assert_eq!(options.roots_file, Some(PathBuf::from("who.txt")));
+        assert_eq!(options.root_keys, [first, second]);
+        assert!(
+            parse("--root me")
+                .unwrap_err()
+                .contains("not a player's key")
+        );
+        assert!(parse("--root").unwrap_err().contains("needs a value"));
+        let usage = serve_usage::<ExampleGame>();
+        for text in ["--roots", "--root KEY", "become_root"] {
+            assert!(usage.contains(text), "{text}");
+        }
     }
 
     #[test]

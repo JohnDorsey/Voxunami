@@ -8,17 +8,35 @@ use transport::tcp::TcpServerListener;
 
 use crate::definition::GameDefinition;
 use crate::files::{open_world, save_world};
-use crate::host::{Autosave, HostSettings, ServerThread, listen_on};
+use crate::host::{Autosave, HostSettings, ServerConsole, ServerThread, listen_on};
 use crate::options::ServeOptions;
+use crate::root_list::roots_for_serving;
 
-/// Runs a server until it is told to stop (Ctrl-C), then saves the world if a file was named.
+/// Runs a server until it is told to stop (Ctrl-C), then saves the world if a file was named. What is typed at its console is
+/// run as commands of the console.
 pub fn serve<G: GameDefinition>(options: &ServeOptions) -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let signalled = Arc::clone(&stop);
     ctrlc::set_handler(move || signalled.store(true, Ordering::Relaxed))
         .map_err(|error| format!("cannot watch for Ctrl-C: {error}"))?;
     let listener = listen_on(&options.listen)?;
-    serve_until::<G>(options, listener, &stop)
+    serve_with_console::<G>(options, listener, &stop, |console| {
+        // (the thread waits for the keyboard, and ends with the program)
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines() {
+                let Ok(line) = line else { return };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let Some(said) = console.run(&line) else {
+                    return;
+                };
+                for text in said {
+                    println!("{text}");
+                }
+            }
+        });
+    })
 }
 
 /// Like [`serve`], but on a listener the caller has made (to pick a free port, say), and stopping
@@ -28,12 +46,24 @@ pub fn serve_until<G: GameDefinition>(
     listener: TcpServerListener,
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    serve_with_console::<G>(options, listener, stop, |_| {})
+}
+
+/// Like [`serve_until`], handing the server's console to `console` once the server runs.
+pub fn serve_with_console<G: GameDefinition>(
+    options: &ServeOptions,
+    listener: TcpServerListener,
+    stop: &AtomicBool,
+    console: impl FnOnce(ServerConsole),
+) -> Result<(), String> {
+    let (roots, said_of_roots) = roots_for_serving(options)?;
     let mut content = crate::packs::content_with_packs::<G>(options.packs.as_deref())?;
     let world = open_world(&mut content, options.world_file.as_deref(), options.seed)?;
     let mut settings = HostSettings::local(options.view_radius);
     settings.ships = options.ships;
     settings.network = Some(Box::new(listener));
     settings.announce_players = true;
+    settings.roots = roots;
     if let Some(path) = &options.world_file {
         settings.world_file = Some(path.clone());
         settings.autosave = Some(Autosave {
@@ -43,6 +73,10 @@ pub fn serve_until<G: GameDefinition>(
     let host =
         ServerThread::<G>::start(content, world, settings).map_err(|error| error.to_string())?;
     println!("{} is running; press Ctrl-C to stop", G::title());
+    for line in said_of_roots {
+        println!("{line}");
+    }
+    console(host.console());
     while !stop.load(Ordering::Relaxed) && !host.has_failed() {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -80,6 +114,8 @@ mod tests {
             autosave_seconds: 3600.0,
             view_radius: 2,
             ships: server::ShipSettings::default(),
+            roots_file: None,
+            root_keys: Vec::new(),
         };
         let listener = listen_on(&options.listen).unwrap();
         // Nobody presses Ctrl-C: the command must end by itself because its server died.

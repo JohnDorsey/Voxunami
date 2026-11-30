@@ -8,8 +8,8 @@ use game_shell::GameContent;
 use lattice::ActiveVoxels;
 use namespaced_id::NamespacedId;
 use plugin_host::{
-    Argument, CommandClass, CommandSpec, Context, HandlerSpec, Phase, PlayerJoined, Plugin,
-    Registrar, SaveScope, SystemSpec,
+    Argument, CommandClass, CommandSpec, Context, DefaultAccess, HandlerSpec, Phase, PlayerJoined,
+    Plugin, Registrar, SaveScope, SystemSpec,
 };
 use protocol::{ClientId, Message};
 use server::{Audience, GridView, ServerWorld};
@@ -276,6 +276,7 @@ impl Plugin for LightPlugin {
         registrar.command(
             CommandSpec::new("light", "says which light the world has")
                 .class(CommandClass::Read)
+                .default_access(DefaultAccess::Ops)
                 .runs_alone()
                 .subcommand(
                     CommandSpec::new("classic", "changes to the classic light")

@@ -32,6 +32,8 @@ pub(crate) struct Queue {
     pub prompts: crate::prompt::Prompts,
     /// The forms that are open for players.
     pub forms: crate::forms::Forms,
+    /// Who is root and who is an op.
+    pub permissions: crate::permission::Permissions,
 }
 
 /// What a system, handler, message handler or command handler is given: the world, and the means to

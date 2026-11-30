@@ -48,7 +48,9 @@ pub use server_message::{
     EntityChange, EntityState, GeneratorAssignment, GridChange, GridContent, GridState,
     GridTerrainState, ServerMessage, Speaker, VoxelChange, Welcome, is_tick_boundary,
 };
-pub use types::{ClientId, EntityId, MAXIMUM_NICKNAME_LENGTH, Nickname, PlayerKey, Tick};
+pub use types::{
+    ClientId, EntityId, MAXIMUM_NICKNAME_LENGTH, Nickname, NotAPlayerKey, PlayerKey, Tick,
+};
 
 /// The most free regions (regions of viewpoints that have no body) one interest may hold, whatever a server allows: a message with more is malformed.
 pub const MAXIMUM_FREE_REGIONS: usize = 8;

@@ -18,6 +18,8 @@ mod forms;
 mod hole;
 mod host;
 mod order;
+mod perm_command;
+mod permission;
 mod prompt;
 mod registrar;
 mod registry;
@@ -25,6 +27,7 @@ mod spec;
 
 pub use command::{
     Argument, ArgumentKind, Arguments, CommandClass, CommandId, CommandNode, CommandSpec,
+    DefaultAccess,
 };
 pub use context::{CheckedGrid, Context, Intent, MindContext};
 pub use error::RegistrationError;
@@ -38,6 +41,7 @@ pub use forms::{
 pub use hole::{HoleAnswer, HoleRequest};
 pub use host::{CASCADE_LIMIT, PluginHost};
 pub use line_language::CommandValue;
+pub use permission::{Actor, Decision, RootKeeper, Roots, Rule, SETUP_CODE_WAIT_TICKS};
 pub use prompt::{
     MAXIMUM_PROMPT_OPTIONS, MAXIMUM_PROMPT_TEXT, Prompt, PromptAnswer, PromptClosed, PromptError,
     PromptId,

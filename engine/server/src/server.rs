@@ -235,6 +235,12 @@ impl Server {
         self.sessions.keys().copied()
     }
 
+    /// Runs a line typed at the server's console, between ticks, and returns what to print. What it did reaches the players
+    /// with the next tick.
+    pub fn run_console_command(&mut self, command: &str) -> Vec<String> {
+        self.logic.console_command(command, &mut self.world)
+    }
+
     /// The world as a world file and the files of the ships that are in memory, as it is right now, with the game's own state in it.
     /// `registries` are the content tables, as for [`Server::new`]. The server keeps running; this is how a server that never stops saves
     /// its world. Writing the set is `WorldSave::write`, with this server's [`Server::ship_files_mut`], before the next tick.

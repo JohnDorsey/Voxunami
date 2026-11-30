@@ -14,8 +14,8 @@ use game_shell::GameContent;
 use namespaced_id::NamespacedId;
 use player_presence::{SharedPresence, lock};
 use plugin_host::{
-    CommandClass, CommandSpec, Context, HandlerSpec, Phase, PlayerJoined, Plugin, Registrar,
-    SaveScope, SystemSpec, Verdict,
+    CommandClass, CommandSpec, Context, DefaultAccess, HandlerSpec, Phase, PlayerJoined, Plugin,
+    Registrar, SaveScope, SystemSpec, Verdict,
 };
 use protocol::{ClientId, EntityId, Message};
 use server::{Audience, GridView};
@@ -126,6 +126,7 @@ impl Plugin for ItemsPlugin {
         let shared = Arc::clone(&rules);
         let mut gamemode = CommandSpec::new("gamemode", "says which game mode this world is in")
             .class(CommandClass::Read)
+            .default_access(DefaultAccess::Ops)
             .runs_alone();
         for mode in [GameMode::Creative, GameMode::Survival] {
             gamemode = gamemode.subcommand(

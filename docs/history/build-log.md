@@ -4,6 +4,11 @@ What each phase built, and what was measured. History: read the phase you need (
 The decisions that came out of them are in `design-decisions.md`; the plan is in `plan.md`.
 
 ## Built
+Phase S4a (actors and ops, scripting-spec.md phase 4a, 2026-11-29; no protocol change):
+
+- `plugin_host` checks every command against whom it is for; `/perm`, the ops (saved with the world), root keys and a setup code. `game_shell`: the player at this computer is root; a dedicated server has a root file, `--roots`, `--root`, a console on its standard input; `.key`. Cave's `/gamemode`, `/light` and `/tp` are for ops.
+- Cave's pinned stream grew by the 15 bytes of `, /perm [group]` in the list of commands (its player is root, being in the process); 2048 and Eels never ask for the list and did not move; no saved world moved.
+
 Phase S3 (subcommands, failures and waiting, scripting-spec.md phase 3, 2026-11-25 and 2026-11-29; no protocol change):
 
 - Commands are trees with ids and classes (`CommandSpec::subcommand`, `PluginHost::command_nodes`); every Cave command was converted, and `/help` comes from the tree. The golden session of Cave grew by the 85 bytes of the four longer entries in the list of commands.

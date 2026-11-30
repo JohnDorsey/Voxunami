@@ -15,13 +15,13 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use game_shell::host::build_server_with;
+use game_shell::host::{build_server_with, build_server_with_roots};
 use game_shell::session::{Mode, Session};
 use game_shell::view::camera_at;
 use game_shell::{GameContent, GameDefinition, Identity, KeyCode};
 use namespaced_id::NamespacedId;
 use player_presence::{PlayerClient, player_kind};
-use plugin_host::{Phase, Plugin, Registrar, SystemSpec};
+use plugin_host::{Phase, Plugin, Registrar, Roots, SystemSpec};
 use protocol::ClientId;
 use renderer::Camera;
 use server::{GridView, Server, ServerWorld, ShipSettings};
@@ -91,6 +91,31 @@ impl Rig {
             build_server_with::<Cave>(&content, world, VIEW_RADIUS, plugins, disk).unwrap();
         // The tests of what ships do have no player near them, and ships are kept moving wherever the players are; the tests of
         // what the distances do say so (with `server.set_ship_settings`).
+        server.set_ship_settings(ShipSettings::everywhere());
+        Self {
+            content,
+            server,
+            connector,
+            files,
+            joined: 0,
+        }
+    }
+
+    /// The usual rig with this said of who is root (the others make every player root).
+    pub fn with_roots(roots: Roots) -> Self {
+        let content = CaveContent::new();
+        let world = content.new_overworld_world(SEED);
+        let files = MemoryShipFiles::new();
+        let plugins = Cave::plugins(&content);
+        let (mut server, connector) = build_server_with_roots::<Cave>(
+            &content,
+            world,
+            VIEW_RADIUS,
+            plugins,
+            Box::new(files.clone()),
+            roots,
+        )
+        .unwrap();
         server.set_ship_settings(ShipSettings::everywhere());
         Self {
             content,

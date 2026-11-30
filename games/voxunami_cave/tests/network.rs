@@ -13,9 +13,9 @@ use common::{Player, PlayerExt, VIEW_RADIUS, above_ground, ground_height};
 use game_shell::GameContent;
 use game_shell::Identity;
 use game_shell::files::{open_recording, open_world, record_connection, save_world};
-use game_shell::host::{HostSettings, ServerThread};
+use game_shell::host::{HostSettings, ServerConsole, ServerThread};
 use game_shell::options::ServeOptions;
-use game_shell::serve::serve_until;
+use game_shell::serve::{serve_until, serve_with_console};
 use game_shell::session::{Mode, Session};
 use game_shell::view::camera_at;
 use protocol::{ClientMessage, ServerMessage};
@@ -71,6 +71,8 @@ impl DedicatedServer {
             autosave_seconds,
             view_radius: VIEW_RADIUS,
             ships: server::ShipSettings::default(),
+            roots_file: None,
+            root_keys: Vec::new(),
         };
         let thread = std::thread::spawn(move || serve_until::<Cave>(&options, listener, &stopping));
         Self {
@@ -497,6 +499,8 @@ fn a_dedicated_server_does_not_start_when_its_packs_have_problems() {
         autosave_seconds: 60.0,
         view_radius: VIEW_RADIUS,
         ships: server::ShipSettings::default(),
+        roots_file: None,
+        root_keys: Vec::new(),
     };
     let error = serve_until::<Cave>(&options, listener, &AtomicBool::new(true)).unwrap_err();
     assert!(
@@ -506,4 +510,120 @@ fn a_dedicated_server_does_not_start_when_its_packs_have_problems() {
         "{error}"
     );
     std::fs::remove_dir_all(&packs).unwrap();
+}
+
+/// A player who is this install, joined over `connection`.
+fn join_as(connection: Box<dyn Connection>, identity: &Identity) -> Player {
+    let mut player = Session::<_, Cave>::connect(
+        connection,
+        identity,
+        "player",
+        Mode::Playing,
+        VIEW_RADIUS,
+        camera_at([16.5, 110.0, 16.5], 0.0, 0.0),
+        || std::thread::sleep(Duration::from_millis(1)),
+    )
+    .unwrap();
+    settle(&mut player);
+    player.take_command_replies();
+    player
+}
+
+/// What the server answers a command with, waited for.
+fn answer(player: &mut Player, command: &str) -> Vec<String> {
+    player.send_command(command);
+    let mut replies = Vec::new();
+    wait_until("the answer to a command", || {
+        let _ = player.advance();
+        replies.extend(player.take_command_replies());
+        !replies.is_empty()
+    });
+    replies
+}
+
+#[test]
+fn a_dedicated_server_makes_root_of_the_keys_it_is_told_of_and_has_a_console() {
+    let owner = Identity::from_secret([201; 32]);
+    let listener = TcpServerListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_address().unwrap();
+    let options = ServeOptions {
+        listen: address.to_string(),
+        seed: SEED,
+        world_file: None,
+        packs: None,
+        autosave_seconds: 60.0,
+        view_radius: VIEW_RADIUS,
+        ships: server::ShipSettings::default(),
+        roots_file: None,
+        root_keys: vec![owner.player_key()],
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let (handed, consoles) = std::sync::mpsc::channel::<ServerConsole>();
+    let thread = std::thread::spawn(move || {
+        serve_with_console::<Cave>(&options, listener, &stopping, |console| {
+            handed.send(console).unwrap();
+        })
+    });
+    let console = consoles
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the server hands its console over");
+    let connect = || -> Box<dyn Connection> {
+        Box::new(TcpConnection::connect(address, Duration::from_secs(5)).unwrap())
+    };
+    let mut root = join_as(connect(), &owner);
+    let mut other = join_as(connect(), &Identity::from_secret([202; 32]));
+    assert_eq!(
+        answer(&mut root, "/gamemode"),
+        ["this world is in creative mode"]
+    );
+    assert_eq!(
+        answer(&mut other, "/gamemode"),
+        ["you may not use /gamemode: it is for ops"]
+    );
+    let key = Identity::from_secret([202; 32]).player_key();
+    let said = console.run(&format!("perm group add op {key}")).unwrap();
+    assert!(said[0].ends_with(" is now an op"), "{said:?}");
+    // what the console did reaches the player with a tick of its own
+    let mut told = Vec::new();
+    wait_until("the word that they are an op", || {
+        let _ = other.advance();
+        told.extend(other.take_command_replies());
+        !told.is_empty()
+    });
+    assert_eq!(told, ["you are now an op"]);
+    assert_eq!(
+        answer(&mut other, "/gamemode"),
+        ["this world is in creative mode"]
+    );
+    stop.store(true, Ordering::Relaxed);
+    thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_hosted_game_makes_root_of_the_player_who_hosts_it_and_of_nobody_who_joins() {
+    let hosting = Identity::from_secret([203; 32]);
+    let content = CaveContent::new();
+    let world = content.new_overworld_world(SEED);
+    let listener = TcpServerListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_address().unwrap();
+    let mut settings = HostSettings::of_the_player(VIEW_RADIUS, hosting.player_key());
+    settings.network = Some(Box::new(listener));
+    let host = ServerThread::<Cave>::start(content, world, settings).unwrap();
+    let mut at_home = join_as(Box::new(host.connect().unwrap()), &hosting);
+    let mut remote = join_as(
+        Box::new(TcpConnection::connect(address, Duration::from_secs(5)).unwrap()),
+        &Identity::from_secret([204; 32]),
+    );
+    assert_eq!(
+        answer(&mut at_home, "/gamemode"),
+        ["this world is in creative mode"]
+    );
+    assert_eq!(
+        answer(&mut remote, "/gamemode"),
+        ["you may not use /gamemode: it is for ops"]
+    );
+    drop(at_home);
+    drop(remote);
+    host.stop().unwrap();
 }

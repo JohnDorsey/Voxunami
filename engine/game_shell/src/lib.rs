@@ -30,6 +30,7 @@ mod packs;
 mod planet_view_tests;
 mod player_identity;
 pub mod prepare;
+mod root_list;
 pub mod screen;
 pub mod serve;
 pub mod session;

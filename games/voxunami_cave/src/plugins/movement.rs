@@ -8,8 +8,8 @@ use game_shell::GameContent;
 use namespaced_id::NamespacedId;
 use player_presence::{PlayerPose, Presence, SharedPresence, lock};
 use plugin_host::{
-    Argument, Arguments, CommandClass, CommandSpec, HandlerSpec, Phase, PlayerLeft, Plugin,
-    Registrar, SystemSpec,
+    Argument, Arguments, CommandClass, CommandSpec, DefaultAccess, HandlerSpec, Phase, PlayerLeft,
+    Plugin, Registrar, SystemSpec,
 };
 use protocol::ClientId;
 use server::ServerWorld;
@@ -458,6 +458,7 @@ impl Plugin for MovementPlugin {
                 "goes to a place or to coordinates; /tp alone lists the places",
             )
             .class(CommandClass::Change)
+            .default_access(DefaultAccess::Ops)
             .argument(Argument::word("where").optional())
             .argument(Argument::rest("numbers").optional())
             .shown_as(&["", "X Y Z", "PLACE [LATITUDE LONGITUDE | X Y Z]"]),
