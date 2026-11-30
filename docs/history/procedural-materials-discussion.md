@@ -212,3 +212,12 @@ Colour family, glow, roughness and metalness are visible, so anything chosen for
 
 **Questions:** (g) adopt this design, dropping the far colour byte? my pick yes. (h) the server decides the visible traits (11b)? my pick yes. Still open: (d) names kept with the data (10c), pick yes; (e) 128-bit ids, pick yes, now with nothing else in the name.
 
+
+## 12. The open questions answered, and a leaked secret (2026-11-29)
+
+The owner agreed to the proposals of the specification's section 9 except three (where names are kept, how far a planet's kind shapes materials, what to build first), asked for the separate drawing of properties to be explained, and added a wish: a server should be able to recover partly from a leaked key, by storing the properties of every discovered material as fixed data and switching to a new key.
+
+- **Storing is not what protects.** A leaker who holds the old secret can already work out every material made with it, and stored copies do not take that back. Keeping the old secret, with each record saying which secret made it, protects exactly as much and stores one number instead of every property. What switching protects is everything with no record yet. **[believed; nothing built]**
+- **The cost of storing**, if wanted all the same: perhaps 100 to 150 bytes a material, so 100 to 150 GB for a billion **[an estimate]**.
+- **Names today:** a ship file writes the whole of each registry its channels use, not only the entries it uses (`ShipFormat::new` clones the table) **[read: `engine/world_storage/src/ship_file.rs`]**. A ship file already translates its own numbers when read, so listing only what is used is a small change there; a level's terrain is one world file today and would need region files first. **[believed]**
+- **The order of work:** the wasm host's steps are for terrain generators. The first version of materials has its texture code built into the client, so nothing in it waits for the host; the earlier pick of "host first" rested on its changing no file format, not on a dependency.
