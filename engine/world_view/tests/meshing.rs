@@ -41,7 +41,19 @@ fn apply(live: &mut HashMap<BrickCoordinate, PackedBrickMesh>, updates: Vec<Mesh
             MeshUpdate::UploadCoarse { .. }
             | MeshUpdate::RemoveCoarse(_)
             | MeshUpdate::UploadGridCoarse { .. }
-            | MeshUpdate::RemoveGridCoarse { .. } => {
+            | MeshUpdate::RemoveGridCoarse { .. }
+            | MeshUpdate::HideCoarse(_)
+            | MeshUpdate::ShowCoarse(_)
+            | MeshUpdate::UploadHiddenCoarse { .. }
+            | MeshUpdate::UploadHiddenGridCoarse { .. }
+            | MeshUpdate::HideGridCoarse { .. }
+            | MeshUpdate::ShowGridCoarse { .. }
+            | MeshUpdate::UploadHiddenBrick { .. }
+            | MeshUpdate::UploadHiddenGridBrick { .. }
+            | MeshUpdate::HideBrick(_)
+            | MeshUpdate::ShowBrick(_)
+            | MeshUpdate::HideGridBrick { .. }
+            | MeshUpdate::ShowGridBrick { .. } => {
                 panic!("the mesher of bricks made an update for a coarse node")
             }
         }
@@ -585,4 +597,30 @@ fn a_table_with_a_block_appended_meshes_nothing_again_and_is_what_a_brick_that_c
         5,
         "{drawn:?}"
     );
+}
+
+/// A window updates once a frame, so a thread that is handed only a few jobs is idle for most of it: what the mesher hands out follows what its threads finished since the
+/// update before (`job_feed`). At four for each thread, whatever they did, a window was held to some 2,600 jobs a second at 60 frames a second.
+#[test]
+fn threads_that_finish_what_they_are_handed_are_handed_more() {
+    let mut scene = scene();
+    scene.assign_around(brick(0, 0, 0), 10);
+    let mut mesher = scene.mesher_with_workers(8, 1);
+    // Nothing was finished before the first update: the least that is held for the one thread.
+    mesher.update(scene.world.main(), brick(0, 0, 0));
+    assert_eq!(mesher.pending_jobs(), 4);
+    // Updated again once the thread has had time to finish them, more are handed to it.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        mesher.update(scene.world.main(), brick(0, 0, 0));
+        if mesher.pending_jobs() > 4 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the one thread is never handed more than {}",
+            mesher.pending_jobs()
+        );
+    }
 }

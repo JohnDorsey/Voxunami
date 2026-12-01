@@ -7,7 +7,7 @@ use crate::voxel_renderer::{SunWalk, voxel_source};
 
 /// Every kind of voxel shader the engine makes: with and without pictures (and, with them, each relief), each way of walking the sun's ray.
 fn every_kind() -> Vec<(bool, Relief, SunWalk)> {
-    let mut walks = vec![SunWalk::None];
+    let mut walks = vec![SunWalk::None, SunWalk::Shade];
     for shapes in [false, true] {
         for other_windows in [false, true] {
             for entities in [false, true] {
@@ -69,10 +69,11 @@ fn source_folder() -> PathBuf {
 
 #[test]
 fn the_text_of_every_kind_of_voxel_shader_is_what_it_was_before_the_parts_were_made_replaceable() {
-    // (Taken from the code as it was, before the parts were a struct: the same 36 texts, to the byte.)
+    // (The 36 texts of before the parts were a struct were the same to the byte after it; the 40 of now were taken when the shade of faces was merged in, and are what its code
+    // made.)
     let texts = every_text(|| None);
-    assert_eq!(texts.len(), 9 * 4);
-    assert_eq!(fingerprint(&texts), 16_558_597_885_442_887_499);
+    assert_eq!(texts.len(), 10 * 4);
+    assert_eq!(fingerprint(&texts), 12_501_583_373_592_185_547);
 }
 
 #[test]
@@ -83,17 +84,17 @@ fn the_parts_read_from_the_source_folder_are_the_parts_the_program_has() {
     assert_eq!(
         every_text(|| Some(read.clone())),
         every_text(|| None),
-        "the same 36 texts"
+        "the same 40 texts"
     );
 }
 
 #[test]
 fn every_part_is_a_file_and_every_file_is_named_once() {
     let mut names = EngineShaderTexts::FILES.to_vec();
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 17);
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 15, "no file twice");
+    assert_eq!(names.len(), 17, "no file twice");
     for name in names {
         assert!(
             source_folder().join(name).is_file(),
@@ -114,6 +115,17 @@ fn a_part_that_is_replaced_is_in_the_text_where_it_is_used_and_nowhere_else() {
             matches!(walk, SunWalk::Voxels { .. }),
             "the walk of the sun's ray is in the text of a kind that walks it, and only there"
         );
+    }
+    // The table of the voxels is in every kind that has them, the shade of faces alone too.
+    let mut texts = EngineShaderTexts::built_in().clone();
+    texts.volume_table = format!(
+        "{}
+{marker}",
+        texts.volume_table
+    );
+    let marked = every_text(|| Some(texts.clone()));
+    for ((_, _, walk), text) in every_kind().into_iter().zip(&marked) {
+        assert_eq!(text.contains(marker), walk != SunWalk::None);
     }
     // The part is told apart from what is not replaced: the voxel shader itself.
     let mut texts = EngineShaderTexts::built_in().clone();

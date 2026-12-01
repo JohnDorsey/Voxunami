@@ -404,3 +404,40 @@ fn a_package_put_back_as_it_was_after_a_change_makes_the_ships_that_hold_what_ch
     assert_eq!(mass_of(&scene, 0), mass_of(&scene, 2));
     let _ = GridId::root(LevelIndex::MAIN);
 }
+
+#[test]
+fn a_ship_still_being_made_when_the_package_changes_does_not_have_the_bricks_it_has_not_got_made_twice()
+ {
+    let (mut scene, report) = Scene::reporting();
+    let content = CaveContent::new();
+    let (block, channel) = (content.blocks.dirt, content.block_channel());
+    // A bar of dirt twelve bricks long, which is made four bricks a tick.
+    scene.run(move |world| {
+        let grid = world
+            .create_grid(LevelIndex::MAIN, pose_at(10.0, 100.0, 10.0))
+            .unwrap();
+        world.set_grid_held(grid, true).unwrap();
+        let mut view = world.grid(grid).unwrap();
+        for x in 0..12 * 32 {
+            view.set(channel, VoxelCoordinate::new(x, 0, 0), block)
+                .unwrap();
+        }
+    });
+    let before = report();
+    assert!(
+        before.ship_bricks_made > 0 && before.ship_bricks_made < 12,
+        "some of its bricks and not all: {}",
+        before.ship_bricks_made
+    );
+
+    scene.package.replace(dirt_is_twice_as_dense()).unwrap();
+    scene.ticks(20);
+    let after = report();
+    assert_eq!(after.ships_being_made, 0);
+    assert_eq!(
+        after.ship_bricks_made,
+        12 + before.ship_bricks_made,
+        "the twelve, and again the ones that were made before the change"
+    );
+    assert_eq!(mass_of(&scene, 0), f64::from(12 * 32 * 2000));
+}

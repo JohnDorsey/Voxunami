@@ -5,24 +5,39 @@ use block_models::{BlockTable, PropertyHandle, SharedBlockTable};
 use namespaced_id::NamespacedId;
 use physics::{
     BodyColliders, BodyId, BodyKind, BodyMotion, BodySettings, BodyState, BodyWorld, MassMoments,
+    Reach, bricks_whose_colliders_read,
 };
 use plugin_host::{HandlerSpec, Phase, Plugin, Registrar, SystemSpec};
+use region_octree::{BrickCube, RegionOctree};
 use server::{MergePlan, ServerWorld, SplitPart};
-use voxel_grid::{Brick, ChannelIndex};
+use voxel_grid::{Brick, ChannelIndex, Grid};
 use voxel_space::{
-    AlignmentTolerance, BRICK_EDGE_LENGTH, BrickCoordinate, Displacement, GridId, GridPose,
-    LevelIndex, LocalVoxelIndex, Orientation, VoxelCoordinate, WorldPosition,
+    AlignmentTolerance, BRICK_EDGE_LENGTH, BrickBox, BrickCoordinate, Displacement, GridId,
+    GridPose, LevelIndex, LocalVoxelIndex, Orientation, VoxelCoordinate, WorldPosition,
 };
-use world_storage::MovingGrid;
+use world_storage::{HullBox, MovingGrid};
 
-use crate::collision::{BlockCollisions, GeneratedHull, ShipHull, WorldTerrain};
+use crate::collision::{BlockCollisions, GeneratedHull, LastBrick, ShipHull, WorldTerrain};
 use crate::connectivity::{Connectivity, Outcome};
 use crate::docking::{BlockFace, BlockFaceView, Docking, approach, docked_pose, torque_of_force};
-use crate::joints::JointSettings;
+use crate::joint_desk::JointDesk;
+use crate::joints::{Inertia, JointSettings, inertia_in_the_world, mass_at_an_end};
 
+mod alone;
+mod balls;
+mod clusters;
 mod couplings;
+mod ghosts;
+mod locks;
+mod rail_joints;
+mod rail_ports;
+mod stiffness;
+
+pub use balls::{JointRigid, joint_axle_kind, joint_ball_kind, joint_hinge_kind};
+use rail_ports::is_a_rail_pair;
 
 use couplings::{Coupled, CouplingKey};
+use ghosts::MechanismGhost;
 
 /// How far, in bricks, from the origin of a frame a ship may be. (Chosen when Rapier worked in `f32`, which is exact to a hundredth of a voxel at 500 bricks; it works in `f64` now, which is exact
 /// to 1e-10 of one there, and the limit is kept: raising it is open.) A ship that is not within this of the origin of any
@@ -49,6 +64,15 @@ const TERRAIN_NEEDED_SECONDS: f64 = 0.1;
 const TERRAIN_WANTED_BRICKS_PER_TICK: usize = 1;
 /// How much farther each ring of the wanted bricks reaches, in voxels: the nearer a brick is in rings, the sooner it is made.
 const TERRAIN_RING_VOXELS: f64 = 8.0;
+
+/// How many bricks of ships that have just come into memory get their colliders, their mass, their ports and their joint ends in a tick, all the ships together. A count and not a
+/// time, for the same reason as the budget of terrain (what is simulated must not depend on how fast a machine is); a brick costs from about 1.5 ms (a few blocks: the weighing alone) to
+/// 10 ms (all 32,768 voxels stone: four of them took 41 to 48 ms of a tick, measured 2026-11-19), so a tick spends 45 ms at the most on them and a few milliseconds on a hollow hull. **A ship whose bricks are all made in the tick it comes (up to this many bricks, with the other ships that
+/// came in it) is made whole, as it was before there was a budget**: only a bigger ship is *being made*, held where it is meanwhile (see `Making`).
+pub const SHIP_BRICKS_PER_TICK: usize = 4;
+/// How many bricks of terrain that a ship that is being made needs, and that cost anything to make (those that are not all air or all one solid block: a brick of natural terrain
+/// with caves in it costs 12 ms), are made in a tick for each ground of each frame, once all the ship's own bricks are made. Bricks that cost nothing are made at once.
+pub const SETTLING_TERRAIN_BRICKS_PER_TICK: usize = 2;
 
 /// How many voxels of ships the checks for a ship that was cut in two may look at in a tick, all the ships together. A count and not a time, for
 /// the same reason as the budget of terrain. A cut that does not separate anything is found in a few steps; one that does costs about the size of the
@@ -87,6 +111,8 @@ pub struct GridBodiesConfig {
     pub docking: Option<Docking>,
     /// How ships with joint ends are drawn together and coupled, if the game has any (see [`JointSettings`]).
     pub joints: Option<JointSettings>,
+    /// What a command for joints and this plugin tell each other (see [`JointDesk`]); a game with no such command leaves the default.
+    pub joint_desk: JointDesk,
     /// How a tick is cut into steps. The gravity of these settings is not used: gravity is the world's field, which the plugin applies as a
     /// force on each ship (see [`ServerWorld::gravity_at`]).
     pub settings: BodySettings,
@@ -110,21 +136,52 @@ pub struct BodiesReport {
     pub terrain_bricks_made_last_tick: u64,
     pub terrain_bricks_made_most_in_a_tick: u64,
     pub terrain_bricks_made: u64,
+    /// Solver steps that the frames' ticks were cut into (`BodyWorld::steps_taken`, of every frame): in the last tick, and in all. What the ground of a planet asks of the
+    /// solver, with the bricks above: both count work and not time, so a test can ask that the cost of a ship near the ground is the same whatever the planet does.
+    pub solver_steps_last_tick: u64,
+    pub solver_steps: u64,
     /// Ships made one by docking, and times two ships that were near enough and in line could not be (blocks of the two would be in one place).
     pub dockings_made: u64,
     pub dockings_refused: u64,
     /// Pairs of ships that are coupled by their joint ends now, and couplings made in all.
     pub couplings: u64,
+    /// How many of those hold a hinge (two hinges on one line), and how many an axle (two axles on one line); the rest are balls.
+    pub hinges: u64,
+    pub axles: u64,
     pub couplings_made: u64,
     /// Couplings that were made again in another frame, because the group they are in was moved there whole (a coupling that is made again is not one made).
     pub couplings_moved: u64,
+    /// Couplings that were let go of because a command parted them (`/joint decouple`).
+    pub couplings_parted: u64,
+    /// Pairs of coupled cars that were made one ship because a command locked them (`/joint lock`), and tries that were refused (blocks of the two would be in one place).
+    pub locks_made: u64,
+    pub locks_refused: u64,
     /// How many frames there are now: places in levels that have ships in them, each simulated in a frame of its own.
     pub frames: u64,
+    /// How many of them go with a group that is alone and off a rail (`Followed::Group`: a frame of its own, in free fall).
+    pub group_frames: u64,
+    /// How many bricks of the ground of planets have colliders in those frames now (the ground that comes at a group: step 4c-5-3).
+    pub group_ground_bricks: u64,
     /// Bricks of ships whose colliders and mass were worked out from their voxels (the 32,768 places of each looked at), in all: the first time a ship has a body, and each
     /// brick an edit changes.
     pub ship_bricks_made: u64,
+    /// The same in the last tick, and in the most of any tick.
+    pub ship_bricks_made_last_tick: u64,
+    pub ship_bricks_made_most_in_a_tick: u64,
+    /// Ships that are being made now: held where they are while their bricks, and then the terrain they need, are made a few at a tick (see [`SHIP_BRICKS_PER_TICK`]).
+    pub ships_being_made: u64,
     /// Bricks of ships that went with the ship from the frame it left to the one it entered, with no voxel looked at (see [`BodyWorld::take_colliders`]), in all.
     pub ship_bricks_carried: u64,
+    /// How many contact ghosts there are now (step 4c-5-2: one for each set of groups that are alone and near each other, with what is near them), how many were made in all, in
+    /// how many ticks one was stepped (a ghost with nothing that could touch is not), and how many times a body was given what a ghost had for it (nothing, where nothing touched).
+    pub ghosts: u64,
+    pub ghosts_made: u64,
+    pub ghost_ticks: u64,
+    pub ghost_corrections: u64,
+    /// Groups of ships on a rail that a stranger hit, in all: each was taken off its rail with the kick of the hit in its speed (the rail's kick, step 4c-5-4), and groups taken off a
+    /// rail for the ends of a ship that pull on its own.
+    pub rail_kicks: u64,
+    pub rails_left_for_ends: u64,
 }
 
 impl GridBodiesPlugin {
@@ -179,6 +236,10 @@ impl Plugin for GridBodiesPlugin {
             .chain(config.orientation_channel)
             .collect();
         let bodies = Arc::new(Mutex::new(Bodies::new(config, Arc::clone(&self.report))));
+        // The ball that is drawn where two joint ends meet is an entity of the server's (see `balls.rs`).
+        registrar.entity_kind(balls::joint_ball_kind_spec());
+        registrar.entity_kind(balls::joint_hinge_kind_spec());
+        registrar.entity_kind(balls::joint_axle_kind_spec());
 
         // Where blocks changed, the colliders and the mass are made again.
         let hearing = Arc::clone(&bodies);
@@ -205,6 +266,8 @@ impl Plugin for GridBodiesPlugin {
 struct Ship {
     /// The mass of each brick that has any, summed in order of brick for the body's mass.
     moments: BTreeMap<BrickCoordinate, MassMoments>,
+    /// The box of the blocks in each brick that has any, put together (as a box of boxes) for the ship's hull.
+    extents: BTreeMap<BrickCoordinate, HullBox>,
     /// The docking ports in each brick that has any.
     ports: BTreeMap<BrickCoordinate, Vec<BlockFace>>,
     /// The ends of joints in each brick that has any.
@@ -217,6 +280,62 @@ struct Ship {
     gravity: [f64; 3],
     /// What the simulation last said of where the ship is and how fast it moves: if the world says other, something else moved it.
     written: (GridPose, [f64; 3], [f64; 3]),
+    /// Set while the ship is being made (see [`Making`]).
+    making: Option<Making>,
+}
+
+/// A ship that came into memory and is too big to be made in the tick it came: its bricks are made a few at a tick (see [`SHIP_BRICKS_PER_TICK`]), and then the terrain it needs
+/// a few bricks at a tick (see [`SETTLING_TERRAIN_BRICKS_PER_TICK`]). **Meanwhile it is held where it is**: its body is a fixed one (it does not move, whatever the world says of its
+/// speed, and nothing is written back of it), the world keeps the weight it had of it (the weight of the bricks made so far is not the ship's), it asks for no terrain until its own bricks
+/// are made, and it is neither docked nor coupled (the ports and joint ends it has are of the bricks made so far). Bricks that are made are solid to what comes near. When it is
+/// made it goes on from the place, the speed and the kind (held, frozen, on a rail, free) the world has for it then.
+struct Making {
+    /// The bricks of the ship that have not been made yet, in order of coordinate. (An edit to one is left alone: it is made from what is in it when its turn comes.)
+    unmade: BTreeSet<BrickCoordinate>,
+    /// What the ship is to the solver when it is let go: the kind it would have if it were not held.
+    kind: BodyKind,
+    /// Whether the body has been given the ship's weight (when the last brick was made).
+    weighed: bool,
+    /// Whether all the terrain the ship needs had colliders at the end of the last tick's work (looked at once its bricks are made).
+    terrain_ready: bool,
+    /// Whether it is the tick the ship came in: a ship whose bricks are all made in it was never being made, and goes on at once, as it did before there was a budget.
+    first_tick: bool,
+}
+
+impl Ship {
+    /// The inertia tensor of the ship about its centre of mass in the world's axes, for a ship that its pose turns by `rotation` (`GridPose::rotation_matrix`): the tensor of its
+    /// own axes (from the moments of its bricks) turned to the world's. The spin of two ships against each other is slowed against this, and the end of a ship answers a force with
+    /// it (`Ship::mass_at_an_end`), by the pull of a joint end, free or on a rail. `None` for a ship that weighs nothing.
+    fn inertia_in_the_worlds_axes(&self, rotation: [[f64; 3]; 3]) -> Option<Inertia> {
+        let tensor = MassMoments::sum(self.moments.values().copied())
+            .properties()?
+            .inertia;
+        Some(inertia_in_the_world(rotation, tensor))
+    }
+
+    /// What the end of the ship at `arm` from its centre of mass (in the world's axes) answers a force along `direction` with, as a mass: `joints::mass_at_an_end` of the ship's
+    /// mass and its inertia in the world's axes. `None` for a ship that weighs nothing.
+    fn mass_at_an_end(
+        &self,
+        rotation: [[f64; 3]; 3],
+        arm: [f64; 3],
+        direction: [f64; 3],
+    ) -> Option<f64> {
+        mass_at_an_end(
+            self.mass,
+            self.inertia_in_the_worlds_axes(rotation)?,
+            arm,
+            direction,
+        )
+    }
+}
+
+/// The ends of the joints that are built on a planet, in each of its stored bricks that has any.
+#[derive(Default)]
+struct PlanetEnds {
+    by_brick: BTreeMap<BrickCoordinate, Vec<BlockFace>>,
+    /// Whether the stored bricks have been looked at (after that, the bricks that change).
+    scanned: bool,
 }
 
 /// A planet (a ship with terrain) in the simulation: a body that is fixed, whose colliders are only of the bricks that ships are near.
@@ -260,7 +379,8 @@ struct Frame {
 /// the same: no pull, no planets, no terrain, nothing else. The bodies hold the centre of mass of the group at the frame's point (see `Bodies::hold_groups_at_their_points`).
 /// For the centre of mass of a group that is **off a rail and alone** (`ServerWorld::group_is_alone`): the same frame, but the point is nobody's rail: it is the group's own, and
 /// the frame is in free fall, so the bodies carry it on from tick to tick (the pull of the world at the point and whatever the group does as a whole, a thrust or a push, are
-/// taken from the bodies' step into the follow and the group put back at the point: see [`Follow::advance`]).
+/// taken from the bodies' step into the follow and the group put back at the point: see [`Follow::advance`]). **A planet on a rail may carry such a group** (the world moves it by the
+/// planet's displacement every tick, whole, by its anchor): the follow then has a [`Carrying`], and the frame goes by the planet's displacement and by its own motion, once each.
 #[derive(Clone, Copy, Debug)]
 struct Follow {
     followed: Followed,
@@ -270,6 +390,35 @@ struct Follow {
     shift: Displacement,
     /// How fast it goes in the world, as of this tick.
     velocity: [f64; 3],
+    /// The planet that carries the group of a frame that moves itself, while the world does (see [`Carrying`]); always `None` for any other frame.
+    carrying: Option<Carrying>,
+}
+
+/// What the world says of a planet on a rail that carries a group, as of this tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CarrierNow {
+    planet: GridId,
+    position: WorldPosition,
+    velocity: [f64; 3],
+}
+
+/// A frame that moves itself (a group that is alone) **while a planet on a rail carries the group** (2026-11-16, the owner: "continue carrying everything with the planet, leaving
+/// more physics frames centred on ships or groups that basically don't know they're moving through space"). The world moves the group by the planet's displacement every tick
+/// (`ServerWorld::apply_rails`, whole, by its anchor) and the frame is the group's all the same: it has its own motion and the planet's displacement, and is moved by the two
+/// **once each**. So the frame's own numbers are the group's against the planet (the speed it goes against it, the pull that is left when the planet's own fall is taken out: the
+/// free fall of the planet, as in the frame of a planet), and the planet's speed is in none of them: **the ground comes at the group at the speed they close at, exactly** (`-velocity_against`
+/// and not the difference of two speeds of the world, which is rounded at the size of the larger).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Carrying {
+    planet: GridId,
+    /// Where the planet was when the frame began to go with it: the planet's displacement since is `planet_at_the_start.displacement_to(now)`.
+    planet_at_the_start: WorldPosition,
+    /// The frame's shift without the planet's displacement since `planet_at_the_start`: where the group went by its own motion (and by whatever carried it before).
+    own_shift: Displacement,
+    /// How fast the group goes against the planet, as of this tick.
+    velocity_against: [f64; 3],
+    /// How fast the planet goes in the world, as of this tick.
+    planet_velocity: [f64; 3],
 }
 
 /// The point a frame goes with, and what the world says of it. Everything that is particular to what is followed is here (which ships belong in the frame, where the point is
@@ -289,7 +438,9 @@ enum Followed {
     /// The centre of mass of a group of ships coupled by their joint ends that is off a rail and alone, named by its anchor, the ship of it with the lowest number. As a
     /// [`Followed::RailGroup`] frame it has nothing in it but the group and nothing pulls on the bodies in it; unlike it, no rail holds the point: the follow is moved by the
     /// bodies each tick from what the world's pull is at the point and from what the group did as a whole (see [`Follow::advance`]), and the world does not move the group but the
-    /// frame does. The frame is made where the group is, so its numbers are the group's own, small and relative, however far it goes and however fast.
+    /// frame does, **except for what a planet on a rail carries it by while one does: the world moves it by the planet's displacement and the frame by its own motion** (see
+    /// [`Carrying`]). The frame is made where the group is, so its numbers are the group's own, small and relative, however far it goes and however fast, and while a planet carries it
+    /// they are against the planet.
     Group(GridId),
 }
 
@@ -331,9 +482,11 @@ impl Followed {
         }
     }
 
-    /// Whether the planets of the level are bodies in a frame that goes with this. (Not in the frame of a ship on a rail: nothing there is to meet one.)
+    /// Whether the planets of the level are bodies in a frame that goes with this: in the frame of a planet, and in that of a group that is alone and off a rail (step 4c-5-3: the
+    /// group is at rest in its frame and the ground comes at it, as a kinematic body, at the speed they close at). Not in the frame of a ship on a rail, or of a group on one:
+    /// nothing there is to meet one.
     fn has_planets(self) -> bool {
-        matches!(self, Self::Planet(_))
+        matches!(self, Self::Planet(_) | Self::Group(_))
     }
 
     /// What the frame of a ship goes with: the planet that carries it (see `ServerWorld::carrier_of`), or the centre of mass of its group if it is coupled to other ships and the
@@ -346,22 +499,32 @@ impl Followed {
         ship: &MovingGrid,
         alone: &BTreeSet<GridId>,
     ) -> Option<Self> {
-        if let Some(planet) = world.carrier_of(id) {
-            return Some(Self::Planet(planet));
-        }
         if world.data().grids().has_partners(id) {
             if let Some(group) = world.rail_group_of(id) {
                 return Some(Self::RailGroup(group.anchor));
             }
-            // (A group off a rail that is alone, `Bodies::alone_groups`: the ship of it with the lowest number speaks for it.)
+            // (A group off a rail that is alone, `Bodies::alone_groups`: the ship of it with the lowest number speaks for it. **Whether a planet carries it is not asked**: the world
+            // carries it and its frame goes with the planet's displacement as well as its own motion, see [`Carrying`].)
             let anchor = *world.data().grids().group_of(id).first()?;
-            return alone.contains(&anchor).then_some(Self::Group(anchor));
+            if alone.contains(&anchor) {
+                return Some(Self::Group(anchor));
+            }
         }
-        let turns_on_a_rail = !ship.held
+        if let Some(planet) = world.carrier_of(id) {
+            return Some(Self::Planet(planet));
+        }
+        if world.data().grids().has_partners(id) {
+            return None;
+        }
+        // (A ship alone on a rail has a free body of its own, at the rail's point, **while it turns, while a torque waits to turn it, and while another ship is near it**: the bodies turn it, and a touch of the
+        // other gives it its kick. A ship that does not turn and has nothing near is a fixed body in the frame everything is in, which costs nothing.)
+        let has_a_body_on_its_rail = !ship.held
             && !ship.frozen
-            && ship.angular_velocity != [0.0; 3]
-            && ship.rail.as_ref().is_some_and(|rail| rail.spin.is_none());
-        turns_on_a_rail.then_some(Self::RailPoint(id))
+            && ship.rail.as_ref().is_some_and(|rail| rail.spin.is_none())
+            && (ship.angular_velocity != [0.0; 3]
+                || world.has_a_stranger_near_on_its_rail(id)
+                || world.has_a_torque_waiting(id));
+        has_a_body_on_its_rail.then_some(Self::RailPoint(id))
     }
 }
 
@@ -369,16 +532,27 @@ impl Follow {
     /// A frame made now for the point `followed`; `None` if the world has nothing of it.
     fn begin(followed: Followed, world: &ServerWorld) -> Option<Follow> {
         let (anchor, velocity) = followed.state(world)?;
-        Some(Follow {
+        let mut follow = Follow {
             followed,
             anchor,
             shift: Displacement::NONE,
             velocity,
-        })
+            carrying: None,
+        };
+        if let Followed::Group(group) = followed {
+            follow.follow_the_carrier(carrier_now(world, group), || Some((anchor, velocity)));
+        }
+        Some(follow)
     }
 
-    /// Where the point has gone since the frame was made, and how fast it goes, as of this tick (both stay as they were if the world has nothing of it).
+    /// Where the point has gone since the frame was made, and how fast it goes, as of this tick (both stay as they were if the world has nothing of it). A frame that moves itself
+    /// is moved by the bodies, and by the planet that carries its group while one does (see [`Carrying`]).
     fn update(&mut self, world: &ServerWorld) {
+        if let Followed::Group(group) = self.followed {
+            let followed = self.followed;
+            self.follow_the_carrier(carrier_now(world, group), || followed.state(world));
+            return;
+        }
         if self.followed.moves_itself() {
             return;
         }
@@ -388,24 +562,212 @@ impl Follow {
         }
     }
 
+    /// Takes the planet that carries the group of a frame that moves itself into the frame, as of this tick (`group` says where the world has the group and how fast it goes, and
+    /// is asked only when the carrying begins or changes hands).
+    /// * **A planet that carries it as it did**: the frame's shift is where the group went by its own motion and the planet's displacement since the carrying began (the planet's
+    ///   place now, not a sum of ticks: the rounding of an hour of ticks does not add up), and the frame goes at the planet's speed and the group's against it. Asking again in the
+    ///   same tick changes nothing.
+    /// * **A planet that begins to carry it** (or a second planet that takes over from the first): the world has just moved the group by the planet's displacement of this tick, so
+    ///   the frame's shift is taken from where the world has the group, and the speed against the planet is the group's less the planet's.
+    /// * **No planet any more**: the shift and the speed stay as they are (they are the world's, and the frame goes on with them).
+    fn follow_the_carrier(
+        &mut self,
+        carrier: Option<CarrierNow>,
+        group: impl FnOnce() -> Option<(WorldPosition, [f64; 3])>,
+    ) {
+        match (self.carrying, carrier) {
+            (None, None) => {}
+            (Some(_), None) => self.carrying = None,
+            (Some(carrying), Some(now)) if carrying.planet == now.planet => {
+                self.shift = plus(
+                    carrying.own_shift,
+                    carrying.planet_at_the_start.displacement_to(now.position),
+                );
+                self.velocity =
+                    [0, 1, 2].map(|axis| now.velocity[axis] + carrying.velocity_against[axis]);
+                self.carrying = Some(Carrying {
+                    planet_velocity: now.velocity,
+                    ..carrying
+                });
+            }
+            (_, Some(now)) => {
+                let Some((point, velocity)) = group() else {
+                    return;
+                };
+                self.shift = self.anchor.displacement_to(point);
+                self.velocity = velocity;
+                self.carrying = Some(Carrying {
+                    planet: now.planet,
+                    planet_at_the_start: now.position,
+                    own_shift: self.shift,
+                    velocity_against: [0, 1, 2].map(|axis| velocity[axis] - now.velocity[axis]),
+                    planet_velocity: now.velocity,
+                });
+            }
+        }
+    }
+
+    /// How fast the world moves the frame in the tick: the speed of the point it goes with, if the world puts the point (a planet's, a ship's or a group's on a rail), the planet's
+    /// if a planet carries the group of a frame that moves itself, and nothing for a frame that moves itself alone.
+    fn velocity_the_world_moves_it_at(self) -> [f64; 3] {
+        match self.carrying {
+            Some(carrying) => carrying.planet_velocity,
+            None if self.followed.moves_itself() => [0.0; 3],
+            None => self.velocity,
+        }
+    }
+
+    /// How fast the frame goes for the frame's own motion: against the planet that carries its group, or in the world.
+    fn own_velocity(&self) -> [f64; 3] {
+        self.carrying
+            .map_or(self.velocity, |carrying| carrying.velocity_against)
+    }
+
+    /// The pull that moves the point of a frame that falls with its group, at a place of the world: the pull of everything there is, or **if a planet carries the group, the free
+    /// fall of the planet** (everything's but what the planet goes round), as in the frame of a planet, since the planet's own fall is the world's carrying of the group.
+    fn pull_at(&self, world: &ServerWorld, level: LevelIndex, there: WorldPosition) -> [f64; 3] {
+        pull_of_a_falling_frame(world, level, self.carrying.map(|c| c.planet), there)
+    }
+
     /// Moves the follow of a frame that moves itself by a tick, after the bodies have stepped. The group was at rest at the point, and the frame went at `velocity`; in the step
-    /// the bodies moved its centre of mass `moved` and gave it the speed `sped` against the frame (a thrust or a push, or a blow, as a whole); the pull of the world at the point is
-    /// `gravity`. The group is then where it would be if it had gone at `velocity` for a tick, been pulled by `gravity` and moved as the bodies moved it, and goes at `velocity` and
-    /// what the bodies gave it and the pull over a tick: **a semi-implicit step, as the bodies take their own**. The bodies put the group back at the point and at rest in the frame
-    /// (`BodyWorld::shift_bodies` by `-moved` and `-sped`), which changes nothing of where the ships are in the world: places in the frame are the world's less the shift.
-    fn advance(&mut self, time_step: f64, gravity: [f64; 3], moved: [f64; 3], sped: [f64; 3]) {
-        let (shift, velocity) =
-            advanced(self.shift, self.velocity, time_step, gravity, moved, sped);
-        self.shift = shift;
-        self.velocity = velocity;
+    /// the bodies moved its centre of mass `moved` and gave it the speed `sped` against the frame (a thrust or a push, or a blow, as a whole); `gravity_at` is the pull of the world
+    /// at a place. The group is then where it would be if it had gone at `velocity` for a tick, been pulled and moved as the bodies moved it, and goes at `velocity` and what the
+    /// bodies gave it and the pull over a tick: **velocity Verlet** (see `advanced`: the pull is asked for where the point is and where it has got to, and the frame gains the mean
+    /// of the two), which keeps an orbit's energy where the bodies' own step (24 semi-implicit steps with the pull held over the tick) does not. The bodies put the group back at the
+    /// point and at rest in the frame (`BodyWorld::shift_bodies` by `-moved` and `-sped`), which changes nothing of where the ships are in the world: places in the frame are the
+    /// world's less the shift. Nothing is done if the world cannot hold the point; the pull at the end is the pull at the start if it cannot hold that.
+    fn advance(
+        &mut self,
+        time_step: f64,
+        moved: [f64; 3],
+        sped: [f64; 3],
+        gravity_at: impl Fn(WorldPosition) -> [f64; 3],
+    ) {
+        let anchor = self.anchor;
+        if anchor.displaced(self.shift).is_none() {
+            return;
+        }
+        // (The last pull the world gave: the one at the start if it cannot hold the place at the end.)
+        let last_pull = std::cell::Cell::new([0.0; 3]);
+        let Some(carrying) = self.carrying else {
+            let (shift, velocity) =
+                advanced(self.shift, self.velocity, time_step, moved, sped, |shift| {
+                    if let Some(point) = anchor.displaced(shift) {
+                        last_pull.set(gravity_at(point));
+                    }
+                    last_pull.get()
+                });
+            self.shift = shift;
+            self.velocity = velocity;
+            return;
+        };
+        // A frame whose group a planet carries goes by its own motion and the planet's displacement is the world's, already in the shift of this tick: the own part moves, with the
+        // pull at the place the whole shift gives, and the whole is the own part and the planet's displacement as it was.
+        let planet_part = plus(self.shift, carrying.own_shift.negated());
+        let (own_shift, velocity_against) = advanced(
+            carrying.own_shift,
+            carrying.velocity_against,
+            time_step,
+            moved,
+            sped,
+            |own| {
+                if let Some(point) = anchor.displaced(plus(own, planet_part)) {
+                    last_pull.set(gravity_at(point));
+                }
+                last_pull.get()
+            },
+        );
+        self.shift = plus(own_shift, planet_part);
+        self.velocity =
+            [0, 1, 2].map(|axis| carrying.planet_velocity[axis] + velocity_against[axis]);
+        self.carrying = Some(Carrying {
+            own_shift,
+            velocity_against,
+            ..carrying
+        });
     }
 
     fn local(&self, world: WorldPosition) -> Option<WorldPosition> {
         world.displaced(self.shift.negated())
     }
 
+    /// Where a place of the world is in the frame at the end of the tick that is about to be stepped, for a place that the world has as it is at the end of the tick (a planet
+    /// on a rail). A frame that the world moves (a planet's) has its shift at the end of the tick already. **One that moves itself has the shift of the start of the tick**
+    /// and is moved after the step (`Follow::advance`), by `velocity * time_step` and half the pull `pull` at its point for a tick squared (the bodies' own move of the group
+    /// is added then, and not here: it is what the contact does): a planet that is where it is at the end of the tick is that much farther along the frame's way than the frame
+    /// will have gone, so it is placed that much back, and comes at the group as the group falls. (Put `v dt` short of that, the ground would be put a hundredth of a voxel
+    /// nearer each tick, and a group that rests on it would sink: ran.)
+    fn local_at_the_end_of_the_tick(
+        &self,
+        world: WorldPosition,
+        time_step: f64,
+        pull: [f64; 3],
+    ) -> Option<WorldPosition> {
+        if !self.followed.moves_itself() {
+            return self.local(world);
+        }
+        // (A group that a planet carries goes by its own motion in the tick: the planet's displacement is in the shift already.)
+        let own = self.own_velocity();
+        let by = shifted_by(
+            self.shift,
+            [0, 1, 2].map(|axis| own[axis] * time_step + 0.5 * pull[axis] * time_step * time_step),
+        );
+        world.displaced(by.negated())
+    }
+
+    /// How fast the frame goes at the end of the tick that is about to be stepped, in the world: its velocity at the start and the pull for the tick. (A frame that the world
+    /// moves goes at its velocity.) **This is the speed that the ground is given against a frame that falls, and not the average of the tick:** the ground of a planet comes at
+    /// a group that falls faster and faster, and a group that rests on it has to end the tick at the speed of the ground at the end of it, as the pull of the tick took the same
+    /// from its speed (given the average, a group at rest was left going at half a tick of the pull: ran, 0.2 voxels a second).
+    fn velocity_at_the_end_of_the_tick(&self, time_step: f64, pull: [f64; 3]) -> [f64; 3] {
+        if !self.followed.moves_itself() {
+            return self.velocity;
+        }
+        [0, 1, 2].map(|axis| self.velocity[axis] + pull[axis] * time_step)
+    }
+
     fn world(&self, local: WorldPosition) -> Option<WorldPosition> {
         local.displaced(self.shift)
+    }
+
+    /// This frame as it is **at the start of the tick that is about to be stepped**. A frame that the world moves (a planet's, a ship's or group's on a rail) has its shift at the
+    /// end of the tick already (see [`Follow::local_at_the_end_of_the_tick`]) and the bodies in it go on with it through the tick, while a body of a frame that does not have moved
+    /// from its place at the start of the tick: to put the two in one place (the contact ghost does) the first is put back by one tick of its speed. A frame that moves itself has the
+    /// shift of the start of the tick, and is as it is, **except while a planet carries its group**: the world has moved the group by the planet's displacement at the start of the
+    /// tick, as it has what is in the planet's own frame, so it is put back by the planet's speed (`group_hit_beside_a_planet_on_a_rail.rs`).
+    fn at_the_start_of_the_tick(
+        self,
+        time_step: f64,
+        left_for_the_step: &BTreeSet<GridId>,
+    ) -> Follow {
+        // (A frame of a ship or a group on a rail that the world left for the step is at the start of the tick already.)
+        if let Followed::RailPoint(anchor) | Followed::RailGroup(anchor) | Followed::Planet(anchor) =
+            self.followed
+            && left_for_the_step.contains(&anchor)
+        {
+            return self;
+        }
+        // (And so is the frame of a group that such a planet carries: the world has not moved the group by the planet's displacement yet.)
+        if let Some(carrying) = self.carrying
+            && left_for_the_step.contains(&carrying.planet)
+        {
+            return self;
+        }
+        // (A frame that moves itself is as it is, **but for the planet that carries it**: the world has moved what a planet carries by the planet's displacement of this tick, at
+        // the start of it, and the frame's shift has it. A group that a planet carries and a ship in the planet's own frame are at the planet's place of the end of the tick, both,
+        // and are put back by the planet's speed, both; one that went back and one that did not would be a tick of the planet's speed apart, 63 voxels at 1,257 a second.)
+        let moved_by_the_world = match self.carrying {
+            Some(carrying) => carrying.planet_velocity,
+            None if self.followed.moves_itself() => return self,
+            None => self.velocity,
+        };
+        Follow {
+            shift: shifted_by(
+                self.shift,
+                moved_by_the_world.map(|speed| -speed * time_step),
+            ),
+            ..self
+        }
     }
 }
 
@@ -433,6 +795,42 @@ fn velocity_from(follow: Option<Follow>, local: [f64; 3]) -> [f64; 3] {
     }
 }
 
+/// What the world says of the planet on a rail that carries the group `group` as of this tick, if one does (`ServerWorld::carrier_of`).
+fn carrier_now(world: &ServerWorld, group: GridId) -> Option<CarrierNow> {
+    let planet = world.carrier_of(group)?;
+    let grid = world.data().grids().get(planet)?;
+    Some(CarrierNow {
+        planet,
+        position: grid.pose.position,
+        velocity: grid.linear_velocity,
+    })
+}
+
+/// The pull that moves a frame that falls with its group at a place of the world: everything's, or if a planet carries the group (`carrier`), the free fall of the planet.
+fn pull_of_a_falling_frame(
+    world: &ServerWorld,
+    level: LevelIndex,
+    carrier: Option<GridId>,
+    there: WorldPosition,
+) -> [f64; 3] {
+    match carrier {
+        Some(planet) => world.gravity_in_the_free_fall_of(planet, there),
+        None => world.gravity_at(level, there),
+    }
+}
+
+/// The sum of two displacements, as whole bricks and a rest in `[0, 32)` (see [`shifted_by`]).
+fn plus(first: Displacement, second: Displacement) -> Displacement {
+    let bricks = [0, 1, 2].map(|axis| first.bricks[axis] + second.bricks[axis]);
+    shifted_by(
+        Displacement {
+            bricks,
+            offset: [0.0; 3],
+        },
+        [0, 1, 2].map(|axis| first.offset[axis] + second.offset[axis]),
+    )
+}
+
 /// A displacement moved by `delta` voxels, kept as whole bricks and a rest in `[0, 32)`, so that it is exact however far a frame has gone (an offset that was added to for hours
 /// would not be).
 fn shifted_by(shift: Displacement, delta: [f64; 3]) -> Displacement {
@@ -448,21 +846,33 @@ fn shifted_by(shift: Displacement, delta: [f64; 3]) -> Displacement {
     Displacement { bricks, offset }
 }
 
-/// The shift and the velocity of a frame that moves itself after a tick (see [`Follow::advance`]): the shift moves by `velocity * time_step`, the pull for a tick on it and the
-/// bodies' own move of the group; the velocity gains what the bodies gave the group and the pull over the tick.
+/// The shift and the velocity of a frame that moves itself after a tick (see [`Follow::advance`]), by **velocity Verlet**: `gravity_at` is the pull of the world where the point is
+/// when it has gone by a shift. The shift moves by `velocity * time_step`, half the pull at the start for a tick squared and the bodies' own move of the group; the velocity gains
+/// what the bodies gave the group and **the mean of the pull at the start and at the end of the tick** (the end is where the move has taken the point). Measured, 2026-11-15
+/// (`docs/decisions/joints-and-cars.md`, 4c-5-2): over three orbits at 70 kilometres this is 0.01 voxels off its circle and 1.5e-5 off in energy, where one semi-implicit step
+/// (`v += g dt; x += v dt`, what this was) was 19 and 8.4e-2, and the step `v dt + g dt^2 / 2` with the pull at the start alone, 715 and 2,900.
 fn advanced(
     shift: Displacement,
     velocity: [f64; 3],
     time_step: f64,
-    gravity: [f64; 3],
     moved: [f64; 3],
     sped: [f64; 3],
+    gravity_at: impl Fn(Displacement) -> [f64; 3],
 ) -> (Displacement, [f64; 3]) {
-    let kick = gravity.map(|part| part * time_step);
-    let delta =
-        [0, 1, 2].map(|axis| velocity[axis] * time_step + kick[axis] * time_step + moved[axis]);
-    let faster = [0, 1, 2].map(|axis| velocity[axis] + sped[axis] + kick[axis]);
-    (shifted_by(shift, delta), faster)
+    let pull_at_the_start = gravity_at(shift);
+    let delta = [0, 1, 2].map(|axis| {
+        velocity[axis] * time_step
+            + 0.5 * pull_at_the_start[axis] * time_step * time_step
+            + moved[axis]
+    });
+    let after = shifted_by(shift, delta);
+    let pull_at_the_end = gravity_at(after);
+    let faster = [0, 1, 2].map(|axis| {
+        velocity[axis]
+            + sped[axis]
+            + 0.5 * (pull_at_the_start[axis] + pull_at_the_end[axis]) * time_step
+    });
+    (after, faster)
 }
 
 /// What a ship is to the solver. A ship that is held or frozen does not move; **neither does one that is on a rail**: it is where the clock puts it whatever the solver does, so it
@@ -533,21 +943,62 @@ fn state_before(state: BodyState, time_step: f64) -> BodyState {
     }
 }
 
-/// The state a planet's body is given before the step of a tick, from the pose and velocities the world has the planet at (the end of the tick): a planet that moves,
-/// set as it was at the start of the step (see [`state_before`]), and one that stands still, as it is. In the frame it is in: its place there, and its velocities
-/// against the frame. `None` where the world cannot give it a place there.
-fn planet_state(
-    follow: Option<Follow>,
-    moves: bool,
+/// Where a body that is at `pose` at the start of a step of `time_step` seconds is at the end of it, going as it goes (the opposite of [`state_before`]).
+fn pose_after(
     pose: GridPose,
     linear_velocity: [f64; 3],
     angular_velocity: [f64; 3],
     time_step: f64,
+) -> GridPose {
+    let position = pose
+        .position
+        .translated(linear_velocity.map(|speed| speed * time_step));
+    let [x, y, z] = angular_velocity;
+    let speed = libm::sqrt(x * x + y * y + z * z);
+    let orientation = if speed > 0.0 {
+        let half = 0.5 * speed * time_step;
+        let (sine, cosine) = (libm::sin(half) / speed, libm::cos(half));
+        match Orientation::from_components([x * sine, y * sine, z * sine, cosine]) {
+            Some(turn) => turn.compose(pose.orientation),
+            None => pose.orientation,
+        }
+    } else {
+        pose.orientation
+    };
+    GridPose::new(position, orientation)
+}
+
+/// The state a planet's body is given before the step of a tick, from the pose and velocities the world has the planet at (the end of the tick): a planet that moves,
+/// set as it was at the start of the step (see [`state_before`]), and one that stands still, as it is. In the frame it is in: its place there, and its velocities
+/// against the frame; `pull` is the pull of the world at the point of a frame that moves itself (the planet comes at the group as the group falls in it). `None` where the world cannot give it a place there.
+/// **The planet that carries the group of the frame** (`Carrying`) comes at it at **exactly** the speed the group goes against it and the pull of the tick, not at the difference of
+/// two speeds of the world: it has the planet's speed in both, and the difference is rounded at the size of the planet's.
+fn planet_state(
+    follow: Option<Follow>,
+    planet: GridId,
+    moves: bool,
+    pose: GridPose,
+    (linear_velocity, angular_velocity): ([f64; 3], [f64; 3]),
+    time_step: f64,
+    pull: [f64; 3],
 ) -> Option<BodyState> {
     let end_of_tick = BodyState {
-        position: local_in(follow, pose.position)?,
+        position: match follow {
+            None => pose.position,
+            Some(follow) => follow.local_at_the_end_of_the_tick(pose.position, time_step, pull)?,
+        },
         orientation: pose.orientation,
-        linear_velocity: velocity_in(follow, linear_velocity),
+        linear_velocity: match follow {
+            None => linear_velocity,
+            Some(follow) => match follow.carrying.filter(|carrying| carrying.planet == planet) {
+                Some(carrying) => [0, 1, 2]
+                    .map(|axis| -(carrying.velocity_against[axis] + pull[axis] * time_step)),
+                None => {
+                    let frame = follow.velocity_at_the_end_of_the_tick(time_step, pull);
+                    [0, 1, 2].map(|axis| linear_velocity[axis] - frame[axis])
+                }
+            },
+        },
         angular_velocity,
     };
     Some(if moves {
@@ -562,6 +1013,60 @@ fn planet_state(
 enum Ground {
     Level,
     Planet(GridId),
+}
+
+/// What a ground's colliders are to do in this tick (see [`Bodies::bricks_to_change`]).
+#[derive(Default)]
+struct TerrainPlan {
+    /// Bricks that lose their colliders.
+    to_drop: Vec<BrickCoordinate>,
+    /// Bricks that get them (or get them again): all that are needed now, the nearest of those wanted, and those that were edited and had them.
+    to_make: Vec<BrickCoordinate>,
+    /// Bricks wanted ahead that are left for a later tick, nearest first.
+    ahead: Vec<BrickCoordinate>,
+    /// The bricks each ship that is being made needs, made or not.
+    settling: BTreeMap<GridId, BTreeSet<BrickCoordinate>>,
+}
+
+/// Which bricks of a level's grid are stored (built in, dug out of, or kept for any other reason): the bricks that are not what the generator makes of them. A cube that the
+/// generator says is air all through (`WorldTerrain::is_air`) is air all through only if none of them is in it, so a ship's terrain is not looked for in it only if this says no.
+///
+/// It is kept from the bricks that changed in each tick, and checked each tick against how many bricks the grid has: if the two do not agree something changed that nobody
+/// said, and it is made again from the grid. (A mistake here is a ship that goes through what was built, and so it is not left to be one.)
+struct StoredBricks {
+    index: RegionOctree<bool>,
+    count: usize,
+}
+
+impl StoredBricks {
+    /// Made from the bricks of a grid.
+    fn scan(grid: &Grid) -> Self {
+        let mut stored = Self {
+            index: RegionOctree::new(false),
+            count: 0,
+        };
+        for (brick, _) in grid.bricks() {
+            stored.set(brick, true);
+        }
+        stored
+    }
+
+    fn set(&mut self, brick: BrickCoordinate, stored: bool) {
+        if *self.index.get(brick) == stored {
+            return;
+        }
+        self.index.set_cube(BrickCube::containing(brick, 0), stored);
+        if stored {
+            self.count += 1;
+        } else {
+            self.count -= 1;
+        }
+    }
+
+    /// Whether any brick of the cube is stored.
+    fn any_in(&self, cube: BrickCube) -> bool {
+        !self.index.all_in_cube(cube, |stored| !*stored)
+    }
 }
 
 struct Bodies {
@@ -580,8 +1085,15 @@ struct Bodies {
     /// The ships that are being looked at to see if they were cut in two.
     checks: BTreeMap<GridId, Check>,
     changed_terrain_bricks: BTreeSet<(LevelIndex, BrickCoordinate)>,
+    /// Which bricks of each level are stored in its grid (see [`StoredBricks`]), for the levels that have a frame.
+    stored_bricks: BTreeMap<LevelIndex, StoredBricks>,
+    /// The same for the planets that have a body: which bricks of their own voxels are stored (built or dug), by planet.
+    stored_planet_bricks: BTreeMap<GridId, StoredBricks>,
+    /// The ends of joints of every planet there is, built blocks that are looked for in the stored bricks (see [`PlanetEnds`]): whether or not a ship is near, so that two ends that
+    /// face each other on the ground have their ball, and a ship's end can be coupled to one.
+    planet_ends: BTreeMap<GridId, PlanetEnds>,
     /// What the world is to be told of the weight of ships, at the end of the step.
-    weighed: BTreeMap<GridId, (f64, [f64; 3])>,
+    weighed: BTreeMap<GridId, (f64, [f64; 3], Option<HullBox>)>,
     /// Pairs of ships (the lower id first) that could not be docked, and the tick before which they are not tried again nor pulled together: the
     /// attempt works out the whole of the smaller ship, and a pair whose blocks meet and are pushed about by the bodies would be tried every tick.
     refused: BTreeMap<(GridId, GridId), u64>,
@@ -595,6 +1107,15 @@ struct Bodies {
     tick: u64,
     /// The groups, named by their anchors, that are off a rail and alone this tick (see [`Bodies::alone_groups`]).
     alone: BTreeSet<GridId>,
+    /// The groups, named by their anchors, whose frame of their own had a ship in contact with the ground of a planet in the last step (see [`Bodies::note_the_groups_on_the_ground`]):
+    /// they have come down, and are alone again only when the ground is out of the way.
+    grounded: BTreeSet<GridId>,
+    /// The contact ghosts of the groups that are alone, by the lowest anchor of the groups in each (`ghosts.rs`).
+    ghosts: BTreeMap<GridId, MechanismGhost>,
+    /// The frames that a ghost corrected a body of in the last step: a hit on a group that is on a rail, where it is a kick (`hold_groups_at_their_points`).
+    corrected_frames: BTreeSet<FrameKey>,
+    /// The anchors of the frames of ships and groups on rails that the world did not place at the start of this tick (it places them after the step), as of `follow_points`.
+    rail_frames_left_for_the_step: BTreeSet<GridId>,
     report: Arc<Mutex<BodiesReport>>,
 }
 
@@ -603,6 +1124,7 @@ struct Bodies {
 struct Carried {
     colliders: BodyColliders,
     moments: BTreeMap<BrickCoordinate, MassMoments>,
+    extents: BTreeMap<BrickCoordinate, HullBox>,
     ports: BTreeMap<BrickCoordinate, Vec<BlockFace>>,
     joint_ends: BTreeMap<BrickCoordinate, Vec<BlockFace>>,
 }
@@ -644,18 +1166,25 @@ impl Bodies {
             table_version,
             collisions,
             frames: BTreeMap::new(),
+            stored_bricks: BTreeMap::new(),
+            stored_planet_bricks: BTreeMap::new(),
             next_frame: 0,
             changed_ship_bricks: BTreeSet::new(),
             changed_ship_voxels: BTreeMap::new(),
             checks: BTreeMap::new(),
             changed_terrain_bricks: BTreeSet::new(),
             weighed: BTreeMap::new(),
+            planet_ends: BTreeMap::new(),
             refused: BTreeMap::new(),
             couplings: BTreeMap::new(),
             next_coupling: 0,
             carried: BTreeMap::new(),
             tick: 0,
             alone: BTreeSet::new(),
+            grounded: BTreeSet::new(),
+            ghosts: BTreeMap::new(),
+            corrected_frames: BTreeSet::new(),
+            rail_frames_left_for_the_step: BTreeSet::new(),
             report,
         }
     }
@@ -667,7 +1196,9 @@ impl Bodies {
     /// - **the ground**: the colliders of the terrain of the level and of the planets' ground are dropped, and `keep_terrain` makes the ones that are wanted again, a few a
     ///   tick (what is generated is not looked through for the blocks that changed);
     /// - **a ship that holds one of those blocks**: every brick of it, and its mass, from its voxels, in the place it is (a ship that holds none is not touched: it goes on as
-    ///   it would have, to the last bit);
+    ///   it would have, to the last bit). A brick of a ship that is still being made and has not got there is left to its turn, when it is made with the new table, and
+    ///   such a ship is weighed when its last brick is;
+    /// - **the ends of joints built on planets** are looked for again, in every stored brick of every planet;
     /// - **the couplings** are not touched: they are worked out from the ends of joints that the ships have, every tick (`couple_joints`), and the ends of a ship that is made
     ///   again are worked out again with it, so a block that stopped being a joint ends its coupling and a ship's other blocks changing does not.
     ///
@@ -705,6 +1236,7 @@ impl Bodies {
             })
             .collect();
         self.refused.clear();
+        self.planet_ends.clear();
         for frame in self.frames.values_mut() {
             for brick in std::mem::take(&mut frame.terrain) {
                 frame.bodies.remove_terrain_brick(brick);
@@ -722,9 +1254,13 @@ impl Bodies {
                 continue;
             };
             for brick in ship.voxels.sorted_brick_coordinates() {
-                self.remake_brick(key, id, brick, ship);
+                if !self.is_unmade(key, id, brick) {
+                    self.remake_brick(key, id, brick, ship);
+                }
             }
-            self.set_mass(key, id);
+            if !self.has_bricks_unmade(key, id) {
+                self.set_mass(key, id);
+            }
         }
     }
 
@@ -736,14 +1272,23 @@ impl Bodies {
             .map(|(key, _)| *key)
     }
 
+    /// What the plugin keeps of a ship that has a body, in whatever frame it is (`record_of` is for when the frame is known).
+    fn record_in_any_frame(&self, id: GridId) -> Option<&Ship> {
+        self.frames.values().find_map(|frame| frame.ships.get(&id))
+    }
+
+    /// Notes that a voxel changed. The colliders of its brick are made again, and so are those of the brick across each face of it that the voxel is on (they are made
+    /// from the voxels across that face: a box with nothing open touching it has none, and one beside solid terrain reaches into it).
     fn changed(&mut self, grid: GridId, voxel: VoxelCoordinate) {
-        let brick = voxel.split().0;
+        let bricks = bricks_whose_colliders_read(voxel);
         match grid.root_level() {
             Some(level) => {
-                self.changed_terrain_bricks.insert((level, brick));
+                self.changed_terrain_bricks
+                    .extend(bricks.into_iter().map(|brick| (level, brick)));
             }
             None => {
-                self.changed_ship_bricks.insert((grid, brick));
+                self.changed_ship_bricks
+                    .extend(bricks.into_iter().map(|brick| (grid, brick)));
                 self.changed_ship_voxels
                     .entry(grid)
                     .or_default()
@@ -769,6 +1314,7 @@ impl Bodies {
         };
         let BrickScan {
             moments,
+            extent,
             ports,
             joint_ends,
         } = self.weigher().scan_brick(ship, brick, faces_by);
@@ -784,16 +1330,24 @@ impl Bodies {
         };
         // A brick too far from the ship's origin for a collider has none (and no mass either).
         let made = bodies.bodies.set_brick(BodyId(id.get()), brick, &mut hull);
-        let (moments, ports, joint_ends) = if made.is_ok() {
-            (moments, ports, joint_ends)
+        let (moments, extent, ports, joint_ends) = if made.is_ok() {
+            (moments, extent, ports, joint_ends)
         } else {
-            (MassMoments::NOTHING, Vec::new(), Vec::new())
+            (MassMoments::NOTHING, None, Vec::new(), Vec::new())
         };
         if let Some(record) = bodies.ships.get_mut(&id) {
             if moments.mass() > 0.0 {
                 record.moments.insert(brick, moments);
             } else {
                 record.moments.remove(&brick);
+            }
+            match extent {
+                Some(extent) => {
+                    record.extents.insert(brick, extent);
+                }
+                None => {
+                    record.extents.remove(&brick);
+                }
             }
             if ports.is_empty() {
                 record.ports.remove(&brick);
@@ -822,6 +1376,7 @@ impl Bodies {
         let Carried {
             colliders,
             moments,
+            extents,
             ports,
             joint_ends,
         } = carried;
@@ -832,9 +1387,7 @@ impl Bodies {
                 .is_ok()
         });
         if !given {
-            for brick in bricks {
-                self.remake_brick(frame, id, *brick, ship);
-            }
+            self.begin_making(frame, id, bricks);
             return;
         }
         if let Some(record) = self
@@ -843,6 +1396,7 @@ impl Bodies {
             .and_then(|bodies| bodies.ships.get_mut(&id))
         {
             record.moments = moments;
+            record.extents = extents;
             record.ports = ports;
             record.joint_ends = joint_ends;
         }
@@ -856,6 +1410,210 @@ impl Bodies {
         for brick in edited {
             self.remake_brick(frame, id, brick, ship);
         }
+    }
+
+    /// Has the bricks of a ship that has a body and nothing else of it made in this tick and the ones after it (see [`Bodies::make_ship_bricks`]).
+    fn begin_making(&mut self, frame: FrameKey, id: GridId, bricks: &[BrickCoordinate]) {
+        if let Some(record) = self
+            .frames
+            .get_mut(&frame)
+            .and_then(|bodies| bodies.ships.get_mut(&id))
+        {
+            record.making = Some(Making {
+                unmade: bricks.iter().copied().collect(),
+                kind: record.kind,
+                weighed: false,
+                terrain_ready: false,
+                first_tick: true,
+            });
+        }
+    }
+
+    /// The record of a ship in a frame, if it has one.
+    fn record_of(&self, frame: FrameKey, id: GridId) -> Option<&Ship> {
+        self.frames.get(&frame)?.ships.get(&id)
+    }
+
+    /// Whether a ship is being made (see [`Making`]).
+    fn is_being_made(&self, frame: FrameKey, id: GridId) -> bool {
+        self.record_of(frame, id)
+            .is_some_and(|record| record.making.is_some())
+    }
+
+    /// Whether a brick of a ship is one that has not been made yet.
+    fn is_unmade(&self, frame: FrameKey, id: GridId, brick: BrickCoordinate) -> bool {
+        self.record_of(frame, id).is_some_and(|record| {
+            record
+                .making
+                .as_ref()
+                .is_some_and(|making| making.unmade.contains(&brick))
+        })
+    }
+
+    /// Whether a ship still has bricks that have not been made.
+    fn has_bricks_unmade(&self, frame: FrameKey, id: GridId) -> bool {
+        self.record_of(frame, id).is_some_and(|record| {
+            record
+                .making
+                .as_ref()
+                .is_some_and(|making| !making.unmade.is_empty())
+        })
+    }
+
+    /// Makes the bricks of the ships that are being made, **no more than [`SHIP_BRICKS_PER_TICK`] in all**, and weighs a ship when its last brick is made. A ship whose bricks are
+    /// all made in the tick it came was never being made: it goes on at once, as it did before there was a budget.
+    /// When the bricks that are left of all the ships fit in the budget they are made in order of ship, each ship whole, as they were before there was a budget; when they do not, a
+    /// brick of each ship in turn (in order of ship), so that a big ship does not keep a small one that came after it from being made.
+    fn make_ship_bricks(&mut self, world: &ServerWorld) {
+        let mut order: Vec<(GridId, FrameKey)> = self
+            .frames
+            .iter()
+            .flat_map(|(key, frame)| {
+                frame
+                    .ships
+                    .iter()
+                    .filter(|(_, record)| {
+                        record
+                            .making
+                            .as_ref()
+                            .is_some_and(|making| !making.unmade.is_empty())
+                    })
+                    .map(move |(id, _)| (*id, *key))
+            })
+            .collect();
+        order.sort();
+        let total: usize = order
+            .iter()
+            .filter_map(|(id, key)| self.record_of(*key, *id)?.making.as_ref())
+            .map(|making| making.unmade.len())
+            .sum();
+        let (mut left, each) = if total <= SHIP_BRICKS_PER_TICK {
+            (usize::MAX, usize::MAX)
+        } else {
+            (SHIP_BRICKS_PER_TICK, 1)
+        };
+        'rounds: loop {
+            let mut made_any = false;
+            for &(id, key) in &order {
+                if left == 0 {
+                    break 'rounds;
+                }
+                let Some(ship) = world.data().grids().get(id) else {
+                    continue;
+                };
+                let Some(making) = self
+                    .frames
+                    .get_mut(&key)
+                    .and_then(|frame| frame.ships.get_mut(&id))
+                    .and_then(|record| record.making.as_mut())
+                else {
+                    continue;
+                };
+                let bricks: Vec<BrickCoordinate> =
+                    making.unmade.iter().copied().take(each.min(left)).collect();
+                for brick in &bricks {
+                    making.unmade.remove(brick);
+                }
+                made_any |= !bricks.is_empty();
+                left = left.saturating_sub(bricks.len());
+                for brick in bricks {
+                    self.remake_brick(key, id, brick, ship);
+                }
+            }
+            if !made_any {
+                break;
+            }
+        }
+        // The ships whose bricks are all made have their weight now (a ship that has no bricks too).
+        let weighed: Vec<(GridId, FrameKey)> = self
+            .frames
+            .iter()
+            .flat_map(|(key, frame)| {
+                frame
+                    .ships
+                    .iter()
+                    .filter(|(_, record)| {
+                        record
+                            .making
+                            .as_ref()
+                            .is_some_and(|making| making.unmade.is_empty() && !making.weighed)
+                    })
+                    .map(move |(id, _)| (*id, *key))
+            })
+            .collect();
+        for (id, key) in weighed {
+            self.set_mass(key, id);
+            if let Some(record) = self
+                .frames
+                .get_mut(&key)
+                .and_then(|frame| frame.ships.get_mut(&id))
+                && let Some(making) = record.making.as_mut()
+            {
+                making.weighed = true;
+                if making.first_tick {
+                    record.making = None;
+                }
+            }
+        }
+    }
+
+    /// At the end of the tick's work: holds the ships that are still being made (a fixed body, whatever it is to be), and lets go those that are made, their bricks and the terrain
+    /// they need, to go on from the place, the speed and the kind the world has for them now.
+    fn settle_ships(&mut self, world: &ServerWorld) {
+        let mut made: Vec<(FrameKey, GridId)> = Vec::new();
+        let mut being_made = 0;
+        for (key, frame) in &mut self.frames {
+            for (id, record) in &mut frame.ships {
+                let Some(making) = record.making.as_mut() else {
+                    continue;
+                };
+                making.first_tick = false;
+                if making.unmade.is_empty() && making.terrain_ready {
+                    made.push((*key, *id));
+                    continue;
+                }
+                being_made += 1;
+                if record.kind != BodyKind::Fixed {
+                    record.kind = BodyKind::Fixed;
+                    let _ = frame.bodies.set_kind(BodyId(id.get()), BodyKind::Fixed);
+                }
+            }
+        }
+        for (key, id) in made {
+            self.release_ship(world, key, id);
+        }
+        self.count(|report| report.ships_being_made = being_made);
+    }
+
+    /// Lets a ship that is made go on: its body is what the world says it is (its kind, and where it is and how fast it goes if it was held for the making).
+    fn release_ship(&mut self, world: &ServerWorld, key: FrameKey, id: GridId) {
+        let Some(ship) = world.data().grids().get(id) else {
+            return;
+        };
+        let Some(frame) = self.frames.get_mut(&key) else {
+            return;
+        };
+        let Some(record) = frame.ships.get_mut(&id) else {
+            return;
+        };
+        let Some(making) = record.making.take() else {
+            return;
+        };
+        if record.kind == making.kind {
+            return;
+        }
+        record.kind = making.kind;
+        let _ = frame.bodies.set_kind(BodyId(id.get()), making.kind);
+        if let Some(state) = ship_state_in(
+            frame.follow,
+            making.kind,
+            ship.pose,
+            ship.linear_velocity,
+            ship.angular_velocity,
+        ) {
+            let _ = frame.bodies.set_state(BodyId(id.get()), state);
+        }
+        record.written = (ship.pose, ship.linear_velocity, ship.angular_velocity);
     }
 
     /// Changes the report.
@@ -979,6 +1737,7 @@ impl Bodies {
         }
         self.tick += 1;
         let tick = self.tick;
+        let ship_bricks_before = self.report().ship_bricks_made;
         self.refused.retain(|_, until| tick < *until);
         let changed_ships = std::mem::take(&mut self.changed_ship_bricks);
         let changed_terrain = std::mem::take(&mut self.changed_terrain_bricks);
@@ -987,6 +1746,8 @@ impl Bodies {
         self.split_ships(world, changed_voxels);
         self.follow_points(world);
         self.alone = self.alone_groups(world);
+        // (Before the ships are given their bodies below: a torque that waits gives a ship alone on a rail one, to turn.)
+        self.pull_ports_of_ships_on_rails(world);
         // (A ship with terrain, a planet, is no ship here: its blocks are mostly not stored, it weighs what its terrain says and it is held where it is.
         // It is a fixed body, which ships collide with, below.)
         let present: Vec<(GridId, LevelIndex)> = world
@@ -1036,10 +1797,12 @@ impl Bodies {
                 .collect();
             for id in gone {
                 let record = frame.ships.remove(&id);
-                // A ship that is still in the world goes to another frame, and takes what was made of its bricks with it (one that is gone altogether takes nothing).
+                // A ship that is still in the world goes to another frame, and takes what was made of its bricks with it (one that is gone altogether takes nothing, and nor does
+                // one that is being made: it has only some of its bricks, and is begun again in the frame it enters).
                 let colliders = frame.bodies.take_colliders(BodyId(id.get())).ok();
                 let _ = frame.bodies.remove_body(BodyId(id.get()));
                 if let (Some(record), Some(colliders)) = (record, colliders)
+                    && record.making.is_none()
                     && present.iter().any(|(held, _)| *held == id)
                 {
                     self.carried.insert(
@@ -1047,6 +1810,7 @@ impl Bodies {
                         Carried {
                             colliders,
                             moments: record.moments,
+                            extents: record.extents,
                             ports: record.ports,
                             joint_ends: record.joint_ends,
                         },
@@ -1061,16 +1825,24 @@ impl Bodies {
         }
         // (What was not given to a body in this step, a ship that could not be made one, is made again from its voxels in the next.)
         self.carried.clear();
+        self.make_ship_bricks(world);
         self.sync_planets(world);
         self.scan_planets_for_ports(world, &changed_ships);
+        self.scan_planets_for_joint_ends(world, &changed_ships);
         self.keep_terrain(world, &changed_terrain, &changed_ships);
+        self.settle_ships(world);
 
-        for (id, (mass, centre)) in std::mem::take(&mut self.weighed) {
+        for (id, (mass, centre, hull)) in std::mem::take(&mut self.weighed) {
             let _ = world.set_grid_mass(id, mass, centre);
+            let _ = world.set_grid_hull(id, hull);
         }
         self.apply_gravity(world);
         self.couple_joints(world);
         self.attract(world);
+        // (And the cars that a player asked to have locked are turned toward being in line.)
+        self.turn_the_cars_wanted_locked(world);
+        // (And the pairs that are to be made rigid are braked.)
+        self.brake_the_pairs_to_be_made_rigid(world);
         for force in world.take_grid_forces() {
             let Some(frame) = self
                 .frame_of(force.grid)
@@ -1095,13 +1867,89 @@ impl Bodies {
                 .apply_torque(BodyId(torque.grid.get()), torque.torque);
         }
 
+        // (The ghosts are told where everything is and what is applied to it, and stepped, before any world takes its step: and what they found is added to each after.)
+        self.ghosts_before_the_step(world);
+        let mut solver_steps = 0;
         for frame in self.frames.values_mut() {
+            let before = frame.bodies.steps_taken();
             frame.bodies.step();
+            solver_steps += frame.bodies.steps_taken() - before;
         }
-        self.hold_groups_at_their_points(world);
+        self.ghosts_after_the_step();
+        self.note_the_groups_on_the_ground();
+        let kicked = self.hold_groups_at_their_points(world);
+        if !kicked.is_empty() {
+            self.count(|report| report.rail_kicks += kicked.len() as u64);
+        }
         let frames = self.frames.len() as u64;
-        self.count(|report| report.frames = frames);
+        let group_frames = self
+            .frames
+            .values()
+            .filter(|frame| {
+                frame
+                    .follow
+                    .is_some_and(|follow| matches!(follow.followed, Followed::Group(_)))
+            })
+            .count() as u64;
+        let group_ground_bricks = self
+            .frames
+            .values()
+            .filter(|frame| {
+                frame
+                    .follow
+                    .is_some_and(|follow| matches!(follow.followed, Followed::Group(_)))
+            })
+            .flat_map(|frame| frame.planets.values())
+            .map(|planet| planet.bricks.len() as u64)
+            .sum();
+        self.count(|report| {
+            report.solver_steps_last_tick = solver_steps;
+            report.solver_steps += solver_steps;
+            report.frames = frames;
+            report.group_frames = group_frames;
+            report.group_ground_bricks = group_ground_bricks;
+            report.ship_bricks_made_last_tick = report.ship_bricks_made - ship_bricks_before;
+            report.ship_bricks_made_most_in_a_tick = report
+                .ship_bricks_made_most_in_a_tick
+                .max(report.ship_bricks_made_last_tick);
+        });
         self.write_back(world);
+        // (The ships whose rails waited for the step are put now, so that every ship is at the place of the end of the tick. A ship or a group that was hit is put by its rail
+        // as the others are, **and then given what the hit did to it**, and is taken off its rail: a ship that the world had placed already has it in its places.)
+        let waited: Vec<bool> = kicked
+            .iter()
+            .map(|kick| !world.is_placed_by_a_rail(kick.anchor))
+            .collect();
+        world.place_the_rails_that_waited();
+        for (kick, waited) in kicked.iter().zip(waited) {
+            if waited {
+                world.give_a_group_what_a_hit_did(kick.anchor, kick.moved, kick.sped);
+            }
+            world.take_group_off_its_rail(kick.anchor);
+        }
+        // (After the step, where the world has every ship at the place of the end of the tick: a ship on a rail is no tick ahead of the others, and a ship that docks with it does not
+        // have to be put back a tick to be measured against it.)
+        self.dock_ships_on_rails(world);
+        // (And the joint ends of ships on rails: pulled, or the ships taken off their rails where the pull has brought them to a coupling, which the bodies make in the next tick.)
+        self.couple_or_pull_joints_of_ships_on_rails(world);
+        // (And a group taken off its rail before it would be stepped a second time in this tick.)
+        self.take_railed_groups_off_for_ends_that_pull(world);
+        // (And the pairs that a player parted in this tick, from where they are.)
+        self.part_the_pairs_asked_to_be_parted(world);
+        // (And the pairs asked to be made rigid or mobile: braked, counted down, told to the world.)
+        self.handle_the_stiffness_asked_for(world);
+        // (And the cars that a player asked to have locked, and that are in line: made one ship, from where they are.)
+        self.lock_the_cars_that_are_in_line(world);
+        // (And the balls of the joints that are coupled or locked now, which clients are told of as of entities.)
+        self.keep_the_balls(world);
+    }
+
+    /// What the report says of the bricks made so far, as a copy.
+    fn report(&self) -> BodiesReport {
+        *self
+            .report
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Makes a ship's body and colliders, or brings them up to date with the ship.
@@ -1199,6 +2047,7 @@ impl Bodies {
                 id,
                 Ship {
                     moments: BTreeMap::new(),
+                    extents: BTreeMap::new(),
                     ports: BTreeMap::new(),
                     joint_ends: BTreeMap::new(),
                     mass: 0.0,
@@ -1206,21 +2055,21 @@ impl Bodies {
                     gravity: [0.0; 3],
                     kind,
                     written: (ship.pose, ship.linear_velocity, ship.angular_velocity),
+                    making: None,
                 },
             );
             let bricks: Vec<BrickCoordinate> = ship.voxels.sorted_brick_coordinates();
             match self.carried.remove(&id) {
                 Some(carried) => self.take_over(key, id, ship, carried, &bricks, changed),
-                None => {
-                    for brick in bricks {
-                        self.remake_brick(key, id, brick, ship);
-                    }
-                }
+                // (Its bricks are made below, a few at a tick for all the ships that came together, and its weight when the last is.)
+                None => self.begin_making(key, id, &bricks),
             }
-            self.set_mass(key, id);
+            if !self.is_being_made(key, id) {
+                self.set_mass(key, id);
+            }
             return;
         };
-        // Bricks that changed.
+        // Bricks that changed. (One of a ship that is being made and has no colliders yet is made from what is in it when its turn comes.)
         let mut remade = false;
         let bricks: Vec<BrickCoordinate> = changed
             .iter()
@@ -1228,10 +2077,14 @@ impl Bodies {
             .map(|(_, brick)| *brick)
             .collect();
         for brick in bricks {
+            if self.is_unmade(key, id, brick) {
+                continue;
+            }
             self.remake_brick(key, id, brick, ship);
             remade = true;
         }
-        if remade {
+        // (A ship that is still having its bricks made is weighed when the last is.)
+        if remade && !self.has_bricks_unmade(key, id) {
             self.set_mass(key, id);
         }
         let Some(frame) = self.frames.get_mut(&key) else {
@@ -1239,6 +2092,14 @@ impl Bodies {
         };
         let Some(record) = frame.ships.get_mut(&id) else {
             return;
+        };
+        // A ship that is being made is held (a fixed body) whatever it is to be: what it is to be is kept for when it is let go.
+        let kind = match record.making.as_mut() {
+            Some(making) => {
+                making.kind = kind;
+                BodyKind::Fixed
+            }
+            None => kind,
         };
         // A ship that changes what it is to the solver gets its state from the world: a fixed body has no speed (a ship on a rail has the speed its rail gives it, in the
         // world's data and nowhere else), so a ship taken off its rail (by a ship that came near: nothing was written for it, the rail's pose is the last one the body was
@@ -1307,34 +2168,37 @@ impl Bodies {
                 record.centre_of_mass = [0.0; 3];
             }
         }
+        // The box of the blocks is the box of the boxes of the bricks, in any order.
+        let hull = record
+            .extents
+            .values()
+            .copied()
+            .reduce(|first, second| first.union(second));
         self.weighed
-            .insert(id, (record.mass, record.centre_of_mass));
-    }
-
-    /// The groups of ships coupled by their joint ends that are off a rail and alone (`ServerWorld::group_is_alone`), by their anchors. A group that has a frame of its own
-    /// keeps it while it has the room of 1 and one that has not needs the room of 2 to get it, as for a rail, so that it does not go in and out of it at the edge.
-    fn alone_groups(&self, world: &ServerWorld) -> BTreeSet<GridId> {
-        let grids = world.data().grids();
-        let mut alone = BTreeSet::new();
-        for (id, _) in grids.iter() {
-            if !grids.has_partners(id) || grids.group_of(id).first() != Some(&id) {
-                continue;
-            }
-            let has_its_frame = self.frames.values().any(|frame| {
-                frame
-                    .follow
-                    .is_some_and(|follow| follow.followed == Followed::Group(id))
-            });
-            let room = if has_its_frame { 1.0 } else { 2.0 };
-            if world.group_is_alone(id, room) {
-                alone.insert(id);
-            }
-        }
-        alone
+            .insert(id, (record.mass, record.centre_of_mass, hull));
     }
 
     /// Where each frame that goes with a point is, and how fast it goes: the point's displacement since the frame was made, and its velocity.
     fn follow_points(&mut self, world: &ServerWorld) {
+        self.rail_frames_left_for_the_step = self
+            .frames
+            .values()
+            .filter_map(|frame| frame.follow)
+            .filter_map(|follow| match follow.followed {
+                Followed::RailPoint(anchor)
+                | Followed::RailGroup(anchor)
+                | Followed::Planet(anchor)
+                    if !world.is_placed_by_a_rail(anchor) =>
+                {
+                    Some(anchor)
+                }
+                Followed::Group(_) => follow
+                    .carrying
+                    .map(|carrying| carrying.planet)
+                    .filter(|planet| !world.is_placed_by_a_rail(*planet)),
+                _ => None,
+            })
+            .collect();
         for follow in self
             .frames
             .values_mut()
@@ -1361,6 +2225,15 @@ impl Bodies {
             if follow.is_some_and(|follow| !follow.followed.has_planets()) {
                 continue;
             }
+            // (The pull at the point of a frame that falls: the planets come at what is in it as it falls.)
+            let pull = follow
+                .filter(|follow| follow.followed.moves_itself())
+                .and_then(|follow| {
+                    follow
+                        .world(follow.anchor)
+                        .map(|point| follow.pull_at(world, level, point))
+                })
+                .unwrap_or([0.0; 3]);
             let gone: Vec<GridId> = frame
                 .planets
                 .keys()
@@ -1384,13 +2257,31 @@ impl Bodies {
                 } else {
                     BodyKind::Fixed
                 };
+                // (A planet that the world has not put yet in this tick is at its place of the start: the end of the tick it is given to the body is where it will be.)
+                let pose = if planet.rail.is_some() && !world.is_placed_by_a_rail(id) {
+                    // (How far it goes in the tick **against what the world moves in it**: a frame that goes with a planet, or with a planet that carries its group, has moved by the
+                    // planet's displacement of the tick when the world puts the planet, and that is not the planet's, in the frame.)
+                    let moved_with_the_world =
+                        follow.map_or([0.0; 3], Follow::velocity_the_world_moves_it_at);
+                    let against_the_frame = [0, 1, 2]
+                        .map(|axis| planet.linear_velocity[axis] - moved_with_the_world[axis]);
+                    pose_after(
+                        planet.pose,
+                        against_the_frame,
+                        planet.angular_velocity,
+                        time_step,
+                    )
+                } else {
+                    planet.pose
+                };
                 let Some(state) = planet_state(
                     follow,
+                    id,
                     moves,
-                    planet.pose,
-                    planet.linear_velocity,
-                    planet.angular_velocity,
+                    pose,
+                    (planet.linear_velocity, planet.angular_velocity),
                     time_step,
+                    pull,
                 ) else {
                     continue;
                 };
@@ -1482,6 +2373,61 @@ impl Bodies {
         }
     }
 
+    /// Looks at the stored bricks of every planet for the ends of joints, as for ports, but of the planets that have no body too: all of them the first time, and then the ones that
+    /// changed. A planet that is gone is forgotten.
+    fn scan_planets_for_joint_ends(
+        &mut self,
+        world: &ServerWorld,
+        changed: &BTreeSet<(GridId, BrickCoordinate)>,
+    ) {
+        let Some(docking) = &self.config.docking else {
+            return;
+        };
+        let docking_table = docking.table();
+        let weigher = Weigher {
+            table: &self.table,
+            density: self.config.density,
+            block_channel: self.config.block_channel,
+            state_channel: self.config.state_channel,
+            orientation_channel: self.config.orientation_channel,
+            air: self.config.air,
+        };
+        let planets: BTreeSet<GridId> = world
+            .data()
+            .grids()
+            .iter()
+            .filter(|(_, ship)| ship.terrain.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        self.planet_ends.retain(|id, _| planets.contains(id));
+        for id in planets {
+            let Some(grid) = world.data().grids().get(id) else {
+                continue;
+            };
+            let ends = self.planet_ends.entry(id).or_default();
+            let bricks: Vec<BrickCoordinate> = if ends.scanned {
+                changed
+                    .iter()
+                    .filter(|(held, _)| *held == id)
+                    .map(|(_, brick)| *brick)
+                    .collect()
+            } else {
+                grid.voxels.sorted_brick_coordinates()
+            };
+            ends.scanned = true;
+            for brick in bricks {
+                let found = weigher
+                    .scan_brick(grid, brick, Some(&docking_table))
+                    .joint_ends;
+                if found.is_empty() {
+                    ends.by_brick.remove(&brick);
+                } else {
+                    ends.by_brick.insert(brick, found);
+                }
+            }
+        }
+    }
+
     /// Terrain has colliders where ships are, and not far from them: the level's, and the generated ground of its planets.
     fn keep_terrain(
         &mut self,
@@ -1489,6 +2435,7 @@ impl Bodies {
         changed_terrain: &BTreeSet<(LevelIndex, BrickCoordinate)>,
         changed_ships: &BTreeSet<(GridId, BrickCoordinate)>,
     ) {
+        self.refresh_stored_bricks(world, changed_terrain, changed_ships);
         let keys: Vec<FrameKey> = self.frames.keys().copied().collect();
         let mut made_this_tick = 0u64;
         for key in keys {
@@ -1496,6 +2443,8 @@ impl Bodies {
             let planets: Vec<GridId> = self.frames[&key].planets.keys().copied().collect();
             // (The terrain of the level stands still in the world, and a frame that goes with a planet does not.)
             let level_ground = self.frames[&key].follow.is_none();
+            // The ships that are being made and need terrain that has no colliders yet, in all the grounds of the frame.
+            let mut unready: BTreeSet<GridId> = BTreeSet::new();
             for ground in level_ground
                 .then_some(Ground::Level)
                 .into_iter()
@@ -1514,7 +2463,12 @@ impl Bodies {
                         .map(|(_, brick)| *brick)
                         .collect(),
                 };
-                let (to_drop, to_make, ahead) = self.bricks_to_change(key, ground, &changed);
+                let TerrainPlan {
+                    to_drop,
+                    to_make,
+                    ahead,
+                    settling,
+                } = self.bricks_to_change(world, key, ground, &changed);
                 if let Ground::Planet(id) = ground {
                     // The wanted bricks that are not made this tick are made by a worker meanwhile, so that they are there when they are, with the bricks
                     // beside them and beside those that are made now (a collider is made looking at the voxels next to its brick).
@@ -1544,40 +2498,44 @@ impl Bodies {
                     }
                 }
                 for brick in to_make {
-                    let level = self.frames.get_mut(&key).expect("the frame exists");
-                    match ground {
-                        Ground::Level => {
-                            made_this_tick += u64::from(!level.terrain.contains(&brick));
-                            let mut source = WorldTerrain {
-                                world,
-                                level: level_index,
-                                block_channel: self.config.block_channel,
-                                state_channel: self.config.state_channel,
-                                orientation_channel: self.config.orientation_channel,
-                                air: self.config.air,
-                                collisions: &mut self.collisions,
-                            };
-                            level.bodies.set_terrain_brick(brick, &mut source);
-                            level.terrain.insert(brick);
+                    made_this_tick +=
+                        u64::from(self.make_ground_brick(world, key, level_index, ground, brick));
+                }
+                // The terrain that the ships being made need: the bricks that cost something to make, a few a tick (those with nothing in them, or all of one block, are made
+                // at once), in order of coordinate.
+                let missing: BTreeSet<BrickCoordinate> = settling
+                    .values()
+                    .flatten()
+                    .copied()
+                    .filter(|brick| !self.has_ground_brick(key, ground, *brick))
+                    .collect();
+                let mut costly_left = SETTLING_TERRAIN_BRICKS_PER_TICK;
+                for brick in missing {
+                    if self.ground_brick_costs(world, level_index, ground, brick) {
+                        if costly_left == 0 {
+                            continue;
                         }
-                        Ground::Planet(id) => {
-                            let Some(planet) = level.planets.get_mut(&id) else {
-                                continue;
-                            };
-                            made_this_tick += u64::from(!planet.bricks.contains(&brick));
-                            let mut source = GeneratedHull {
-                                world,
-                                grid: id,
-                                block_channel: self.config.block_channel,
-                                state_channel: self.config.state_channel,
-                                orientation_channel: self.config.orientation_channel,
-                                air: self.config.air,
-                                collisions: &self.collisions,
-                            };
-                            let _ = level.bodies.set_brick(BodyId(id.get()), brick, &mut source);
-                            planet.bricks.insert(brick);
-                        }
+                        costly_left -= 1;
                     }
+                    made_this_tick +=
+                        u64::from(self.make_ground_brick(world, key, level_index, ground, brick));
+                }
+                for (id, bricks) in &settling {
+                    if !bricks
+                        .iter()
+                        .all(|brick| self.has_ground_brick(key, ground, *brick))
+                    {
+                        unready.insert(*id);
+                    }
+                }
+            }
+            // A ship that is being made, whose bricks are made, is ready to be let go when it needs no more terrain than there is.
+            let frame = self.frames.get_mut(&key).expect("the frame exists");
+            for (id, record) in &mut frame.ships {
+                if let Some(making) = record.making.as_mut()
+                    && making.unmade.is_empty()
+                {
+                    making.terrain_ready = !unready.contains(id);
                 }
             }
         }
@@ -1592,58 +2550,291 @@ impl Bodies {
         report.terrain_bricks_made += made_this_tick;
     }
 
-    /// Which bricks of a ground are to lose their colliders, which are to get them (or get them again, if `changed` has them and they had) this tick, and which are
-    /// wanted and left for a later tick, nearest first.
+    /// Whether a brick of a ground has colliders.
+    fn has_ground_brick(&self, key: FrameKey, ground: Ground, brick: BrickCoordinate) -> bool {
+        let Some(frame) = self.frames.get(&key) else {
+            return false;
+        };
+        match ground {
+            Ground::Level => frame.terrain.contains(&brick),
+            Ground::Planet(id) => frame
+                .planets
+                .get(&id)
+                .is_some_and(|planet| planet.bricks.contains(&brick)),
+        }
+    }
+
+    /// Whether making the colliders of a brick of a ground costs something: it has voxels of more than one kind in it (one that is all air or all one block is made with no
+    /// look at its voxels). The hint is what the making of it asks first.
+    fn ground_brick_costs(
+        &mut self,
+        world: &mut ServerWorld,
+        level_index: LevelIndex,
+        ground: Ground,
+        brick: BrickCoordinate,
+    ) -> bool {
+        use physics::{BrickHint, CollisionSource};
+        let hint = match ground {
+            Ground::Level => WorldTerrain {
+                world,
+                level: level_index,
+                block_channel: self.config.block_channel,
+                state_channel: self.config.state_channel,
+                orientation_channel: self.config.orientation_channel,
+                air: self.config.air,
+                collisions: &mut self.collisions,
+                last: LastBrick::default(),
+            }
+            .brick_hint(brick),
+            Ground::Planet(id) => GeneratedHull {
+                world,
+                grid: id,
+                block_channel: self.config.block_channel,
+                state_channel: self.config.state_channel,
+                orientation_channel: self.config.orientation_channel,
+                air: self.config.air,
+                collisions: &self.collisions,
+                last: LastBrick::default(),
+            }
+            .brick_hint(brick),
+        };
+        hint == BrickHint::Unknown
+    }
+
+    /// Gives a brick of a ground its colliders (again, if it had them). Whether it had none.
+    fn make_ground_brick(
+        &mut self,
+        world: &mut ServerWorld,
+        key: FrameKey,
+        level_index: LevelIndex,
+        ground: Ground,
+        brick: BrickCoordinate,
+    ) -> bool {
+        let level = self.frames.get_mut(&key).expect("the frame exists");
+        match ground {
+            Ground::Level => {
+                let new = !level.terrain.contains(&brick);
+                let mut source = WorldTerrain {
+                    world,
+                    level: level_index,
+                    block_channel: self.config.block_channel,
+                    state_channel: self.config.state_channel,
+                    orientation_channel: self.config.orientation_channel,
+                    air: self.config.air,
+                    collisions: &mut self.collisions,
+                    last: LastBrick::default(),
+                };
+                level.bodies.set_terrain_brick(brick, &mut source);
+                level.terrain.insert(brick);
+                new
+            }
+            Ground::Planet(id) => {
+                let Some(planet) = level.planets.get_mut(&id) else {
+                    return false;
+                };
+                let new = !planet.bricks.contains(&brick);
+                let mut source = GeneratedHull {
+                    world,
+                    grid: id,
+                    block_channel: self.config.block_channel,
+                    state_channel: self.config.state_channel,
+                    orientation_channel: self.config.orientation_channel,
+                    air: self.config.air,
+                    collisions: &self.collisions,
+                    last: LastBrick::default(),
+                };
+                let _ = level.bodies.set_brick(BodyId(id.get()), brick, &mut source);
+                planet.bricks.insert(brick);
+                new
+            }
+        }
+    }
+
+    /// Brings what is known of the stored bricks of the levels that have a frame up to date: a level seen for the first time is scanned, and in the others the bricks that
+    /// were edited in this tick are read again; and if the count does not agree with the grid's, the index is made again.
+    fn refresh_stored_bricks(
+        &mut self,
+        world: &ServerWorld,
+        changed_terrain: &BTreeSet<(LevelIndex, BrickCoordinate)>,
+        changed_ships: &BTreeSet<(GridId, BrickCoordinate)>,
+    ) {
+        let planets: BTreeSet<GridId> = self
+            .frames
+            .values()
+            .flat_map(|frame| frame.planets.keys().copied())
+            .collect();
+        self.stored_planet_bricks
+            .retain(|id, _| planets.contains(id));
+        for id in planets {
+            let Some(planet) = world.data().grids().get(id) else {
+                continue;
+            };
+            let grid = &planet.voxels;
+            let stored = self
+                .stored_planet_bricks
+                .entry(id)
+                .or_insert_with(|| StoredBricks::scan(grid));
+            for (_, brick) in changed_ships.iter().filter(|(changed, _)| *changed == id) {
+                stored.set(*brick, grid.brick(*brick).is_some());
+            }
+            if stored.count != grid.brick_count() {
+                *stored = StoredBricks::scan(grid);
+            }
+        }
+        let levels: BTreeSet<LevelIndex> = self.frames.values().map(|frame| frame.level).collect();
+        for level in levels {
+            let Some(data) = world.data().level(level) else {
+                continue;
+            };
+            let grid = &data.overrides;
+            let stored = self
+                .stored_bricks
+                .entry(level)
+                .or_insert_with(|| StoredBricks::scan(grid));
+            for (_, brick) in changed_terrain
+                .iter()
+                .filter(|(changed, _)| *changed == level)
+            {
+                stored.set(*brick, grid.brick(*brick).is_some());
+            }
+            if stored.count != grid.brick_count() {
+                *stored = StoredBricks::scan(grid);
+            }
+        }
+    }
+
+    /// Which bricks of a ground are to lose their colliders, which are to get them (or get them again, if `changed` has them and they had) this tick, which are
+    /// wanted and left for a later tick, nearest first, and which each ship that is being made needs (made a few at a tick, see [`SETTLING_TERRAIN_BRICKS_PER_TICK`]).
+    ///
+    /// A brick of a ground is left out of all of it when it is in a cube that the generator says is air all through and nothing is stored in: a brick of air has no colliders, so it
+    /// is not made, and not kept. For a ship in empty space that is no brick at all, whatever its speed.
     fn bricks_to_change(
         &self,
+        world: &ServerWorld,
         key: FrameKey,
         ground: Ground,
         changed: &BTreeSet<BrickCoordinate>,
-    ) -> (
-        Vec<BrickCoordinate>,
-        Vec<BrickCoordinate>,
-        Vec<BrickCoordinate>,
-    ) {
+    ) -> TerrainPlan {
         let level = &self.frames[&key];
-        // Which bricks of the ground have colliders, and how a body's bounds are seen in its bricks. (A planet's colliders are asked for wherever a ship is
-        // near, and not only in the bricks its generator makes: what is built past them is the planet's too.)
+        // Which bricks of the ground have colliders. (A planet's colliders are asked for wherever a ship is near, and not only in the bricks its generator makes: what is
+        // built past them is the planet's too.)
         let loaded = match ground {
             Ground::Level => &level.terrain,
             Ground::Planet(id) => {
                 let Some(planet) = level.planets.get(&id) else {
-                    return (Vec::new(), Vec::new(), Vec::new());
+                    return TerrainPlan::default();
                 };
                 &planet.bricks
             }
         };
-        let bricks_near = |body: BodyId, margin: f64, way: [f64; 3]| match ground {
-            Ground::Level => {
-                level
-                    .bodies
-                    .bricks_ahead(body, margin, physics::TERRAIN_EVERY_WAY_VOXELS, way)
-            }
-            Ground::Planet(id) => level.bodies.bricks_ahead_in(
-                body,
-                margin,
-                physics::TERRAIN_EVERY_WAY_VOXELS,
-                way,
-                BodyId(id.get()),
+        // The bricks a body will reach, for margins that grow: each is told with the first of the margins that has it (see `physics::visit_bricks_by_first_margin`: the bricks
+        // of a margin are not made, since a ship at 400,000 voxels a second has 8,000 of them, each a tube of a thousand boxes).
+        let visit_bricks_near =
+            |body: BodyId,
+             reach: Reach<'_>,
+             skip: &mut dyn FnMut(BrickCube) -> bool,
+             visit: &mut dyn FnMut(BrickCoordinate, usize)| match ground {
+                Ground::Level => level.bodies.visit_bricks_ahead(body, reach, skip, visit),
+                Ground::Planet(id) => {
+                    level
+                        .bodies
+                        .visit_bricks_ahead_in(body, reach, BodyId(id.get()), skip, visit)
+                }
+            };
+        // A cube of the ground that has no ground in it: for a level, the generator that makes all of it says it is air, and no brick of it is stored; for a planet, the same of the
+        // cubes that are in the bricks its generator makes, and a cube that is outside them is what the layout of its grid has for nothing, which is air if that is (see
+        // `GeneratedHull`).
+        let air_of_the_level = world
+            .data()
+            .level(level.level)
+            .zip(self.stored_bricks.get(&level.level));
+        let air_of_the_planet = match ground {
+            Ground::Level => None,
+            Ground::Planet(id) => (|| {
+                let planet = world.data().grids().get(id)?;
+                let terrain = planet.terrain?;
+                let generator = world
+                    .data()
+                    .main()
+                    .terrain
+                    .generators()
+                    .entry(terrain.generator)?
+                    .content()?
+                    .clone();
+                let nothing_is_air = planet
+                    .voxels
+                    .layout()
+                    .default_value(self.config.block_channel)
+                    == self.config.air;
+                Some((
+                    terrain.extent,
+                    generator,
+                    nothing_is_air,
+                    self.stored_planet_bricks.get(&id)?,
+                ))
+            })(),
+        };
+        let mut skip = |cube: BrickCube| match ground {
+            Ground::Level => air_of_the_level
+                .is_some_and(|(data, stored)| data.terrain.is_air(cube) && !stored.any_in(cube)),
+            Ground::Planet(_) => air_of_the_planet.as_ref().is_some_and(
+                |(extent, generator, nothing_is_air, stored)| {
+                    let last = cube.edge_length() as i128 - 1;
+                    let origin = cube.origin();
+                    let whole = BrickBox::new(
+                        origin,
+                        BrickCoordinate::new(
+                            origin.x().saturating_add(last),
+                            origin.y().saturating_add(last),
+                            origin.z().saturating_add(last),
+                        ),
+                    );
+                    let Some(whole) = whole else {
+                        return false;
+                    };
+                    let is_air = if extent.contains(whole.min()) && extent.contains(whole.max()) {
+                        generator.is_air(cube)
+                    } else {
+                        *nothing_is_air && extent.intersection(whole).is_none()
+                    };
+                    is_air && !stored.any_in(cube)
+                },
             ),
         };
         // The bricks that are needed now, those that are wanted (with how many rings from a ship), and those that are kept. A planet is fixed, so the ships
         // that would be held against it need nothing of it.
         let mut needed: BTreeSet<BrickCoordinate> = BTreeSet::new();
+        let mut settling: BTreeMap<GridId, BTreeSet<BrickCoordinate>> = BTreeMap::new();
         let mut wanted: BTreeMap<BrickCoordinate, usize> = BTreeMap::new();
         let mut kept: BTreeSet<BrickCoordinate> = BTreeSet::new();
         for (id, record) in &level.ships {
-            if ground != Ground::Level && record.kind == BodyKind::Fixed {
+            // A ship that is being made asks for nothing while its own bricks are made (it is held, and what it needs is where it will be let go from, which is all of it); then it
+            // asks for what it needs as the ship it is to be (a free ship asks for a planet's ground, a held one does not), the terrain it needs made a few bricks at a tick.
+            let (kind, being_made) = match &record.making {
+                Some(making) if making.unmade.is_empty() => (making.kind, true),
+                Some(_) => continue,
+                None => (record.kind, false),
+            };
+            if ground != Ground::Level && kind == BodyKind::Fixed {
                 continue;
             }
             let body = BodyId(id.get());
             let Some(state) = level.bodies.state(body) else {
                 continue;
             };
-            let [vx, vy, vz] = state.linear_velocity;
+            // (The speed a body is to meet ground at is its speed against the ground. In a frame that moves itself (a group that is alone: at rest in it, with the planet
+            // coming at it) that is not its speed in the frame: the speed of the ground where the body is is taken from it.)
+            let mut velocity = state.linear_velocity;
+            if let Ground::Planet(id) = ground
+                && level
+                    .follow
+                    .is_some_and(|follow| follow.followed.moves_itself())
+                && let Some(ground_velocity) =
+                    level.bodies.velocity_at(BodyId(id.get()), state.position)
+            {
+                velocity = [0, 1, 2].map(|axis| velocity[axis] - ground_velocity[axis]);
+            }
+            let [vx, vy, vz] = velocity;
             let speed = (vx * vx + vy * vy + vz * vz).sqrt();
             let lookahead = TERRAIN_LOOKAHEAD_VOXELS + TERRAIN_LOOKAHEAD_SECONDS * speed;
             let needed_margin = TERRAIN_NEEDED_VOXELS + TERRAIN_NEEDED_SECONDS * speed;
@@ -1653,33 +2844,59 @@ impl Bodies {
             } else {
                 [0.0; 3]
             };
-            if let Some(bricks) = bricks_near(body, needed_margin, way) {
-                needed.extend(bricks.bricks());
-            }
-            let mut rings = Vec::new();
+            // The margins, the least first: what is needed, then a ring of what is wanted for each 8 voxels more to the lookahead (ring 1 is the first of them), then what is kept.
+            let mut margins = vec![needed_margin];
             let mut margin = needed_margin;
             while margin < lookahead {
                 margin = (margin + TERRAIN_RING_VOXELS).min(lookahead);
-                rings.extend(bricks_near(body, margin, way));
+                margins.push(margin);
             }
-            for (brick, ring) in wanted_rings(&rings) {
-                let nearest = wanted.entry(brick).or_insert(ring);
-                *nearest = (*nearest).min(ring);
-            }
-            if let Some(bricks) = bricks_near(body, lookahead + TERRAIN_KEEP_EXTRA_VOXELS, way) {
-                kept.extend(bricks.bricks());
+            let rings = margins.len() - 1;
+            margins.push(lookahead + TERRAIN_KEEP_EXTRA_VOXELS);
+            let mut needed_by_this_ship: BTreeSet<BrickCoordinate> = BTreeSet::new();
+            let reach = Reach {
+                margins: &margins,
+                cap: physics::TERRAIN_EVERY_WAY_VOXELS,
+                direction: way,
+            };
+            let reached = visit_bricks_near(body, reach, &mut skip, &mut |brick, margin| {
+                kept.insert(brick);
+                if margin == 0 {
+                    needed_by_this_ship.insert(brick);
+                }
+                // (What is needed is in the first ring of what is wanted, and what is kept and no more is in none.)
+                if rings > 0 && margin <= rings {
+                    let ring = margin.max(1);
+                    wanted
+                        .entry(brick)
+                        .and_modify(|nearest| *nearest = (*nearest).min(ring))
+                        .or_insert(ring);
+                }
+            });
+            if reached.is_some() {
+                if being_made {
+                    settling.entry(*id).or_default().extend(needed_by_this_ship);
+                } else {
+                    needed.extend(needed_by_this_ship);
+                }
             }
         }
         kept.extend(needed.iter().copied());
+        kept.extend(settling.values().flatten().copied());
         let to_drop: Vec<BrickCoordinate> = loaded
             .iter()
             .copied()
             .filter(|brick| !kept.contains(brick))
             .collect();
-        // Everything needed; of the wanted, the nearest few that are not made yet (ties by coordinate: the map is in order).
+        // Everything needed; of the wanted, the nearest few that are not made yet (ties by coordinate: the map is in order). (What a ship that is being made needs is made on
+        // its own account, so it is not wanted as well.)
         let mut missing_wanted: Vec<(usize, BrickCoordinate)> = wanted
             .iter()
-            .filter(|(brick, _)| !needed.contains(brick) && !loaded.contains(brick))
+            .filter(|(brick, _)| {
+                !needed.contains(brick)
+                    && !loaded.contains(brick)
+                    && !settling.values().any(|bricks| bricks.contains(brick))
+            })
             .map(|(brick, ring)| (*ring, *brick))
             .collect();
         missing_wanted.sort();
@@ -1701,7 +2918,12 @@ impl Bodies {
                     .filter(|brick| loaded.contains(brick)),
             )
             .collect();
-        (to_drop, to_make, ahead)
+        TerrainPlan {
+            to_drop,
+            to_make,
+            ahead,
+            settling,
+        }
     }
 
     /// Pulls every ship that moves with the gravity there is at its centre of mass: the level's, and the pull of the other ships that weigh enough.
@@ -1752,43 +2974,58 @@ impl Bodies {
     /// does. **For a group that is off a rail and alone nothing is the authority but the bodies and the pull of the world**: what the group did as a whole in the step (the move
     /// of its centre of mass and the speed it gained) goes into the follow of the frame, with the pull at the point (see [`Follow::advance`]), and the group is put back at the
     /// point and at rest in it, which changes nothing of where its ships are in the world; an edit that moves the centre of mass does not step the group.
-    fn hold_groups_at_their_points(&mut self, world: &ServerWorld) {
+    fn hold_groups_at_their_points(&mut self, world: &ServerWorld) -> Vec<Kick> {
         let time_step = self.config.settings.time_step;
-        for frame in self.frames.values_mut() {
+        let mut kicked = Vec::new();
+        for (key, frame) in &mut self.frames {
+            // A ship alone on a rail that a stranger hit: **the kick**, as for a group (below). Nothing else is held for it: it has no joint, and the rail holds its point.
+            if let Some(Follow {
+                followed: Followed::RailPoint(ship),
+                anchor,
+                ..
+            }) = frame.follow
+            {
+                if self.corrected_frames.contains(key) {
+                    let (moved, sped) =
+                        what_the_bodies_did_to(frame, anchor).unwrap_or(([0.0; 3], [0.0; 3]));
+                    kicked.push(Kick {
+                        anchor: ship,
+                        moved,
+                        sped,
+                    });
+                }
+                continue;
+            }
             let Some(Follow {
-                followed: Followed::RailGroup(_) | Followed::Group(_),
+                followed: followed @ (Followed::RailGroup(_) | Followed::Group(_)),
                 anchor,
                 ..
             }) = frame.follow
             else {
                 continue;
             };
-            let (mut mass, mut apart, mut speed) = (0.0f64, [0.0f64; 3], [0.0f64; 3]);
-            for (id, record) in &frame.ships {
-                if record.mass <= 0.0 || record.kind == BodyKind::Fixed {
-                    continue;
-                }
-                let Some(state) = frame.bodies.state(BodyId(id.get())) else {
-                    continue;
-                };
-                let Some(middle) = pose_of(&state).local_to_world(WorldPosition::new(
-                    BrickCoordinate::ORIGIN,
-                    record.centre_of_mass,
-                )) else {
-                    continue;
-                };
-                let from_the_point = middle.relative_to(anchor);
-                for axis in 0..3 {
-                    apart[axis] += record.mass * from_the_point[axis];
-                    speed[axis] += record.mass * state.linear_velocity[axis];
-                }
-                mass += record.mass;
-            }
-            if mass <= 0.0 {
+            // A group on a rail that a stranger hit (a ghost gave a body of it what the contact did): **the kick**. What the bodies did to the group as a whole is not discarded, as
+            // it is for a rail that the group's bodies do not move, but is the group's: its ships are written as the bodies have them, going as the rail goes and as the hit made
+            // them, and the world takes the group off its rail (the caller), to go on from there.
+            if let Followed::RailGroup(group) = followed
+                && self.corrected_frames.contains(key)
+            {
+                let (moved, sped) =
+                    what_the_bodies_did_to(frame, anchor).unwrap_or(([0.0; 3], [0.0; 3]));
+                kicked.push(Kick {
+                    anchor: group,
+                    moved,
+                    sped,
+                });
                 continue;
             }
-            let moved = apart.map(|part| part / mass);
-            let sped = speed.map(|part| part / mass);
+            // (A group with a ship in it that is being made is not whole: it is held where it is until the ship is made, and then put at its point.)
+            if frame.ships.values().any(|record| record.making.is_some()) {
+                continue;
+            }
+            let Some((moved, sped)) = what_the_bodies_did_to(frame, anchor) else {
+                continue;
+            };
             frame
                 .bodies
                 .shift_bodies(moved.map(|part| -part), sped.map(|part| -part));
@@ -1796,11 +3033,51 @@ impl Bodies {
             let level = frame.level;
             if let Some(follow) = frame.follow.as_mut()
                 && follow.followed.moves_itself()
-                && let Some(point) = follow.world(anchor)
             {
-                let gravity = world.gravity_at(level, point);
-                follow.advance(time_step, gravity, moved, sped);
+                let carrier = follow.carrying.map(|carrying| carrying.planet);
+                follow.advance(time_step, moved, sped, |point| {
+                    pull_of_a_falling_frame(world, level, carrier, point)
+                });
             }
+        }
+        kicked
+    }
+
+    /// Takes a group that is on a rail off it when an end of a ship that is not of it pulls on an end of its own (a joint to be coupled, a docking port): the coupling and the docking
+    /// are made between ships of one frame, so the group has to be in the frame that ship is in, as it was when anything near took a group off its rail. **So is a ship alone on a
+    /// rail that has another ship near it** (the world says which: `ServerWorld::has_a_stranger_near_on_its_rail`; a ship with nothing near it has nothing to pull on), **for joint
+    /// ends and ports of ships that ride no rail** (step 4c-5-4b: the pull of a port or a joint end on a ship that rides a rail, alone or in a group, is a force on the rail and a torque on the
+    /// bodies, and the dock or the coupling, which is a touch, takes the rail: `rail_ports.rs`, `rail_joints.rs`; a port of a group that is off a rail still takes it into the frame of the
+    /// ship that is not, as it did). **A stranger that does not pull
+    /// is no reason**: it is the contact ghost's, and a touch takes the rail (`hold_groups_at_their_points`). It is asked at the end of the step, where every ship is at the place of
+    /// the end of the tick (the group's rail is taken after the step, as `update_coasting` takes any rail, and not before: the group would be stepped again for this tick).
+    fn take_railed_groups_off_for_ends_that_pull(&mut self, world: &mut ServerWorld) {
+        let railed: Vec<GridId> = {
+            let grids = world.data().grids();
+            grids
+                .iter()
+                .filter(|(id, _)| {
+                    if grids.has_partners(*id) {
+                        grids.group_of(*id).first() == Some(id)
+                            && world.rail_group_of(*id).is_some()
+                    } else {
+                        // (A ship that has just been taken off its rail, for a coupling that is a touch, is not asked again: `rail_joints.rs`.)
+                        grids.get(*id).is_some_and(|ship| ship.rail.is_some())
+                            && world.has_a_stranger_near_on_its_rail(*id)
+                    }
+                })
+                .map(|(id, _)| id)
+                .collect()
+        };
+        let mut left = 0u64;
+        for anchor in railed {
+            if self.ends_pull_on_the_group(world, anchor, 1.0, 0.0) {
+                world.take_group_off_its_rail(anchor);
+                left += 1;
+            }
+        }
+        if left > 0 {
+            self.count(|report| report.rails_left_for_ends += left);
         }
     }
 
@@ -1866,6 +3143,142 @@ impl Bodies {
     }
 }
 
+/// A ship or a group on a rail that a stranger hit in this step: what the bodies did to it as a whole besides going along its rail (its centre of mass is `moved` voxels from the
+/// frame's point and goes `sped` against the frame), which the rail's place does not have.
+#[derive(Clone, Copy, Debug)]
+struct Kick {
+    anchor: GridId,
+    moved: [f64; 3],
+    sped: [f64; 3],
+}
+
+/// How far the centre of mass of the ships in a frame that weigh something is from `anchor`, the frame's point, and how fast it goes against the frame: the mass-weighted mean of
+/// the bodies'. `None` if nothing in the frame weighs anything.
+fn what_the_bodies_did_to(frame: &Frame, anchor: WorldPosition) -> Option<([f64; 3], [f64; 3])> {
+    let (mut mass, mut apart, mut speed) = (0.0f64, [0.0f64; 3], [0.0f64; 3]);
+    for (id, record) in &frame.ships {
+        if record.mass <= 0.0 || record.kind == BodyKind::Fixed {
+            continue;
+        }
+        let Some(state) = frame.bodies.state(BodyId(id.get())) else {
+            continue;
+        };
+        let Some(middle) = pose_of(&state).local_to_world(WorldPosition::new(
+            BrickCoordinate::ORIGIN,
+            record.centre_of_mass,
+        )) else {
+            continue;
+        };
+        let from_the_point = middle.relative_to(anchor);
+        for axis in 0..3 {
+            apart[axis] += record.mass * from_the_point[axis];
+            speed[axis] += record.mass * state.linear_velocity[axis];
+        }
+        mass += record.mass;
+    }
+    (mass > 0.0).then(|| (apart.map(|part| part / mass), speed.map(|part| part / mass)))
+}
+
+/// What came of making one ship of two (`Bodies::make_one_ship_of_two`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Joining {
+    /// The two are one ship.
+    Made,
+    /// The two were put where they would join and could not be made one (blocks of the two would be in one place): they are as they were, and not tried again for a while.
+    Refused,
+    /// Nothing was tried: a ship was gone, or its place could not be worked out.
+    NotTried,
+}
+
+/// The docking ports of a ship by the brick they are in (a ship's record keeps them so).
+type Ports = BTreeMap<BrickCoordinate, Vec<BlockFace>>;
+
+/// The velocity and the spin of the ship that two ships make by docking: what the two did together (the momentum of both), or none if either is held (a held ship does not move, and
+/// the ship is held) or either has no motion to join.
+fn joined_motion(held: bool, motions: [Option<BodyMotion>; 2]) -> ([f64; 3], [f64; 3]) {
+    match (held, motions) {
+        (false, [Some(one), Some(other)]) => match BodyMotion::join(&[one, other]) {
+            Some(whole) => (whole.linear_velocity, whole.angular_velocity),
+            None => ([0.0; 3], [0.0; 3]),
+        },
+        _ => ([0.0; 3], [0.0; 3]),
+    }
+}
+
+/// The motion of a ship that weighs something, with positions measured from `from`: what it weighs, where its centre of mass is and how it goes (`linear` and `angular`, in the
+/// world's axes). `None` for a ship that weighs nothing.
+fn motion_of_a_ship(
+    record: &Ship,
+    pose: &GridPose,
+    from: WorldPosition,
+    linear: [f64; 3],
+    angular: [f64; 3],
+) -> Option<BodyMotion> {
+    let properties = MassMoments::sum(record.moments.values().copied()).properties()?;
+    let rotation = pose.rotation_matrix();
+    let origin = pose.origin_relative_to(from);
+    let centre_of_mass = properties.centre_of_mass.map(f64::from);
+    let centre = [0, 1, 2].map(|axis| {
+        origin[axis]
+            + (0..3)
+                .map(|column| rotation[axis][column] * centre_of_mass[column])
+                .sum::<f64>()
+    });
+    Some(BodyMotion::of_body(
+        &properties,
+        rotation,
+        centre,
+        linear,
+        angular,
+    ))
+}
+
+/// The closest pair of ports, a port of each of two ships with these poses, that pull on each other, if there is one: the ports and how they are placed to each other (measured from
+/// the first ship's place). The first of those at the same distance in order of brick and voxel is the one.
+fn closest_pulling_ports(
+    settings: &crate::docking::DockingSettings,
+    first: (&GridPose, &Ports),
+    second: (&GridPose, &Ports),
+) -> Option<(BlockFace, BlockFace, crate::docking::Approach)> {
+    let from = first.0.position;
+    let mut best: Option<(BlockFace, BlockFace, crate::docking::Approach)> = None;
+    for first_port in first.1.values().flatten() {
+        let first_view = BlockFaceView::of(*first_port, first.0, from);
+        for second_port in second.1.values().flatten() {
+            let second_view = BlockFaceView::of(*second_port, second.0, from);
+            let how = approach(&first_view, &second_view);
+            if settings.pulls(&first_view, &second_view, &how)
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, _, top)| how.distance < top.distance)
+            {
+                best = Some((*first_port, *second_port, how));
+            }
+        }
+    }
+    best
+}
+
+/// What a pull at a port does to a ship: the force on its centre of mass and the torque about it. The force is `force` toward the other port, `sign` times (1 for the first ship
+/// of a pair, -1 for the second); the torque is that of the force at the port, from the lever worked out from `record`'s centre of mass (the one this plugin keeps), less `sign`
+/// times the twist that turns the ship into line.
+fn pull_and_turn(
+    record: &Ship,
+    pose: &GridPose,
+    port: BlockFace,
+    force: [f64; 3],
+    twist: [f64; 3],
+    sign: f64,
+) -> ([f64; 3], [f64; 3]) {
+    let pull = force.map(|component| component * sign);
+    let (at, centre) = (port.local_centre(), record.centre_of_mass);
+    let arm = [0, 1, 2].map(|axis| at[axis] - centre[axis]);
+    let lever = torque_of_force(pose.rotation_matrix(), arm, pull);
+    // The second ship turns toward line and the first the other way.
+    let turn = [0, 1, 2].map(|axis| lever[axis] - twist[axis] * sign);
+    (pull, turn)
+}
+
 /// What `port_pairs` needs of a ship or a planet that has docking ports.
 struct Bearer<'a> {
     id: GridId,
@@ -1900,12 +3313,15 @@ impl Bodies {
                 .iter()
                 .filter_map(|(id, record)| {
                     let ship = world.data().grids().get(*id)?;
-                    (!ship.frozen && !record.ports.is_empty()).then_some(Bearer {
-                        id: *id,
-                        moves: record.kind != BodyKind::Fixed,
-                        ports: &record.ports,
-                        ship,
-                    })
+                    // (A ship that is being made has the ports of the bricks made so far: it is docked when it is made.)
+                    (!ship.frozen && !record.ports.is_empty() && record.making.is_none()).then_some(
+                        Bearer {
+                            id: *id,
+                            moves: record.kind != BodyKind::Fixed,
+                            ports: &record.ports,
+                            ship,
+                        },
+                    )
                 })
                 .collect();
             bearers.extend(frame.planets.iter().filter_map(|(id, planet)| {
@@ -1922,40 +3338,31 @@ impl Bodies {
                 for second in &bearers[index + 1..] {
                     let (first_id, second_id) = (&first.id, &second.id);
                     let (first_ship, second_ship) = (first.ship, second.ship);
+                    // (A ship that rides a rail alone is pulled by the ports of ships that are not in its frame, and has its own pairs: `railed_port_pairs`.)
                     if !(first.moves || second.moves)
                         || released.contains(&(*first_id, *second_id))
                         || self
                             .refused
                             .get(&(*first_id, *second_id))
                             .is_some_and(|until| self.tick < *until)
+                        || is_a_rail_pair(world, *first_id, *second_id)
                     {
                         continue;
                     }
-                    let from = first_ship.pose.position;
-                    let mut best: Option<PortPair> = None;
-                    for first_port in first.ports.values().flatten() {
-                        let first_view = BlockFaceView::of(*first_port, &first_ship.pose, from);
-                        for second_port in second.ports.values().flatten() {
-                            let second_view =
-                                BlockFaceView::of(*second_port, &second_ship.pose, from);
-                            let how = approach(&first_view, &second_view);
-                            if settings.pulls(&first_view, &second_view, &how)
-                                && best
-                                    .as_ref()
-                                    .is_none_or(|top| how.distance < top.approach.distance)
-                            {
-                                best = Some(PortPair {
-                                    frame: frame_key,
-                                    first: *first_id,
-                                    second: *second_id,
-                                    first_port: *first_port,
-                                    second_port: *second_port,
-                                    approach: how,
-                                });
-                            }
-                        }
+                    if let Some((first_port, second_port, how)) = closest_pulling_ports(
+                        &settings,
+                        (&first_ship.pose, first.ports),
+                        (&second_ship.pose, second.ports),
+                    ) {
+                        pairs.push(PortPair {
+                            frame: frame_key,
+                            first: *first_id,
+                            second: *second_id,
+                            first_port,
+                            second_port,
+                            approach: how,
+                        });
                     }
-                    pairs.extend(best);
                 }
             }
         }
@@ -1990,9 +3397,11 @@ impl Bodies {
         self.frames
             .values()
             .flat_map(|frame| {
+                // (A ship that is being made has none: it is docked when it is made.)
                 let ships = frame
                     .ships
                     .iter()
+                    .filter(|(_, ship)| ship.making.is_none())
                     .map(|(id, ship)| (*id, ship.ports.values().flatten().copied().collect()));
                 let planets = frame
                     .planets
@@ -2016,24 +3425,14 @@ impl Bodies {
         let mut state = level.bodies.state(BodyId(id.get()))?;
         // (Its velocity in the world, and not against the planet the frame goes with.)
         state.linear_velocity = velocity_from(level.follow, state.linear_velocity);
-        let properties = MassMoments::sum(record.moments.values().copied()).properties()?;
         let pose = world.data().grids().get(id)?.pose;
-        let rotation = pose.rotation_matrix();
-        let origin = pose.origin_relative_to(from);
-        let centre_of_mass = properties.centre_of_mass.map(f64::from);
-        let centre = [0, 1, 2].map(|axis| {
-            origin[axis]
-                + (0..3)
-                    .map(|column| rotation[axis][column] * centre_of_mass[column])
-                    .sum::<f64>()
-        });
-        Some(BodyMotion::of_body(
-            &properties,
-            rotation,
-            centre,
+        motion_of_a_ship(
+            record,
+            &pose,
+            from,
             state.linear_velocity.map(f64::from),
             state.angular_velocity.map(f64::from),
-        ))
+        )
     }
 
     /// Docks two ships that are close enough and in line: the lighter (never a held one) is put exactly where it docks, and they are made one
@@ -2086,36 +3485,65 @@ impl Bodies {
         } else {
             (pair.first, pair.first_port, pair.second, pair.second_port)
         };
-        let still_pose = world.data().grids().get(still).expect("checked above").pose;
-        let moving_pose = world
+        let from = world
             .data()
             .grids()
-            .get(moving)
+            .get(still)
             .expect("checked above")
-            .pose;
-        let from = still_pose.position;
+            .pose
+            .position;
         let held = first.kind == BodyKind::Fixed || second.kind == BodyKind::Fixed;
         // The motion of both, before one is moved.
         let motions = [still, moving].map(|id| self.motion_of(world, pair.frame, id, from));
-        let (linear, angular) = match (held, motions) {
-            (false, [Some(one), Some(other)]) => match BodyMotion::join(&[one, other]) {
-                Some(whole) => (
-                    whole.linear_velocity.map(|speed| speed),
-                    whole.angular_velocity.map(|speed| speed),
-                ),
-                None => ([0.0; 3], [0.0; 3]),
-            },
-            _ => ([0.0; 3], [0.0; 3]),
+        let (linear, angular) = joined_motion(held, motions);
+        let joining = self.make_one_ship_of_two(
+            world,
+            (still, still_port),
+            (moving, moving_port),
+            (pair.first, pair.second),
+            (linear, angular),
+        );
+        self.count_docking(joining);
+        joining == Joining::Made
+    }
+
+    /// Counts a try at docking that was made (one that was not tried is not counted).
+    fn count_docking(&mut self, joining: Joining) {
+        match joining {
+            Joining::Made => self.count(|report| report.dockings_made += 1),
+            Joining::Refused => self.count(|report| report.dockings_refused += 1),
+            Joining::NotTried => {}
+        }
+    }
+
+    /// Puts the ship `moving` where it docks with `still` (exactly, port against port) and makes one ship of the two that goes as `motion` says (the velocity and the spin of it, in the world's
+    /// axes). It is refused when blocks of the two would be in one place; the ship is put back where it was, and the pair, which is `pair` (the lower identifier first), is
+    /// not tried again for a while. (A face is a docking port's or the end of a joint's: it is the same geometry. What counts the try is the caller's.)
+    fn make_one_ship_of_two(
+        &mut self,
+        world: &mut ServerWorld,
+        (still, still_port): (GridId, BlockFace),
+        (moving, moving_port): (GridId, BlockFace),
+        pair: (GridId, GridId),
+        (linear, angular): ([f64; 3], [f64; 3]),
+    ) -> Joining {
+        let (Some(still_ship), Some(moving_ship)) = (
+            world.data().grids().get(still),
+            world.data().grids().get(moving),
+        ) else {
+            return Joining::NotTried;
         };
-        // Where the lighter ship is when it has docked exactly.
+        let (still_pose, moving_pose) = (still_ship.pose, moving_ship.pose);
+        let from = still_pose.position;
+        // Where the ship that moves is when it has docked exactly.
         let still_view = BlockFaceView::of(still_port, &still_pose, from);
         let moving_view = BlockFaceView::of(moving_port, &moving_pose, from);
         let turn = approach(&still_view, &moving_view).turn;
         let Some((docked, _)) = docked_pose(&still_pose, still_port, moving_port, turn) else {
-            return false;
+            return Joining::NotTried;
         };
         if world.set_grid_pose(moving, docked).is_err() {
-            return false;
+            return Joining::NotTried;
         }
         // (The orientations of the blocks are turned by the merge itself; nothing else here needs turning.)
         let turn_values = |_: &mut Vec<(ChannelIndex, u32)>, _: voxel_space::LatticeRotation| {};
@@ -2129,16 +3557,13 @@ impl Bodies {
         };
         match world.merge_grids(still, moving, &plan) {
             Ok(_) => {
-                self.refused.remove(&(pair.first, pair.second));
-                self.count(|report| report.dockings_made += 1);
-                true
+                self.refused.remove(&pair);
+                Joining::Made
             }
             Err(_) => {
                 let _ = world.set_grid_pose(moving, moving_pose);
-                self.refused
-                    .insert((pair.first, pair.second), self.tick + REFUSED_RETRY_TICKS);
-                self.count(|report| report.dockings_refused += 1);
-                false
+                self.refused.insert(pair, self.tick + REFUSED_RETRY_TICKS);
+                Joining::Refused
             }
         }
     }
@@ -2164,12 +3589,39 @@ impl Bodies {
         if !docking.has_port(planet_grid, planet_port) || !docking.has_port(ship_grid, ship_port) {
             return false;
         }
+        let done = self.write_ship_into_planet(world, (planet, planet_port), (ship, ship_port));
+        if done {
+            self.refused.remove(&(pair.first, pair.second));
+            self.count(|report| report.dockings_made += 1);
+        } else {
+            self.refused
+                .insert((pair.first, pair.second), self.tick + REFUSED_RETRY_TICKS);
+            self.count(|report| report.dockings_refused += 1);
+        }
+        done
+    }
+
+    /// Writes a ship into a planet where a face of the ship meets a face of the planet's (a docking port, or the end of a joint): the ship is put exactly where the two are in line
+    /// and its blocks are written into the planet ([`ServerWorld::dock_into`]), which keeps its identifier. Whether it was done: it is not when blocks of the ship would be where the
+    /// planet has blocks, its ground's too, and the ship is left where it was.
+    fn write_ship_into_planet(
+        &self,
+        world: &mut ServerWorld,
+        (planet, planet_face): (GridId, BlockFace),
+        (ship, ship_face): (GridId, BlockFace),
+    ) -> bool {
+        let (Some(planet_grid), Some(ship_grid)) = (
+            world.data().grids().get(planet),
+            world.data().grids().get(ship),
+        ) else {
+            return false;
+        };
         let (still_pose, moving_pose) = (planet_grid.pose, ship_grid.pose);
         let from = still_pose.position;
-        let still_view = BlockFaceView::of(planet_port, &still_pose, from);
-        let moving_view = BlockFaceView::of(ship_port, &moving_pose, from);
+        let still_view = BlockFaceView::of(planet_face, &still_pose, from);
+        let moving_view = BlockFaceView::of(ship_face, &moving_pose, from);
         let turn = approach(&still_view, &moving_view).turn;
-        let Some((docked, _)) = docked_pose(&still_pose, planet_port, ship_port, turn) else {
+        let Some((docked, _)) = docked_pose(&still_pose, planet_face, ship_face, turn) else {
             return false;
         };
         if world.set_grid_pose(ship, docked).is_err() {
@@ -2184,19 +3636,11 @@ impl Bodies {
             linear_velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
         };
-        match world.dock_into(planet, ship, &plan) {
-            Ok(()) => {
-                self.refused.remove(&(pair.first, pair.second));
-                self.count(|report| report.dockings_made += 1);
-                true
-            }
-            Err(_) => {
-                let _ = world.set_grid_pose(ship, moving_pose);
-                self.refused
-                    .insert((pair.first, pair.second), self.tick + REFUSED_RETRY_TICKS);
-                self.count(|report| report.dockings_refused += 1);
-                false
-            }
+        if world.dock_into(planet, ship, &plan).is_ok() {
+            true
+        } else {
+            let _ = world.set_grid_pose(ship, moving_pose);
+            false
         }
     }
 
@@ -2227,19 +3671,10 @@ impl Bodies {
                 // The force is at the port (the owner, 2026-10-22: a ship whose centre is far from its port is swung by it). It is put on the centre of
                 // mass, and the turn it gives by being at the port is added as a torque worked out here from the centre of mass this plugin keeps:
                 // Rapier works out a lever from a centre of mass it updates when it steps, which is not the one just set for a ship made this tick.
-                let pull = force.map(|component| component * sign);
-                let (at, centre) = (port.local_centre(), record.centre_of_mass);
-                let arm = [0, 1, 2].map(|axis| at[axis] - centre[axis]);
-                let lever = torque_of_force(ship.pose.rotation_matrix(), arm, pull);
-                // The second ship turns toward line and the first the other way.
-                let turn = [0, 1, 2].map(|axis| lever[axis] - twist[axis] * sign);
+                let (pull, turn) = pull_and_turn(record, &ship.pose, port, force, twist, sign);
                 let body = BodyId(id.get());
-                let _ = level
-                    .bodies
-                    .apply_force(body, pull.map(|component| component), None);
-                let _ = level
-                    .bodies
-                    .apply_torque(body, turn.map(|component| component));
+                let _ = level.bodies.apply_force(body, pull, None);
+                let _ = level.bodies.apply_torque(body, turn);
             }
         }
     }
@@ -2249,6 +3684,8 @@ impl Bodies {
 pub(crate) struct BrickScan {
     /// The mass in the brick.
     pub moments: MassMoments,
+    /// The box of the voxels in it that have a block with a shape (`None` for a brick with none): a block may weigh nothing and be in the hull all the same.
+    pub extent: Option<HullBox>,
     /// The faces of its docking ports (`engine:docking_face`), in the order its voxels are scanned.
     pub ports: Vec<BlockFace>,
     /// The faces that are the ends of its joints (`engine:joint_face`), in the same order. A joint end is never in `ports` and a port never here.
@@ -2308,6 +3745,7 @@ impl Weigher<'_> {
         let Some(contents) = ship.voxels.brick(brick) else {
             return BrickScan {
                 moments: MassMoments::NOTHING,
+                extent: None,
                 ports: Vec::new(),
                 joint_ends: Vec::new(),
             };
@@ -2334,6 +3772,7 @@ impl Weigher<'_> {
                 .indices_where(|block| block != self.air)
         };
         let mut parts = Vec::new();
+        let mut extent: Option<HullBox> = None;
         let mut ports = Vec::new();
         let mut joint_ends = Vec::new();
         for local in voxels {
@@ -2347,21 +3786,30 @@ impl Weigher<'_> {
                 first.y() + i128::from(local.y()),
                 first.z() + i128::from(local.z()),
             ];
-            parts.extend(self.voxel_moments(voxel, block, state, orientation));
+            if let Some(moments) = self.voxel_moments(voxel, block, state, orientation) {
+                let at = VoxelCoordinate::new(voxel[0], voxel[1], voxel[2]);
+                extent = Some(extent.map_or(HullBox::of_voxel(at), |hull| hull.including(at)));
+                parts.push(moments);
+            }
             if let Some(table) = faces_by
                 && block != self.air
             {
                 let at = VoxelCoordinate::new(voxel[0], voxel[1], voxel[2]);
                 if let Some(face) = table.docking_face(block, state, orientation) {
-                    ports.push(BlockFace { voxel: at, face });
+                    ports.push(BlockFace::plain(at, face));
                 }
                 if let Some(face) = table.joint_face(block, state, orientation) {
-                    joint_ends.push(BlockFace { voxel: at, face });
+                    joint_ends.push(BlockFace {
+                        voxel: at,
+                        face,
+                        line: table.joint_line_face(block, state, orientation),
+                    });
                 }
             }
         }
         BrickScan {
             moments: MassMoments::sum(parts),
+            extent,
             ports,
             joint_ends,
         }
@@ -2440,27 +3888,76 @@ fn has_blocks(ship: &MovingGrid, block_channel: ChannelIndex, air: u32) -> bool 
         })
 }
 
-/// For each brick of the outermost of `regions`, the number of the first region that holds it, counting from 1. The regions are the bricks a ship's bounds come within a margin of,
-/// for margins that grow, so each holds the one before (a cube, or a cube carried along: `physics::SweptBricks`), and a brick is in the regions from some ring on, which is found by
-/// halving. That makes the work the bricks of the outermost region (a tube round a fast ship that is a few thousand) times a few steps, and not that number for every region.
-fn wanted_rings(regions: &[physics::SweptBricks]) -> BTreeMap<BrickCoordinate, usize> {
-    let Some(outer) = regions.last() else {
-        return BTreeMap::new();
-    };
-    outer
-        .bricks()
-        .map(|brick| {
-            let first = regions.partition_point(|region| !region.contains(brick));
-            (brick, first + 1)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-    use voxel_space::BrickBox;
+
+    fn cube_at(x: i128, y: i128, z: i128, level: u8) -> BrickCube {
+        BrickCube::containing(BrickCoordinate::new(x, y, z), level)
+    }
+
+    #[test]
+    fn stored_bricks_say_whether_any_brick_of_a_cube_is_stored_and_count_those_that_are() {
+        let mut stored = StoredBricks {
+            index: RegionOctree::new(false),
+            count: 0,
+        };
+        let at = |x, y, z| BrickCoordinate::new(x, y, z);
+        assert!(!stored.any_in(cube_at(0, 0, 0, 116)), "nothing at all");
+        stored.set(at(5, 6, 7), true);
+        stored.set(at(5, 6, 7), true);
+        stored.set(at(-40, 2, 9), true);
+        assert_eq!(stored.count, 2, "a brick is counted once");
+        // The cube of 8 bricks that has the first, and the bigger ones that have it, and none that are beside it.
+        assert!(stored.any_in(cube_at(0, 0, 0, 3)));
+        assert!(stored.any_in(cube_at(0, 0, 0, 20)));
+        assert!(stored.any_in(cube_at(0, 0, 0, 116)));
+        assert!(stored.any_in(cube_at(5, 6, 7, 0)));
+        assert!(!stored.any_in(cube_at(6, 6, 7, 0)));
+        assert!(!stored.any_in(cube_at(8, 0, 0, 3)));
+        assert!(!stored.any_in(cube_at(0, 8, 0, 3)));
+        // One that is let go is not stored, and the cube that had only it has none.
+        stored.set(at(5, 6, 7), false);
+        stored.set(at(5, 6, 7), false);
+        assert_eq!(stored.count, 1);
+        assert!(!stored.any_in(cube_at(0, 0, 0, 3)));
+        assert!(stored.any_in(cube_at(-64, 0, 0, 6)));
+    }
+
+    #[test]
+    fn stored_bricks_scanned_from_a_grid_are_those_of_the_grid() {
+        use std::sync::Arc;
+        use voxel_grid::{ChannelDefinition, GridLayout};
+        let layout = Arc::new(
+            GridLayout::new(vec![ChannelDefinition::number(
+                "test:number".parse().unwrap(),
+                0,
+            )])
+            .unwrap(),
+        );
+        let mut grid = Grid::new(layout);
+        let channel = grid
+            .layout()
+            .channel_index(&"test:number".parse().unwrap())
+            .unwrap();
+        for brick in [
+            BrickCoordinate::new(1, 2, 3),
+            BrickCoordinate::new(-9, 0, 40),
+        ] {
+            let voxel = brick.origin();
+            grid.set(channel, voxel, 7);
+        }
+        let stored = StoredBricks::scan(&grid);
+        assert_eq!(stored.count, grid.brick_count());
+        assert_eq!(stored.count, 2);
+        assert!(stored.any_in(cube_at(0, 0, 0, 2)));
+        assert!(stored.any_in(cube_at(-16, 0, 32, 4)));
+        assert!(!stored.any_in(cube_at(16, 0, 0, 4)));
+        assert!(
+            !StoredBricks::scan(&Grid::new(Arc::clone(grid.layout())))
+                .any_in(cube_at(0, 0, 0, 116))
+        );
+    }
 
     // ---- the scan of a brick for its mass, its ports and the ends of its joints ----
 
@@ -2549,6 +4046,7 @@ mod tests {
         ) -> BrickScan {
             let first = brick.origin();
             let (mut parts, mut ports, mut joint_ends) = (Vec::new(), Vec::new(), Vec::new());
+            let mut extent: Option<HullBox> = None;
             for z in 0..BRICK_EDGE_LENGTH {
                 for y in 0..BRICK_EDGE_LENGTH {
                     for x in 0..BRICK_EDGE_LENGTH {
@@ -2563,16 +4061,28 @@ mod tests {
                             first.y() + y as i128,
                             first.z() + z as i128,
                         ];
-                        parts.extend(weigher.voxel_moments(voxel, block, state, orientation));
+                        if let Some(moments) =
+                            weigher.voxel_moments(voxel, block, state, orientation)
+                        {
+                            let at = VoxelCoordinate::new(voxel[0], voxel[1], voxel[2]);
+                            extent = Some(
+                                extent.map_or(HullBox::of_voxel(at), |hull| hull.including(at)),
+                            );
+                            parts.push(moments);
+                        }
                         if let Some(table) = faces_by
                             && block != weigher.air
                         {
                             let at = VoxelCoordinate::new(voxel[0], voxel[1], voxel[2]);
                             if let Some(face) = table.docking_face(block, state, orientation) {
-                                ports.push(BlockFace { voxel: at, face });
+                                ports.push(BlockFace::plain(at, face));
                             }
                             if let Some(face) = table.joint_face(block, state, orientation) {
-                                joint_ends.push(BlockFace { voxel: at, face });
+                                joint_ends.push(BlockFace {
+                                    voxel: at,
+                                    face,
+                                    line: table.joint_line_face(block, state, orientation),
+                                });
                             }
                         }
                     }
@@ -2580,6 +4090,7 @@ mod tests {
             }
             BrickScan {
                 moments: MassMoments::sum(parts),
+                extent,
                 ports,
                 joint_ends,
             }
@@ -2587,6 +4098,7 @@ mod tests {
 
         fn the_same(first: &BrickScan, second: &BrickScan) -> bool {
             first.moments == second.moments
+                && first.extent == second.extent
                 && first.ports == second.ports
                 && first.joint_ends == second.joint_ends
         }
@@ -2703,6 +4215,7 @@ mod tests {
                 offset: shift_offset,
             },
             velocity,
+            carrying: None,
         }
     }
 
@@ -2712,6 +4225,130 @@ mod tests {
         let (sine, cosine) = (libm::sin(angle / 2.0), libm::cos(angle / 2.0));
         let [x, y, z] = direction.map(|part| part / length * sine);
         Orientation::from_components([x, y, z, cosine]).unwrap()
+    }
+
+    /// A ship of a rod of five voxels along its x, each of mass 1 (a cube of that mass spread evenly): it weighs 5, and about its centre of mass it has `5/6` about x and
+    /// `5/6 + (4 + 1 + 0 + 1 + 4) = 65/6` about y and about z, worked out by hand.
+    fn a_rod() -> Ship {
+        let moments =
+            MassMoments::sum((0..5).map(|index| MassMoments::of_voxel([index, 0, 0], 1.0)));
+        Ship {
+            moments: BTreeMap::from([(BrickCoordinate::ORIGIN, moments)]),
+            extents: BTreeMap::new(),
+            ports: BTreeMap::new(),
+            joint_ends: BTreeMap::new(),
+            kind: BodyKind::Dynamic,
+            mass: 5.0,
+            centre_of_mass: [2.5, 0.5, 0.5],
+            gravity: [0.0; 3],
+            making: None,
+            written: (
+                GridPose::new(
+                    WorldPosition::new(BrickCoordinate::ORIGIN, [0.0; 3]),
+                    Orientation::IDENTITY,
+                ),
+                [0.0; 3],
+                [0.0; 3],
+            ),
+        }
+    }
+
+    const ALONG: f64 = 5.0 / 6.0;
+    const ACROSS: f64 = 65.0 / 6.0;
+
+    /// The matrix of a turn of `angle` radians about the axis of `direction`, as a pose that turns a ship by it has it.
+    fn rotation_of(direction: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
+        GridPose::new(
+            WorldPosition::new(BrickCoordinate::ORIGIN, [0.0; 3]),
+            turn_about(direction, angle),
+        )
+        .rotation_matrix()
+    }
+
+    #[test]
+    fn the_inertia_of_a_ship_in_the_worlds_axes_is_its_own_with_the_turn_of_its_pose_put_in() {
+        let rod = a_rod();
+        // Not turned: its own axes are the world's.
+        let own = rod
+            .inertia_in_the_worlds_axes(rotation_of([0.0, 1.0, 0.0], 0.0))
+            .unwrap();
+        for (row, entries) in own.iter().enumerate() {
+            for (column, entry) in entries.iter().enumerate() {
+                let wanted = match (row == column, row) {
+                    (false, _) => 0.0,
+                    (true, 0) => ALONG,
+                    (true, _) => ACROSS,
+                };
+                assert!((entry - wanted).abs() < 1e-9, "{own:?}");
+            }
+        }
+        // Turned a quarter about y, the rod lies along z (or minus z) and turns easily about z, and not about x: the two have changed places.
+        let quarter = rod
+            .inertia_in_the_worlds_axes(rotation_of([0.0, 1.0, 0.0], std::f64::consts::FRAC_PI_2))
+            .unwrap();
+        assert!((quarter[2][2] - ALONG).abs() < 1e-9, "{quarter:?}");
+        assert!((quarter[0][0] - ACROSS).abs() < 1e-9, "{quarter:?}");
+        assert!((quarter[1][1] - ACROSS).abs() < 1e-9, "{quarter:?}");
+        // Any turn: a rod is `ACROSS` about every axis across it and `ALONG` about its own, so its tensor is `ACROSS` times the identity and the difference along the
+        // way it lies, `u` (the first column of the matrix: the world's way of its x): worked out here, not by the function that is under test.
+        for (direction, angle) in [
+            ([1.0, 2.0, 3.0], 0.7),
+            ([-2.0, 0.5, 1.0], 2.4),
+            ([0.0, 0.0, 1.0], 1.0),
+        ] {
+            let rotation = rotation_of(direction, angle);
+            let u = [rotation[0][0], rotation[1][0], rotation[2][0]];
+            let turned = rod.inertia_in_the_worlds_axes(rotation).unwrap();
+            for row in 0..3 {
+                for column in 0..3 {
+                    let wanted = if row == column { ACROSS } else { 0.0 }
+                        + (ALONG - ACROSS) * u[row] * u[column];
+                    assert!(
+                        (turned[row][column] - wanted).abs() < 1e-9,
+                        "turn {angle} about {direction:?}, entry {row} {column}: {} for {wanted}",
+                        turned[row][column]
+                    );
+                }
+            }
+        }
+        // A ship that weighs nothing has no inertia.
+        let mut nothing = a_rod();
+        nothing.moments.clear();
+        assert_eq!(
+            nothing.inertia_in_the_worlds_axes(rotation_of([0.0, 1.0, 0.0], 1.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_turned_ship_answers_a_force_with_the_inertia_it_has_in_the_worlds_axes() {
+        let rod = a_rod();
+        let rotation = rotation_of([0.0, 1.0, 0.0], std::f64::consts::FRAC_PI_2);
+        // The rod lies along the world's z now (its own x, which is the first column of the matrix).
+        let u = [rotation[0][0], rotation[1][0], rotation[2][0]];
+        assert!(u[2].abs() > 1.0 - 1e-9, "{u:?}");
+        let arm = u.map(|part| part * 2.5);
+        // A force along the rod has no lever: the mass of the ship.
+        let along = rod.mass_at_an_end(rotation, arm, u).unwrap();
+        assert!((along - 5.0).abs() < 1e-9, "{along}");
+        // A force across it, along y, has a lever of 2.5 about x, across the rod: the end answers it as `1/5 + 2.5^2 / ACROSS` does. With the rod's own axes taken for the
+        // world's, the lever would be about the rod's long axis, with a twelfth of the inertia, and the end would answer with far less.
+        let across = rod.mass_at_an_end(rotation, arm, [0.0, 1.0, 0.0]).unwrap();
+        let wanted = 1.0 / (1.0 / 5.0 + 2.5 * 2.5 / ACROSS);
+        assert!((across - wanted).abs() < 1e-9, "{across} for {wanted}");
+        // A rod that is not turned, a force across it at its end: the same answer, whatever the turn.
+        let unturned = rod
+            .mass_at_an_end(
+                rotation_of([0.0, 1.0, 0.0], 0.0),
+                [2.5, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            )
+            .unwrap();
+        assert!((unturned - wanted).abs() < 1e-9, "{unturned} for {wanted}");
+        // A ship that weighs nothing has no end to answer with.
+        let mut nothing = a_rod();
+        nothing.moments.clear();
+        assert_eq!(nothing.mass_at_an_end(rotation, arm, u), None);
     }
 
     fn same_turn(first: Orientation, second: Orientation) -> bool {
@@ -2876,6 +4513,7 @@ mod tests {
             anchor,
             shift: Displacement::NONE,
             velocity: [761.0, 0.0, 0.0],
+            carrying: None,
         };
         for tick in 1..=5 {
             let tick = f64::from(tick);
@@ -2913,14 +4551,32 @@ mod tests {
             turn_about([0.0, 1.0, 0.0], 0.3),
         );
         let (linear, angular) = ([0.0, 0.0, -100.0], [0.0, 2.0, 0.0]);
-        let standing = planet_state(None, false, pose, linear, angular, 0.05).unwrap();
+        let standing = planet_state(
+            None,
+            GridId::new(9),
+            false,
+            pose,
+            (linear, angular),
+            0.05,
+            [0.0; 3],
+        )
+        .unwrap();
         assert_eq!(standing.position, pose.position);
         assert_eq!(standing.orientation, pose.orientation);
         assert_eq!(
             (standing.linear_velocity, standing.angular_velocity),
             (linear, angular)
         );
-        let moving = planet_state(None, true, pose, linear, angular, 0.05).unwrap();
+        let moving = planet_state(
+            None,
+            GridId::new(9),
+            true,
+            pose,
+            (linear, angular),
+            0.05,
+            [0.0; 3],
+        )
+        .unwrap();
         // Five voxels back along its way (a twentieth of a second at a hundred), and a tenth of a radian back about its axis; with the velocities it has.
         let back = moving.position.displacement_to(pose.position).in_voxels();
         assert!(
@@ -2946,8 +4602,16 @@ mod tests {
             WorldPosition::new(BrickCoordinate::new(12, 0, 0), [8.0, 9.0, 10.0]),
             Orientation::IDENTITY,
         );
-        let this =
-            planet_state(Some(frame), true, pose, [100.0, 0.0, -50.0], [0.0; 3], 0.05).unwrap();
+        let this = planet_state(
+            Some(frame),
+            GridId::new(9),
+            true,
+            pose,
+            ([100.0, 0.0, -50.0], [0.0; 3]),
+            0.05,
+            [0.0; 3],
+        )
+        .unwrap();
         assert_eq!(this.linear_velocity, [0.0; 3]);
         assert_eq!(
             this.position,
@@ -2955,13 +4619,147 @@ mod tests {
         );
         // Another planet that stands still in the world goes against the frame at minus the frame's velocity, (-100, 0, 50), and was a tick of that before: it is five
         // voxels along x and two and a half back along z of where it was put, so the place it was put is (-5, 0, 2.5) from it.
-        let other = planet_state(Some(frame), true, pose, [0.0; 3], [0.0; 3], 0.05).unwrap();
+        let other = planet_state(
+            Some(frame),
+            GridId::new(9),
+            true,
+            pose,
+            ([0.0; 3], [0.0; 3]),
+            0.05,
+            [0.0; 3],
+        )
+        .unwrap();
         assert_eq!(other.linear_velocity, [-100.0, 0.0, 50.0]);
         let back = other.position.displacement_to(this.position).in_voxels();
         assert!(
             (back[0] + 5.0).abs() < 1e-4 && back[1].abs() < 1e-6 && (back[2] - 2.5).abs() < 1e-4,
             "{back:?}"
         );
+    }
+
+    #[test]
+    fn a_planet_in_the_frame_of_a_group_that_falls_comes_at_it_from_where_it_was_to_where_it_will_be()
+     {
+        // The group goes at 100 voxels a second along -y in the world (the frame has not moved yet this tick), and the planet stands still 1,000 voxels under it. The frame moves
+        // with the group, which goes 5 voxels in the tick: against it the planet comes at it at 100 along +y, from 1,000 under it to 995, and the state the planet is given is
+        // the start of that: the world has the planet where it is at the end of the tick, and the frame has not gone with the group yet.
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let group = Follow {
+            followed: Followed::Group(GridId::new(7)),
+            anchor,
+            shift: Displacement::NONE,
+            velocity: [0.0, -100.0, 0.0],
+            carrying: None,
+        };
+        let pose = GridPose::new(
+            anchor.translated([0.0, -1_000.0, 0.0]),
+            Orientation::IDENTITY,
+        );
+        let state = planet_state(
+            Some(group),
+            GridId::new(9),
+            true,
+            pose,
+            ([0.0; 3], [0.0; 3]),
+            0.05,
+            [0.0; 3],
+        )
+        .unwrap();
+        assert_eq!(state.linear_velocity, [0.0, 100.0, 0.0]);
+        let from_the_group = state.position.relative_to(anchor);
+        assert!(
+            from_the_group[0].abs() < 1e-9
+                && (from_the_group[1] - -1_000.0).abs() < 1e-9
+                && from_the_group[2].abs() < 1e-9,
+            "{from_the_group:?}"
+        );
+        // A frame that is moved by the world (a planet's) has its shift at the end of the tick already, and is not moved again.
+        let carried = Follow {
+            followed: Followed::Planet(GridId::new(7)),
+            velocity: [0.0, -100.0, 0.0],
+            ..group
+        };
+        let state = planet_state(
+            Some(carried),
+            GridId::new(9),
+            true,
+            pose,
+            ([0.0; 3], [0.0; 3]),
+            0.05,
+            [0.0; 3],
+        )
+        .unwrap();
+        let from_the_point = state.position.relative_to(anchor);
+        assert!(
+            (from_the_point[1] - (-1_000.0 - 5.0)).abs() < 1e-9,
+            "{from_the_point:?}"
+        );
+    }
+
+    #[test]
+    fn a_planet_in_the_frame_of_a_group_that_falls_in_a_pull_comes_at_it_as_the_frame_falls_in_the_pull()
+     {
+        // The same, in a pull of 10 voxels a second a second along -y (a group that goes -100 along y falls 5 voxels and 0.0125 more in the tick, and goes -100.5 at the end of it):
+        // the ground ends the tick where the frame will be, 994.9875 under the group, and not a hundredth of a voxel short of it (the contact would have to push out what the frame
+        // went too far by, each tick: ran, a group on the ground sank), and goes at the speed the frame has at the end of the tick.
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let group = Follow {
+            followed: Followed::Group(GridId::new(7)),
+            anchor,
+            shift: Displacement::NONE,
+            velocity: [0.0, -100.0, 0.0],
+            carrying: None,
+        };
+        let pose = GridPose::new(
+            anchor.translated([0.0, -1_000.0, 0.0]),
+            Orientation::IDENTITY,
+        );
+        let pull = [0.0, -10.0, 0.0];
+        let state = planet_state(
+            Some(group),
+            GridId::new(9),
+            true,
+            pose,
+            ([0.0; 3], [0.0; 3]),
+            0.05,
+            pull,
+        )
+        .unwrap();
+        // It comes at the group at the speed the frame will have at the end of the tick (100.5), and ends the tick where the frame will be (994.9875 under it), so it was
+        // put 1,000.0125 under it: a group that rests on it is then given the speed of the ground at the end of the tick, which is what the pull of the tick took from it.
+        assert!((state.linear_velocity[1] - 100.5).abs() < 1e-9);
+        let from_the_group = state.position.relative_to(anchor);
+        assert!(
+            (from_the_group[1] - -1_000.012_5).abs() < 1e-9,
+            "the planet was put {from_the_group:?} from the group at the start of the tick"
+        );
+        // (A pull is of no matter to a frame that the world moves.)
+        let carried = Follow {
+            followed: Followed::Planet(GridId::new(7)),
+            ..group
+        };
+        let with = planet_state(
+            Some(carried),
+            GridId::new(9),
+            true,
+            pose,
+            ([0.0; 3], [0.0; 3]),
+            0.05,
+            pull,
+        )
+        .unwrap();
+        let without = planet_state(
+            Some(carried),
+            GridId::new(9),
+            true,
+            pose,
+            ([0.0; 3], [0.0; 3]),
+            0.05,
+            [0.0; 3],
+        )
+        .unwrap();
+        assert_eq!(with.position, without.position);
+        assert_eq!(with.linear_velocity, without.linear_velocity);
     }
 
     #[test]
@@ -2975,145 +4773,30 @@ mod tests {
             ),
             Orientation::IDENTITY,
         );
-        assert!(planet_state(Some(frame), false, last, [0.0; 3], [0.0; 3], 0.05).is_none());
-        assert!(planet_state(None, false, last, [0.0; 3], [0.0; 3], 0.05).is_some());
-    }
-
-    /// The rings as the first version of `bricks_to_change` made them, which went over every brick of every region: the meaning `wanted_rings` must keep.
-    fn rings_by_going_over_every_region(
-        regions: &[physics::SweptBricks],
-    ) -> BTreeMap<BrickCoordinate, usize> {
-        let mut wanted: BTreeMap<BrickCoordinate, usize> = BTreeMap::new();
-        for (index, region) in regions.iter().enumerate() {
-            let ring = index + 1;
-            for brick in region.bricks() {
-                let nearest = wanted.entry(brick).or_insert(ring);
-                *nearest = (*nearest).min(ring);
-            }
-        }
-        wanted
-    }
-
-    fn regions_of_boxes(boxes: &[BrickBox]) -> Vec<physics::SweptBricks> {
-        boxes
-            .iter()
-            .map(|bricks| physics::SweptBricks::of_box(*bricks))
-            .collect()
-    }
-
-    /// Boxes that each hold the one before, as margins that grow make them: a first box anywhere, and each of its six faces moved out by 0 to 3 bricks a ring.
-    fn nested_boxes() -> impl Strategy<Value = Vec<BrickBox>> {
-        let base = (
-            -5i128..5,
-            -5i128..5,
-            -5i128..5,
-            0i128..4,
-            0i128..4,
-            0i128..4,
+        assert!(
+            planet_state(
+                Some(frame),
+                GridId::new(9),
+                false,
+                last,
+                ([0.0; 3], [0.0; 3]),
+                0.05,
+                [0.0; 3]
+            )
+            .is_none()
         );
-        let growth = proptest::collection::vec(proptest::array::uniform6(0i128..4), 0..9);
-        (base, growth).prop_map(|((x, y, z, width, height, depth), growth)| {
-            let mut low = [x, y, z];
-            let mut high = [x + width, y + height, z + depth];
-            let mut boxes = Vec::new();
-            for step in growth {
-                for axis in 0..3 {
-                    low[axis] -= step[axis];
-                    high[axis] += step[axis + 3];
-                }
-                boxes.push(
-                    BrickBox::new(
-                        BrickCoordinate::new(low[0], low[1], low[2]),
-                        BrickCoordinate::new(high[0], high[1], high[2]),
-                    )
-                    .expect("a box that only grows is a box"),
-                );
-            }
-            boxes
-        })
-    }
-
-    /// Regions that each hold the one before and are made of several boxes, as a margin that grows makes the bricks of a tube (`physics::SweptBricks`): some boxes anywhere that grow by 0
-    /// to 2 bricks every face a ring, and now and then another.
-    fn nested_regions() -> impl Strategy<Value = Vec<physics::SweptBricks>> {
-        let one = (
-            proptest::array::uniform3(-5i128..5),
-            proptest::array::uniform3(0i128..4),
+        assert!(
+            planet_state(
+                None,
+                GridId::new(9),
+                false,
+                last,
+                ([0.0; 3], [0.0; 3]),
+                0.05,
+                [0.0; 3]
+            )
+            .is_some()
         );
-        let ring = (
-            proptest::collection::vec(proptest::array::uniform6(0i128..3), 3),
-            proptest::option::of(one.clone()),
-        );
-        (
-            proptest::collection::vec(one, 1..4),
-            proptest::collection::vec(ring, 0..7),
-        )
-            .prop_map(|(base, rings)| {
-                let mut boxes: Vec<([i128; 3], [i128; 3])> = base
-                    .into_iter()
-                    .map(|(low, size)| (low, [0, 1, 2].map(|axis| low[axis] + size[axis])))
-                    .collect();
-                let region_of = |boxes: &[([i128; 3], [i128; 3])]| {
-                    physics::SweptBricks::of_boxes(
-                        boxes
-                            .iter()
-                            .map(|(low, high)| {
-                                BrickBox::new(
-                                    BrickCoordinate::new(low[0], low[1], low[2]),
-                                    BrickCoordinate::new(high[0], high[1], high[2]),
-                                )
-                                .expect("a box that only grows is a box")
-                            })
-                            .collect(),
-                    )
-                };
-                let mut regions = vec![region_of(&boxes)];
-                for (growth, extra) in rings {
-                    for (index, (low, high)) in boxes.iter_mut().enumerate() {
-                        let step = growth[index % growth.len()];
-                        for axis in 0..3 {
-                            low[axis] -= step[axis];
-                            high[axis] += step[axis + 3];
-                        }
-                    }
-                    if let Some((low, size)) = extra {
-                        boxes.push((low, [0, 1, 2].map(|axis| low[axis] + size[axis])));
-                    }
-                    regions.push(region_of(&boxes));
-                }
-                regions
-            })
-    }
-
-    proptest! {
-        #[test]
-        fn a_brick_is_in_the_first_ring_whose_box_holds_it(boxes in nested_boxes()) {
-            let regions = regions_of_boxes(&boxes);
-            prop_assert_eq!(wanted_rings(&regions), rings_by_going_over_every_region(&regions));
-        }
-
-        /// The same for regions of several boxes that overlap, which is what a tube is.
-        #[test]
-        fn a_brick_is_in_the_first_ring_whose_region_holds_it(regions in nested_regions()) {
-            prop_assert_eq!(wanted_rings(&regions), rings_by_going_over_every_region(&regions));
-        }
-    }
-
-    #[test]
-    fn rings_are_numbered_from_one_and_a_brick_is_in_the_nearest_ring_that_has_it() {
-        let at = |x, y, z| BrickCoordinate::new(x, y, z);
-        let boxes = [
-            BrickBox::new(at(0, 0, 0), at(0, 0, 0)).unwrap(),
-            BrickBox::new(at(-1, -1, -1), at(1, 1, 1)).unwrap(),
-            BrickBox::new(at(-2, -1, -1), at(3, 1, 1)).unwrap(),
-        ];
-        let rings = wanted_rings(&regions_of_boxes(&boxes));
-        assert_eq!(rings[&at(0, 0, 0)], 1);
-        assert_eq!(rings[&at(1, 1, 1)], 2);
-        assert_eq!(rings[&at(-2, 0, 0)], 3);
-        assert_eq!(rings[&at(3, 1, 1)], 3);
-        assert_eq!(rings.len(), 6 * 3 * 3);
-        assert!(wanted_rings(&[]).is_empty());
     }
 
     // ---- A frame that moves itself (a group off a rail that is alone) ------------------------------------------------------------------------------------------------------
@@ -3171,26 +4854,116 @@ mod tests {
             0.05,
             [0.0; 3],
             [0.0; 3],
-            [0.0; 3],
+            |_| [0.0; 3],
         );
         assert_eq!(voxels_of(shift), [5.0, 0.0, -2.5]);
         assert_eq!(velocity, [100.0, 0.0, -50.0]);
     }
 
     #[test]
-    fn the_pull_of_a_tick_speeds_the_frame_and_moves_it_as_a_semi_implicit_step_does() {
-        // A pull of 5 for a tick of 0.05: the speed is 0.25 more, and the frame has gone its speed and the pull's part of a tick: v dt + g dt^2.
+    fn a_pull_that_does_not_change_moves_the_frame_as_it_moves_a_body_that_falls_in_it() {
+        // A pull of 5 for a tick of 0.05: the speed is 0.25 less, and the frame has gone its speed and the pull's part of a tick: v dt + g dt^2 / 2 (a body that falls in a
+        // pull that does not change goes exactly there; the step that goes v dt + g dt^2 would be 0.00625 further).
         let (shift, velocity) = advanced(
             Displacement::NONE,
             [0.0, 10.0, 0.0],
             0.05,
-            [0.0, -5.0, 0.0],
             [0.0; 3],
             [0.0; 3],
+            |_| [0.0, -5.0, 0.0],
         );
         assert_eq!(velocity, [0.0, 9.75, 0.0]);
-        // The same as the world works it out: the speed after the pull, over the tick.
-        assert!((voxels_of(shift)[1] - 9.75 * 0.05).abs() < 1e-12);
+        assert!((voxels_of(shift)[1] - (10.0 * 0.05 - 5.0 * 0.05 * 0.05 / 2.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_frame_gains_the_mean_of_the_pull_at_both_ends_of_the_tick_and_the_second_is_where_it_got_to()
+     {
+        // A pull that grows with the distance from a centre, as a spring does (g = -4 x), from x = 3 at rest. The frame moves g0 dt^2 / 2 = -12 * 0.0025 / 2 = -0.015 (to x = 2.985,
+        // where the pull is -11.94), and gains the mean of -12 and -11.94 for the tick: -0.5985. A step that took the pull at the start alone would have gained -0.6.
+        let (shift, velocity) = advanced(
+            Displacement::NONE,
+            [0.0; 3],
+            0.05,
+            [0.0; 3],
+            [0.0; 3],
+            |shift| [-4.0 * (3.0 + voxels_of(shift)[0]), 0.0, 0.0],
+        );
+        assert!((voxels_of(shift)[0] - -0.015).abs() < 1e-12, "{shift:?}");
+        assert!((velocity[0] - -0.5985).abs() < 1e-12, "{velocity:?}");
+    }
+
+    /// The softened pull of a planet at the origin that the game has (`Cave::gravity`: `gm / (r^2 + 1)` towards it), at a place in voxels.
+    fn softened_pull(gm: f64, place: [f64; 3]) -> [f64; 3] {
+        let squared: f64 = place.iter().map(|part| part * part).sum();
+        let strength = -gm / ((squared + 1.0) * libm::sqrt(squared));
+        place.map(|part| strength * part)
+    }
+
+    #[test]
+    fn a_frame_in_free_fall_goes_round_a_planet_on_its_orbit_for_three_orbits() {
+        // The orbit of a group that is alone, with nothing else near, so it has no rail to be exact on (the world puts a group on a rail after a second of quiet, so this is the group
+        // that has something near it, or that is being pushed). At 70 kilometres, a pull of 8.27 voxels a second a second (the planet of the game), 578 seconds to the orbit and 34,665
+        // ticks to three. Measured (ran, a numeric model of the same steps): one semi-implicit step a tick (`v += g dt; x += v dt`) is 19 voxels off the circle at the worst and
+        // 8.4e-2 off in energy; the step that goes `v dt + g dt^2` is 715 and 2,900; velocity Verlet (the pull at both ends of the tick) is 0.01 and 1.5e-5.
+        let distance = 70_016.0;
+        let gm = 8.27 * (distance * distance + 1.0);
+        let speed = libm::sqrt(gm * distance / (distance * distance + 1.0));
+        let ticks = (3.0 * 2.0 * std::f64::consts::PI * distance / speed / 0.05) as usize;
+        let place = |shift: Displacement| {
+            let moved = voxels_of(shift);
+            [distance + moved[0], moved[1], moved[2]]
+        };
+        let energy = |shift: Displacement, velocity: [f64; 3]| {
+            let radius = libm::sqrt(place(shift).iter().map(|part| part * part).sum());
+            0.5 * velocity.iter().map(|part| part * part).sum::<f64>() + gm * libm::atan(radius)
+        };
+        let (mut shift, mut velocity) = (Displacement::NONE, [0.0, 0.0, speed]);
+        let start_energy = energy(shift, velocity);
+        let (mut worst_radius, mut worst_energy) = (0.0f64, 0.0f64);
+        for tick in 1..=ticks {
+            (shift, velocity) = advanced(shift, velocity, 0.05, [0.0; 3], [0.0; 3], |shift| {
+                softened_pull(gm, place(shift))
+            });
+            if tick % 50 == 0 {
+                let radius = libm::sqrt(place(shift).iter().map(|part| part * part).sum());
+                worst_radius = worst_radius.max((radius - distance).abs());
+                worst_energy = worst_energy.max((energy(shift, velocity) - start_energy).abs());
+            }
+        }
+        assert!(
+            worst_radius < 0.1,
+            "the frame was {worst_radius} voxels off its circle at the worst"
+        );
+        assert!(
+            worst_energy < 1e-3,
+            "its energy was {worst_energy} off at the worst"
+        );
+    }
+
+    #[test]
+    fn a_frame_that_moves_itself_asks_for_the_pull_where_it_is_and_where_it_has_got_to() {
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let mut follow = Follow {
+            followed: Followed::Group(GridId::new(7)),
+            anchor,
+            shift: Displacement::NONE,
+            velocity: [100.0, 0.0, 0.0],
+            carrying: None,
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        follow.advance(0.05, [0.0; 3], [0.0; 3], |point| {
+            asked.borrow_mut().push(point);
+            [0.0, -5.0, 0.0]
+        });
+        let asked = asked.into_inner();
+        assert_eq!(asked.len(), 2, "the pull at both ends of the tick");
+        assert_eq!(asked[0].relative_to(anchor), [0.0; 3]);
+        // The second place is where the frame is after the tick: 100 * 0.05 along x, and -5 * 0.05^2 / 2 along y.
+        let there = asked[1].relative_to(anchor);
+        assert!((there[0] - 5.0).abs() < 1e-12 && (there[1] - -0.00625).abs() < 1e-12);
+        assert_eq!(follow.velocity, [100.0, -0.25, 0.0]);
+        assert_eq!(follow.shift.in_voxels(), there);
     }
 
     #[test]
@@ -3200,9 +4973,9 @@ mod tests {
             Displacement::NONE,
             [100.0, 0.0, 0.0],
             0.05,
-            [0.0; 3],
             [0.01, 0.0, 0.0],
             [0.2, 0.0, 0.0],
+            |_| [0.0; 3],
         );
         assert!((voxels_of(shift)[0] - (5.0 + 0.01)).abs() < 1e-12);
         assert!((velocity[0] - 100.2).abs() < 1e-12);
@@ -3213,11 +4986,289 @@ mod tests {
             Displacement::NONE,
             [100.0, 0.0, 0.0],
             0.05,
-            [0.0; 3],
             [gained * 0.05, 0.0, 0.0],
             [gained, 0.0, 0.0],
+            |_| [0.0; 3],
         );
         assert!((voxels_of(shift)[0] - velocity[0] * 0.05).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_frame_at_the_edge_of_what_the_world_can_hold_takes_the_pull_it_had_or_does_nothing() {
+        let at_the_edge = |shift_bricks: [i128; 3]| Follow {
+            followed: Followed::Group(GridId::new(7)),
+            anchor: WorldPosition::new(
+                BrickCoordinate::new(voxel_space::BRICK_COORDINATE_MAXIMUM, 0, 0),
+                [1.0; 3],
+            ),
+            shift: Displacement {
+                bricks: shift_bricks,
+                offset: [0.0; 3],
+            },
+            velocity: [640.0, 0.0, 0.0],
+            carrying: None,
+        };
+        // The end of the tick is a brick further (640 * 0.05 = 32 voxels) and the world cannot hold it: the pull at the start is the pull for the tick (a pull of nothing would gain
+        // half as much).
+        let mut follow = at_the_edge([0; 3]);
+        let asked = std::cell::Cell::new(0);
+        follow.advance(0.05, [0.0; 3], [0.0; 3], |_| {
+            asked.set(asked.get() + 1);
+            [0.0, -5.0, 0.0]
+        });
+        assert_eq!(
+            asked.get(),
+            1,
+            "the world was asked once, where it could hold"
+        );
+        assert_eq!(follow.velocity, [640.0, -0.25, 0.0]);
+        // The start itself is out of what the world can hold (the frame is a brick on): nothing is done and nothing is asked.
+        let mut follow = at_the_edge([1, 0, 0]);
+        follow.advance(0.05, [0.0; 3], [0.0; 3], |_| {
+            unreachable!("nothing is asked")
+        });
+        assert_eq!(follow.velocity, [640.0, 0.0, 0.0]);
+        assert_eq!(follow.shift.bricks, [1, 0, 0]);
+    }
+
+    // ---- A frame that moves itself while a planet on a rail carries its group ------------------------------------------------------------------------------------------------
+
+    const MOON: u64 = 31;
+
+    /// The planet at `ticks` ticks of 0.05 seconds along its way: it starts 5,000 voxels from the anchor along -x and goes at `speed` along +z.
+    fn moon_after(anchor: WorldPosition, speed: f64, ticks: u32) -> CarrierNow {
+        CarrierNow {
+            planet: GridId::new(MOON),
+            position: anchor.translated([-5_000.0, 0.0, speed * 0.05 * f64::from(ticks)]),
+            velocity: [0.0, 0.0, speed],
+        }
+    }
+
+    /// A frame for a group that goes 100 voxels a second along -y against a planet that goes at `speed` along +z, begun in the tick the planet is at its start.
+    fn carried_frame(anchor: WorldPosition, speed: f64) -> Follow {
+        carried_frame_going(anchor, moon_after(anchor, speed, 0), [0.0, -100.0, 0.0])
+    }
+
+    /// A frame for a group that goes `against` as said, begun in the tick the planet is as `moon` says.
+    fn carried_frame_going(anchor: WorldPosition, moon: CarrierNow, against: [f64; 3]) -> Follow {
+        let velocity = [0, 1, 2].map(|axis| moon.velocity[axis] + against[axis]);
+        let mut follow = Follow {
+            followed: Followed::Group(GridId::new(7)),
+            anchor,
+            shift: Displacement::NONE,
+            velocity,
+            carrying: None,
+        };
+        follow.follow_the_carrier(Some(moon), || Some((anchor, velocity)));
+        follow
+    }
+
+    #[test]
+    fn a_frame_whose_group_a_planet_carries_goes_by_the_planets_displacement_and_by_its_own_motion_once_each()
+     {
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let speed = 1_257.0;
+        let mut follow = carried_frame(anchor, speed);
+        let carrying = follow.carrying.expect("carried from the start");
+        assert_eq!(carrying.velocity_against, [0.0, -100.0, 0.0]);
+        assert_eq!(follow.velocity, [0.0, -100.0, speed]);
+        for tick in 1..=40u32 {
+            // The world moves the planet (and the group with it: it is the world's) and tells the frame; the bodies step; the frame moves by what the group did.
+            let now = moon_after(anchor, speed, tick);
+            follow.follow_the_carrier(Some(now), || {
+                panic!("the same planet carries it: nothing asked")
+            });
+            follow.advance(0.05, [0.0; 3], [0.0; 3], |_| [0.0; 3]);
+            let here = voxels_of(follow.shift);
+            let ticks = f64::from(tick);
+            // The planet's 62.85 voxels a tick along z, once (it has gone `tick` ticks when the frame is told), and the group's own 5 voxels a tick along -y, once.
+            assert!(
+                here[0].abs() < 1e-9
+                    && (here[1] - (-5.0 * ticks)).abs() < 1e-9
+                    && (here[2] - 62.85 * ticks).abs() < 1e-8,
+                "tick {tick}: the frame has gone {here:?}"
+            );
+            assert_eq!(follow.own_velocity(), [0.0, -100.0, 0.0], "tick {tick}");
+        }
+        // The frame goes at the world's speed for the writing back of the ships: the planet's and the group's against it.
+        assert_eq!(follow.velocity, [0.0, -100.0, speed]);
+        // (The planet's displacement of the next tick is the world's to say, and is added once more, and the own part is not.)
+        let again = moon_after(anchor, speed, 41);
+        follow.follow_the_carrier(Some(again), || panic!("nothing asked"));
+        let here = voxels_of(follow.shift);
+        assert!(
+            (here[2] - 62.85 * 41.0).abs() < 1e-8 && (here[1] - -200.0).abs() < 1e-9,
+            "{here:?}"
+        );
+    }
+
+    #[test]
+    fn asking_again_in_the_same_tick_changes_nothing_of_a_frame_whose_group_a_planet_carries() {
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let mut follow = carried_frame(anchor, 1_257.0);
+        follow.follow_the_carrier(Some(moon_after(anchor, 1_257.0, 3)), || None);
+        follow.advance(0.05, [0.0; 3], [0.0; 3], |_| [0.0, -3.0, 0.0]);
+        let once = follow;
+        follow.follow_the_carrier(Some(moon_after(anchor, 1_257.0, 4)), || None);
+        let twice = follow;
+        follow.follow_the_carrier(Some(moon_after(anchor, 1_257.0, 4)), || None);
+        assert_eq!(follow.shift, twice.shift, "the same planet place twice");
+        assert_ne!(once.shift, twice.shift, "(a new place does move it)");
+    }
+
+    #[test]
+    fn the_planet_that_carries_a_group_comes_at_it_at_exactly_the_speed_they_close_at_and_from_the_same_place_whatever_it_goes_at()
+     {
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let pull = [0.0, -10.0, 0.0];
+        // (The planet goes in all three axes, and the group goes against it in all three: a planet that goes along one axis and a group along another would subtract exactly, whatever
+        // they were subtracted with, and show nothing of the rounding that the speed of the planet puts in a difference of speeds of the world.)
+        let against = [0.3, -100.0, 0.7];
+        let mut reference = None;
+        for speed in [0.0, 125.7, 1_257.0, 12_570.0, 125_700.0] {
+            let moon = |ticks: u32| CarrierNow {
+                velocity: [0.6 * speed, 0.3 * speed, speed],
+                ..moon_after(anchor, speed, ticks)
+            };
+            let mut follow = carried_frame_going(anchor, moon(0), against);
+            // (At the hand-in the speed against the planet is the group's speed in the world less the planet's, two numbers of the size of the planet's speed, and is rounded at that
+            // size whatever is done: it is given to every frame as it is meant to be, so that what is asked is what the frame does with it afterwards.)
+            follow.carrying = follow.carrying.map(|carrying| Carrying {
+                velocity_against: against,
+                ..carrying
+            });
+            for tick in 1..=10u32 {
+                follow.follow_the_carrier(Some(moon(tick)), || None);
+                follow.advance(0.05, [0.0; 3], [0.0; 3], |_| pull);
+            }
+            let now = moon(11);
+            follow.follow_the_carrier(Some(now), || None);
+            let pose = GridPose::new(now.position, Orientation::IDENTITY);
+            let state = planet_state(
+                Some(follow),
+                now.planet,
+                true,
+                pose,
+                (now.velocity, [0.0; 3]),
+                0.05,
+                pull,
+            )
+            .unwrap();
+            // Against the frame it goes at the speed of the group against it and the pull of the tick: the group has fallen ten ticks at 0.5 from 100 (105), and the tick that is
+            // about to be stepped takes 0.5 more, so the planet comes at 105.5, up, and at minus the group's 0.3 and 0.7 along x and z, **the same bits at every speed of the
+            // planet**.
+            assert!(
+                (state.linear_velocity[1] - 105.5).abs() < 1e-12
+                    && (state.linear_velocity[0] - -0.3).abs() < 1e-12
+                    && (state.linear_velocity[2] - -0.7).abs() < 1e-12,
+                "a planet going at {speed}: {:?}",
+                state.linear_velocity
+            );
+            let from_the_anchor = state.position.relative_to(anchor);
+            match reference {
+                None => reference = Some((from_the_anchor, state.linear_velocity)),
+                Some((first, first_velocity)) => {
+                    assert_eq!(
+                        state.linear_velocity.map(f64::to_bits),
+                        first_velocity.map(f64::to_bits),
+                        "a planet going at {speed} and one that stands still"
+                    );
+                    for axis in 0..3 {
+                        assert!(
+                            (from_the_anchor[axis] - first[axis]).abs() < 1e-8,
+                            "a planet going at {speed} is put {from_the_anchor:?} from the anchor, and one that stands still {first:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_planet_that_begins_to_carry_a_group_is_taken_from_where_the_world_put_the_group_and_one_that_lets_go_of_it_leaves_it_as_it_is()
+     {
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        // A group that was alone, going at (0, -100, 1,257) in the world and 3 voxels down from where its frame was made.
+        let mut follow = Follow {
+            followed: Followed::Group(GridId::new(7)),
+            anchor,
+            shift: Displacement {
+                bricks: [0, 0, 0],
+                offset: [0.0, -3.0, 0.0],
+            },
+            velocity: [0.0, -100.0, 1_257.0],
+            carrying: None,
+        };
+        // The planet begins to carry it: the world moved it 62.85 along z in the tick.
+        let moved_to = anchor.translated([0.0, -3.0, 62.85]);
+        let now = moon_after(anchor, 1_257.0, 1);
+        follow.follow_the_carrier(Some(now), || Some((moved_to, [0.0, -100.0, 1_257.0])));
+        let carrying = follow.carrying.expect("carried");
+        assert_eq!(carrying.planet, now.planet);
+        assert_eq!(carrying.velocity_against, [0.0, -100.0, 0.0]);
+        assert!(
+            voxels_of(follow.shift)
+                .iter()
+                .zip([0.0, -3.0, 62.85])
+                .all(|(found, expected)| (found - expected).abs() < 1e-9),
+            "{:?}",
+            voxels_of(follow.shift)
+        );
+        assert_eq!(follow.velocity, [0.0, -100.0, 1_257.0]);
+        // A tick later the planet has gone on by 62.85 voxels along z, and the frame with it, from where the world put the group when the carrying began (and not from where the frame
+        // was before: that is the group's own motion, which is all that is in the shift of the frame without the planet's).
+        let next = moon_after(anchor, 1_257.0, 2);
+        follow.follow_the_carrier(Some(next), || panic!("the same planet: nothing asked"));
+        assert!(
+            voxels_of(follow.shift)
+                .iter()
+                .zip([0.0, -3.0, 62.85 * 2.0])
+                .all(|(found, expected)| (found - expected).abs() < 1e-9),
+            "{:?}",
+            voxels_of(follow.shift)
+        );
+        // The planet lets go of it: where it is and how fast it goes in the world stay as they are.
+        let (shift, velocity) = (follow.shift, follow.velocity);
+        follow.follow_the_carrier(None, || panic!("nothing asked"));
+        assert_eq!(follow.carrying, None);
+        assert_eq!((follow.shift, follow.velocity), (shift, velocity));
+        // A second planet that takes over from a first: the speed against it is the group's less the second's.
+        let mut follow = carried_frame(anchor, 1_257.0);
+        let other = CarrierNow {
+            planet: GridId::new(MOON + 1),
+            position: anchor.translated([3_000.0, 0.0, 0.0]),
+            velocity: [10.0, 0.0, 0.0],
+        };
+        follow.follow_the_carrier(Some(other), || Some((anchor, [0.0, -100.0, 1_257.0])));
+        let carrying = follow.carrying.expect("carried by the second planet");
+        assert_eq!(carrying.planet, other.planet);
+        assert_eq!(carrying.velocity_against, [-10.0, -100.0, 1_257.0]);
+    }
+
+    #[test]
+    fn a_carried_frame_asks_for_the_pull_where_the_whole_shift_puts_it_and_moves_by_the_own_part_only()
+     {
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let mut follow = carried_frame(anchor, 1_257.0);
+        follow.follow_the_carrier(Some(moon_after(anchor, 1_257.0, 20)), || None);
+        let asked = std::cell::RefCell::new(Vec::new());
+        follow.advance(0.05, [0.0; 3], [0.0; 3], |point| {
+            asked.borrow_mut().push(point);
+            [0.0, 0.0, 0.0]
+        });
+        let asked = asked.into_inner();
+        assert_eq!(asked.len(), 2);
+        // The planet has gone 20 ticks, 1,257 voxels along z: the first place is that far along; the second is the group's own 5 voxels down from it, and not the planet's 62.85 again.
+        let first = asked[0].relative_to(anchor);
+        let second = asked[1].relative_to(anchor);
+        assert!(
+            (first[2] - 1_257.0).abs() < 1e-8 && first[1].abs() < 1e-9,
+            "{first:?}"
+        );
+        assert!(
+            (second[2] - 1_257.0).abs() < 1e-8 && (second[1] - -5.0).abs() < 1e-9,
+            "{second:?}"
+        );
     }
 
     #[test]
@@ -3226,8 +5277,11 @@ mod tests {
         assert!(!Followed::RailGroup(GridId::new(7)).moves_itself());
         assert!(!Followed::RailPoint(GridId::new(7)).moves_itself());
         assert!(!Followed::Planet(GridId::new(7)).moves_itself());
-        // Nothing pulls on what is in it: it falls with the group.
-        let world_free = Followed::Group(GridId::new(7));
-        assert!(!world_free.has_planets());
+        // Nothing pulls on what is in it: it falls with the group. The planets of the level are in it, as bodies that come at the group (step 4c-5-3); none is in the
+        // frame of a ship or a group on a rail, where nothing is near to touch.
+        assert!(Followed::Group(GridId::new(7)).has_planets());
+        assert!(!Followed::RailGroup(GridId::new(7)).has_planets());
+        assert!(!Followed::RailPoint(GridId::new(7)).has_planets());
+        assert!(Followed::Planet(GridId::new(7)).has_planets());
     }
 }

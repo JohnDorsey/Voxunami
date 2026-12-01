@@ -45,6 +45,13 @@ pub struct SharedBlockTable {
     inner: Arc<Inner>,
 }
 
+/// A table of its own, which only whoever holds this handle can replace: for something that takes a shared table and is given one that is not shared.
+impl From<BlockTable> for SharedBlockTable {
+    fn from(table: BlockTable) -> Self {
+        Self::new(table)
+    }
+}
+
 impl SharedBlockTable {
     /// A handle to `table`, at version 0.
     pub fn new(table: impl Into<Arc<BlockTable>>) -> Self {

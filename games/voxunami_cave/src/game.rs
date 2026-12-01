@@ -12,8 +12,8 @@ use transport::Connection;
 use voxel_space::{GravitySettings, WorldPosition};
 
 use crate::client::{
-    ClientBlockEditing, ClientFlight, ClientItems, ClientLight, ClientMovement, FlightReadout,
-    place_block_request, set_block_request,
+    ClientBlockEditing, ClientFlight, ClientItems, ClientJointBalls, ClientLight, ClientMovement,
+    FlightReadout, place_block_request, set_block_request,
 };
 use crate::content::{CaveContent, game_id, mini_cosmos_id, overworld_id};
 use crate::logic::REACH;
@@ -101,6 +101,11 @@ pub fn light_scheme<C: Connection>(session: &CaveSession<C>) -> Option<LightSche
 /// kilograms, pulls a player a metre from it by about two hundred-thousandths of a metre a second a second; this is ten million million times its mass).
 pub const PULLING_MASS: f64 = 1.0e19;
 
+/// How far out the overworld is drawn in coarse nodes, in voxels: the horizon of its hills. **Measured** (viewpoints-spec.md 9p, from the ground, 3 pixels a cell): out to
+/// 3,000 voxels 24,000 nodes, to 10,000 43,000 nodes (29 MB of meshes), to 50,000 66,000; each doubling of the distance adds about 10,000 nodes. It is a choice of what a view
+/// from nothing costs against how far a hill is seen, and it may be changed: nothing but this number depends on it.
+pub const OVERWORLD_DRAW_DISTANCE: f64 = 10_000.0;
+
 impl GameDefinition for Cave {
     type Content = CaveContent;
 
@@ -120,26 +125,51 @@ impl GameDefinition for Cave {
         vec![(mini_cosmos_id(), [0.0; 3])]
     }
 
+    /// A ship that is too far for its bricks is told of all the same when it looks four or five pixels long (a quarter of a degree: 0.005 of a radian is four pixels at 1,080 lines
+    /// and a 70 degree view) and drawn from the nodes the server makes of it, whether it is in memory or in its file, and no more than sixteen at a time, the nearest first. The
+    /// size and the number are guesses to be changed by playing (`far-nodes-spec.md`, F5).
+    fn far_ships() -> Option<server::FarShipSettings> {
+        Some(server::FarShipSettings {
+            minimum_apparent_size: 0.005,
+            maximum_ships: 16,
+        })
+    }
+
     /// A planet is drawn out to ten thousand kilometres, from which the one of the first level is a few pixels across, with the light that the bricks of its generator
     /// have (none: the nodes are as bright as the bricks beside them). The terrain of a level is drawn beyond its bricks only in the level of space (`level_detail`).
+    /// The server corrects the nodes of a planet where players build and dig, a million bytes a second to each player (`far-nodes-spec.md`, F2).
     fn grid_detail() -> Option<CoarseDetail> {
         Some(CoarseDetail {
             maximum_distance: 1.0e7,
             unlit: 0,
             cell_pixels: 3.0,
-            bytes_per_second: 0,
+            bytes_per_second: 1_000_000,
         })
     }
 
     /// The level of space is drawn in coarse nodes out past the size of the universe (93 billion light years is 8.8 x 10^26 metres across), so that the great rivers are seen
-    /// from anywhere; the overworld is not drawn beyond its bricks. The light of terrain that nobody has lit is none: the nodes are as dark as the bricks beside them.
+    /// from anywhere; the overworld is drawn in them out to the horizon of its hills ([`OVERWORLD_DRAW_DISTANCE`]), made from the hills without their caves, so that a
+    /// node of them takes a third of a millisecond (`docs/specs/viewpoints-spec.md` 9p). The light of terrain that nobody has lit is none: the nodes are as dark as the bricks beside them.
     fn level_detail(level: &NamespacedId) -> Option<CoarseDetail> {
-        (*level == mini_cosmos_id()).then_some(CoarseDetail {
-            maximum_distance: 2.0e27,
+        let maximum_distance = if *level == mini_cosmos_id() {
+            2.0e27
+        } else if *level == overworld_id() {
+            OVERWORLD_DRAW_DISTANCE
+        } else {
+            return None;
+        };
+        Some(CoarseDetail {
+            maximum_distance,
             unlit: 0,
             cell_pixels: 3.0,
-            bytes_per_second: 0,
+            bytes_per_second: 1_000_000,
         })
+    }
+
+    /// The map of the overworld is orthographic (the owner, 2026-11-21: perspective everywhere, in the levels with planets in them perspective only, and in the overworld
+    /// orthographic is available and the default).
+    fn orthographic_map(level: &NamespacedId) -> bool {
+        *level == overworld_id()
     }
 
     /// A day of twenty minutes of the world's clock that begins at half past six in the morning, in the level of space and in the overworld: the sun is seven degrees
@@ -184,6 +214,7 @@ impl GameDefinition for Cave {
     fn controls() -> &'static str {
         "Left click breaks the block you look at; right click places the selected block;\n1 to 6 select stone, dirt, grass, lamp, wood, fire (which burns grass and wood); R cycles whole block, slabs and stairs.
 W A S D walk, Space jumps, Ctrl runs; F flies or walks (then Space and Shift go up and down).
+M draws the map: the mouse turns it, the wheel zooms it, and every key still does what it does without the map, so you can fly with it up. Tab locks the map on the next ship or planet. V lets the camera go to fly by itself.
 Blocks past the ninth: [ and ] choose the one before and the one after. In a ship with a dev command seat: U sits in the seat you look at, or gets up; then W S pitch, A D yaw, Q E roll, Shift raises the throttle and Ctrl lowers it, and the dev rocket engines push.
 Commands: /level shows which level you are in, /level list lists them, /level go NAME moves you; /fly toggles flying; /tp lists the places, /tp PLACE goes to one (a planet, or the great river), /tp X Y Z teleports; /light classic or /light multiscale chooses the light.
 Window commands (start with a period): .ambient 0-255 sets how bright a face is that no light reaches (0, the default, is black; 20 to 40 is dim like a cave), .help lists them."
@@ -262,6 +293,7 @@ Window commands (start with a period): .ambient 0-255 sets how bright a face is 
             Box::new(ClientBlockEditing::with_flight(readout.clone())),
             Box::new(ClientFlight::new(readout)),
             Box::new(ClientItems::new(content)),
+            Box::new(ClientJointBalls::new(content)),
             Box::new(ClientLight::new(content)),
             Box::new(ClientMovement),
         ]

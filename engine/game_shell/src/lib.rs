@@ -9,17 +9,22 @@
 
 pub mod client_commands;
 pub mod client_plugin;
+mod coarse_overrides;
 #[cfg(test)]
 mod coarse_view_tests;
 mod command_entry;
 mod definition;
 #[cfg(test)]
 mod engine_shader_reload_tests;
+#[cfg(test)]
+mod far_ship_view_tests;
 pub mod files;
 pub mod following;
+mod foreground;
 mod headless;
 pub mod host;
 pub mod options;
+mod orthographic_cut;
 mod pack_check;
 pub mod package;
 mod package_data;
@@ -30,6 +35,7 @@ pub mod paint_bridge;
 mod planet_view_tests;
 mod player_identity;
 mod pointer_hold;
+pub mod prepare;
 pub mod reload;
 mod remote_world;
 pub mod screen;
@@ -45,8 +51,10 @@ mod sun_view_tests;
 mod test_support;
 pub mod texture_pack;
 pub mod view;
+mod view_controls;
 #[cfg(test)]
 mod view_reload_tests;
+pub mod view_rig;
 mod wheel;
 mod windowed;
 
@@ -54,6 +62,7 @@ pub use data_packs::{BodySupport, GameTexture, PackErrors, RawFile, RawPack, Raw
 pub use definition::{
     CameraStart, CoarseDetail, GameContent, GameDefinition, unpaired_client_plugins,
 };
+pub use foreground::in_the_foreground;
 pub use identity::Identity;
 pub use package::{ContentPackage, FamilyFactory, GeneratorFactory, PackageSpec, no_families};
 pub use package_data::{PackageData, PackageError, check_materials};
@@ -111,6 +120,38 @@ pub fn run_serve<G: GameDefinition>(
             Ok(())
         }
         Parsed::Run(options) => serve::serve::<G>(&options),
+    }
+}
+
+/// Prepares the ships of a world for game `G` to be seen from afar (see [`prepare`]). `arguments` are the command line after the game's name.
+pub fn run_prepare_ships<G: GameDefinition>(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<(), String> {
+    let parsed = options::parse_prepare(arguments).map_err(|message| {
+        format!(
+            "{message}
+
+{}",
+            options::prepare_usage::<G>()
+        )
+    })?;
+    match parsed {
+        Parsed::ShowHelp => {
+            println!("{}", options::prepare_usage::<G>());
+            Ok(())
+        }
+        Parsed::Run(options) => {
+            let report = prepare::prepare_ships::<G>(&options)?;
+            println!(
+                "{} ships made ready in {} ticks; the world has {} sets of nodes",
+                report.brought_in, report.ticks, report.far_files
+            );
+            for (ship, why) in &report.left_in_files {
+                println!("{ship} was left in its file: {why}");
+            }
+            println!("the world was saved to {}", options.world_file.display());
+            Ok(())
+        }
     }
 }
 

@@ -14,16 +14,19 @@ mod reload;
 mod ships;
 
 use block_models::SharedBlockTable;
+use coarse_streaming::{Brightness, CoarseConfig, CoarseServerPlugin};
 use game_shell::{GameContent, GameDefinition, SharedPackage};
 use grid_bodies::collision::BlockCollisions;
-use grid_bodies::{BodiesReport, Docking, DockingSettings, GridBodiesConfig, GridBodiesPlugin};
+use grid_bodies::{
+    BodiesReport, Docking, DockingSettings, GridBodiesConfig, GridBodiesPlugin, JointDesk,
+};
 use grid_lifecycle::{ArrivalConfig, GridLifecyclePlugin};
 use physics::BodySettings;
 use player_presence::PlayersPlugin;
 use plugin_host::Plugin;
 use voxel_space::{BrickCoordinate, WorldPosition};
 
-use crate::content::CaveContent;
+use crate::content::{CaveContent, mini_cosmos_id};
 use crate::game::Cave;
 
 pub use block_editing::{BlockBroken, BlockEditRequested, BlockEditingPlugin, BlockPlaced};
@@ -78,6 +81,8 @@ pub fn cave_plugins_sharing(
     let movement = MovementPlugin::new(content, table, presence.clone());
     // Ships with docking ports are drawn together and joined by the one that moves them, and undocked by the command; they share what docking is.
     let docking = docking_sharing(content, table);
+    // Cars with joint ends are coupled by the one that moves them, and parted by the command; they share a desk.
+    let joint_desk = JointDesk::default();
     // The one that flies ships by their pilots' keys shares the players' bodies with the one that moves them.
     let commands = ShipCommandsPlugin::new(
         content,
@@ -85,6 +90,7 @@ pub fn cave_plugins_sharing(
         presence.clone(),
         movement.movement(),
         docking.clone(),
+        joint_desk.clone(),
     );
     // Ships move while a player is near, wait farther off, and are put in files farther still. A player whose ship is lost can go to where
     // players start, and one whose ship went away with them and finds something in its place is asked what to do.
@@ -102,8 +108,9 @@ pub fn cave_plugins_sharing(
         orientation_channel: Some(content.orientation_channel()),
         air: content.blocks.air,
     });
-    let bodies = ships(content, table, docking);
+    let bodies = ships(content, table, docking, joint_desk);
     let report = bodies.report_handle();
+    let coarse = coarse_nodes(content, table, presence.clone());
     let plugins: Vec<Box<dyn Plugin>> = vec![
         Box::new(players),
         Box::new(BlockEditingPlugin::new(content, package, presence.clone())),
@@ -111,6 +118,7 @@ pub fn cave_plugins_sharing(
         Box::new(movement),
         Box::new(FirePlugin::new(content, table, presence)),
         Box::new(LightPlugin::new(content, table)),
+        Box::new(coarse),
         Box::new(bodies),
         Box::new(lifecycle),
         Box::new(commands),
@@ -118,6 +126,36 @@ pub fn cave_plugins_sharing(
         Box::new(materials),
     ];
     (plugins, report)
+}
+
+/// The plugin that corrects the far nodes of what players change: the planets, and the level of space (the overworld is drawn in bricks only, and its generator is slow to make
+/// a node of). It sends as fast as each player asks (`Cave::grid_detail` and `Cave::level_detail` say how fast). The light of an edited node is the plain light of the
+/// bricks (the scaled light is not summed in: far terrain is as dark as the generator's, and so is what is built on it, unless a lamp lights it).
+fn coarse_nodes(
+    content: &CaveContent,
+    table: &SharedBlockTable,
+    presence: player_presence::SharedPresence,
+) -> CoarseServerPlugin {
+    let planets = Cave::grid_detail().expect("Cave draws planets in detail");
+    let space =
+        Cave::level_detail(&mini_cosmos_id()).expect("Cave draws the level of space in detail");
+    let mut config = CoarseConfig::new(
+        table.clone(),
+        content.blocks.air,
+        content.block_channel(),
+        planets.unlit,
+        Cave::ticks_per_second(),
+        presence,
+    );
+    config.state_channel = Some(content.state_channel());
+    config.orientation_channel = Some(content.orientation_channel());
+    config.brightness = Some(Brightness {
+        channel: content.light_channel(),
+        brightness_of: std::sync::Arc::new(|light| light.min(255) as u8),
+    });
+    config.view_distance = planets.maximum_distance.max(space.maximum_distance);
+    config.levels = Some(std::collections::BTreeSet::from([mini_cosmos_id()]));
+    CoarseServerPlugin::new(config)
 }
 
 /// Where players start: the world's spawn.
@@ -145,7 +183,12 @@ pub fn docking_sharing(content: &CaveContent, table: &SharedBlockTable) -> Docki
 
 /// The plugin that moves ships: they fall under the gravity players do, rest on the terrain, are as heavy as the density of their blocks, and
 /// dock.
-fn ships(content: &CaveContent, table: &SharedBlockTable, docking: Docking) -> GridBodiesPlugin {
+fn ships(
+    content: &CaveContent,
+    table: &SharedBlockTable,
+    docking: Docking,
+    joint_desk: JointDesk,
+) -> GridBodiesPlugin {
     let now = table.current();
     GridBodiesPlugin::new(GridBodiesConfig {
         block_channel: content.block_channel(),
@@ -158,6 +201,7 @@ fn ships(content: &CaveContent, table: &SharedBlockTable, docking: Docking) -> G
             .expect("the engine declares engine:density in every game"),
         docking: Some(docking),
         joints: Some(grid_bodies::JointSettings::default()),
+        joint_desk,
         settings: BodySettings::default(),
         table: table.clone(),
     })

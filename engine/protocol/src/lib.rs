@@ -47,15 +47,18 @@ pub use error::ProtocolError;
 pub use message::{Message, check_message};
 pub use packs::{MAXIMUM_PACK_CHUNK, MAXIMUM_PACKS, PackListing, maximum_pack_bytes, pack_chunks};
 pub use server_message::{
-    EntityChange, EntityState, GeneratorAssignment, GridChange, GridState, GridTerrainState,
-    RegistryAdditions, ServerMessage, VoxelChange, Welcome, is_tick_boundary,
+    EntityChange, EntityState, GeneratorAssignment, GridChange, GridContent, GridState,
+    GridTerrainState, RegistryAdditions, ServerMessage, VoxelChange, Welcome, is_tick_boundary,
 };
 pub use types::{ClientId, EntityId, PlayerKey, Tick};
 
+/// The most free regions (regions of viewpoints that have no body) one interest may hold, whatever a server allows: a message with more is malformed.
+pub const MAXIMUM_FREE_REGIONS: usize = 8;
+
 /// Bumped whenever a message changes. A recording stores the version it was made with, and a program
 /// plays only recordings of its own version (nothing is kept to read older ones before a first release).
-/// (15: the hashes of packs are BLAKE3, not SHA-256, and a file index is version 2; 14: `Packs` says whether its list is every pack the server runs, so that a client knows when what it holds is all there is behind the server's package; 13: the packs a server replicates are told (`Packs`), asked for (`RequestPacks`) and sent in pieces (`PackChunk`), `docs/specs/pack-archive-spec.md`; 12: `PackageReplaced`, a message that replaces the package and appends entries to registries while the world runs (`docs/specs/package-replacement-spec.md`); 11: the offset of a position in its brick is three `f64`, not `f32`; 10: the welcome has the clock of the world; 9: a brick coordinate is three wide integers, up to 128 bits each; 8, Phase 39c: a ship may have terrain, which `GridsSpawned` says; 7: a pose has four `f64`.)
-pub const PROTOCOL_VERSION: u32 = 15;
+/// (16: two lines of development that had numbered their changes apart were joined, so that one program has what both had: the 12 and 13 of one, a ship told of as far and an interest that holds free regions, and the 12 to 15 of the other, `PackageReplaced`, the packs and BLAKE3 as their hash; no program speaks both of the old numbers. 11: the offset of a position in its brick is three `f64`, not `f32`; 10: the welcome has the clock of the world; 9: a brick coordinate is three wide integers, up to 128 bits each; 8, Phase 39c: a ship may have terrain, which `GridsSpawned` says; 7: a pose has four `f64`.)
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// The most bytes of text a command may have; a longer one is a protocol violation.
 pub const MAXIMUM_COMMAND_LENGTH: usize = 1024;

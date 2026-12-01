@@ -10,6 +10,7 @@ description = "Everything a Voxunami game shares: window, camera, singleplayer s
 binary_codec.workspace = true
 block_models.workspace = true
 client.workspace = true
+coarse_cells.workspace = true
 coarse_streaming.workspace = true
 content_registry.workspace = true
 data_packs.workspace = true
@@ -18,6 +19,7 @@ namespaced_id.workspace = true
 pack_archive.workspace = true
 player_presence.workspace = true
 protocol.workspace = true
+region_octree.workspace = true
 renderer.workspace = true
 replay.workspace = true
 serde_json.workspace = true
@@ -38,9 +40,12 @@ png = "0.18.1"
 wgpu = "30.0.1"
 winit = "0.30.13"
 
+# Windows only: the drawing thread and the server's tick thread are raised above the others (`foreground.rs`).
+[target.'cfg(windows)'.dependencies]
+thread-priority = "3.1"
+
 [dev-dependencies]
 entities.workspace = true
-region_octree.workspace = true
 voxel_meshing.workspace = true
 proptest.workspace = true
 server = { workspace = true, features = ["test-support"] }

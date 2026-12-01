@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use plugin_host::{Plugin, PluginHost};
-use server::{ServedPack, Server, ServerConfig, ServerError, ShipSettings};
+use server::{FarShipSettings, ServedPack, Server, ServerConfig, ServerError, ShipSettings};
 use transport::loopback::{LoopbackConnection, LoopbackConnector, loopback_listener};
 use transport::tcp::{TcpConnection, TcpServerListener};
 use transport::{ConnectionClosed, Listener, ListenerSet};
@@ -39,12 +39,14 @@ fn server_config<G: GameDefinition>(
     ships: ShipSettings,
     packs: Vec<ServedPack>,
     packs_whole: bool,
+    far_ships: Option<FarShipSettings>,
 ) -> ServerConfig {
     let mut config = ServerConfig::new(G::id())
         .with_package(package)
         .with_packs(packs)
         .with_packs_whole(packs_whole);
     config.ships = ships;
+    config.far_ships = far_ships;
     if counted_challenges {
         config = config.with_counted_challenges(1);
     }
@@ -53,6 +55,8 @@ fn server_config<G: GameDefinition>(
     config.level_gravity = G::level_gravity();
     let edge = (2 * (view_radius_bricks + COARSE_WATCH_MARGIN_BRICKS) + 1) as u64;
     config.maximum_watched_bricks = edge * edge * edge;
+    // (A place kept ready is watched as far as the camera is, and the server allows as many of them as it has regions for.)
+    config.maximum_free_bricks = config.maximum_watched_bricks * config.maximum_free_regions as u64;
     config
 }
 
@@ -60,6 +64,8 @@ fn server_config<G: GameDefinition>(
 struct ShipKeeping {
     files: Box<dyn ShipFiles>,
     settings: ShipSettings,
+    /// What a test says of far ships instead of the game (`None`: the game's).
+    far_ships: Option<FarShipSettings>,
 }
 
 fn new_server<G: GameDefinition>(
@@ -87,6 +93,7 @@ fn new_server<G: GameDefinition>(
             ships.settings,
             content.replicated_packs().to_vec(),
             content.packs_whole(),
+            ships.far_ships.or_else(G::far_ships),
         ),
         world,
         &content.registries(),
@@ -142,6 +149,32 @@ pub fn build_server_with<G: GameDefinition>(
         ShipKeeping {
             files: ship_files,
             settings: ShipSettings::default(),
+            far_ships: None,
+        },
+    )?;
+    Ok((server, connector))
+}
+
+/// Like [`build_server_with_plugins`], telling players of far ships as `far_ships` says whatever the game says: for tests of how they are drawn.
+pub fn build_server_telling_of_far_ships<G: GameDefinition>(
+    content: &G::Content,
+    world: WorldData,
+    view_radius_bricks: i128,
+    plugins: Vec<Box<dyn Plugin>>,
+    far_ships: FarShipSettings,
+) -> Result<(Server, LoopbackConnector), ServerError> {
+    let (listener, connector) = loopback_listener();
+    let server = new_server::<G>(
+        content,
+        world,
+        view_radius_bricks,
+        Box::new(listener),
+        plugins,
+        true,
+        ShipKeeping {
+            files: Box::new(MemoryShipFiles::new()),
+            settings: ShipSettings::default(),
+            far_ships: Some(far_ships),
         },
     )?;
     Ok((server, connector))
@@ -329,6 +362,7 @@ impl<G: GameDefinition> ServerThread<G> {
             ShipKeeping {
                 files: ship_files,
                 settings: settings.ships,
+                far_ships: None,
             },
         )?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -336,6 +370,8 @@ impl<G: GameDefinition> ServerThread<G> {
         let (autosave, announce) = (settings.autosave, settings.announce_players);
         let world_file = settings.world_file.clone();
         let thread = std::thread::spawn(move || {
+            // (A tick that waits for its turn behind the threads that make terrain is a hitch every player feels.)
+            crate::in_the_foreground();
             // A panic in a tick leaves the server half-way through it, so nothing is saved from it: the last save is
             // good, and a file written from half a tick, with the ships' files shared with it, might not be.
             let outcome = catch_unwind(AssertUnwindSafe(|| {
@@ -493,6 +529,7 @@ mod tests {
             ShipSettings::default(),
             Vec::new(),
             true,
+            None,
         );
         assert_eq!(plain.gravity, voxel_space::GravitySettings::default());
         assert!(plain.level_gravity.is_empty());
@@ -504,6 +541,7 @@ mod tests {
             ShipSettings::default(),
             Vec::new(),
             true,
+            None,
         );
         assert_eq!(space.gravity.base, [0.0, -9.0, 0.0]);
         assert_eq!(space.gravity.pull_mass_threshold, Some(1.0e20));

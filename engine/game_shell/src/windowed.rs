@@ -36,13 +36,16 @@ use crate::paint_bridge::{Buttons, Painter};
 use crate::pointer_hold::PointerHold;
 use crate::reload::{DiskSource, DiskSources, Reloadable, Reloads, Watcher};
 use crate::screen::{Screen, ScreenKey, ScreenText, Source};
-use crate::session::{Mode, Session};
+use crate::session::{Mode, Session, ViewMode};
 use crate::view::{
     apply_occupancy, apply_shader_pack, apply_updates, camera_at, configure_renderer,
     hexadecimal_voxel_coordinates, light_the_scene, prepare_shader_packs, show_entity_boxes,
     show_screen, start_with_engine_shaders, start_with_texture_pack, swap_engine_shaders,
 };
-use crate::wheel::WheelNotches;
+use crate::view_controls::{
+    KeysBelongTo, WheelGoesTo, keys_belong_to, map_zoom_factor, wheel_goes_to,
+};
+use crate::wheel::{WheelNotches, lines_of_pixels};
 
 const MOVEMENT_SPEED: f64 = 24.0; // voxels per second
 const SPRINT_MULTIPLIER: f64 = 5.0;
@@ -113,10 +116,12 @@ pub fn play<G: GameDefinition>(options: PlayOptions) -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     session.enable_level_detail();
+    session.hold_hidden_pictures(crate::session::HELD_PICTURE_BUDGET);
     session.enable_occupancy();
     session.pin_time(view.time);
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
+    session.set_release_map_pictures(view.release_map_pictures);
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }
@@ -159,10 +164,12 @@ pub fn replay<G: GameDefinition>(options: ReplayOptions) -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     session.enable_level_detail();
+    session.hold_hidden_pictures(crate::session::HELD_PICTURE_BUDGET);
     session.enable_occupancy();
     session.pin_time(view.time);
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
+    session.set_release_map_pictures(view.release_map_pictures);
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }
@@ -297,6 +304,7 @@ impl<G: GameDefinition> Viewer<G> {
             .ok_or("the display offers no sRGB surface format")?;
         let size = window.inner_size();
         session.set_viewport_height(size.height);
+        session.set_viewport_width(size.width);
         let surface_configuration = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -429,6 +437,11 @@ impl<G: GameDefinition> Viewer<G> {
                     self.session.players().len().max(1),
                     hexadecimal_voxel_coordinates(self.session.camera.position)
                 ));
+                match self.session.view_mode() {
+                    ViewMode::Body => {}
+                    ViewMode::Map => status.push("map".to_owned()),
+                    ViewMode::Fly => status.push("camera detached".to_owned()),
+                }
                 status.extend(self.session.hud_lines());
             }
             Mode::Replaying => status.push(format!(
@@ -550,15 +563,33 @@ impl<G: GameDefinition> Viewer<G> {
             } else {
                 1.0
             };
-        let camera = &mut self.session.camera;
-        camera.move_relative(movement.normalize_or_zero() * speed * seconds);
-        camera.move_in_world(DVec3::Y * vertical * speed * seconds);
+        // (A map takes no key: see `view_controls`.)
+        match keys_belong_to(self.session.view_mode()) {
+            KeysBelongTo::Body => {
+                let camera = &mut self.session.camera;
+                camera.move_relative(movement.normalize_or_zero() * speed * seconds);
+                camera.move_in_world(DVec3::Y * vertical * speed * seconds);
+            }
+            // The camera that flew off goes where the keys say, and the player's body stays.
+            KeysBelongTo::DetachedCamera => {
+                self.session
+                    .fly_move_relative(movement.normalize_or_zero() * speed * seconds);
+                self.session
+                    .fly_move_in_world(DVec3::Y * vertical * speed * seconds);
+            }
+        }
     }
 
     /// Tells a server that moves the player what the keys ask: when that changes, and now and then so
     /// that the server knows the player is still there.
     fn send_movement(&mut self, now: Instant) {
-        let Some(message) = G::movement_message(&self.keys, &self.session.camera) else {
+        // (A detached camera takes the keys and the body stands; with a map up they are the body's as ever.)
+        let no_keys = HashSet::new();
+        let keys = match keys_belong_to(self.session.view_mode()) {
+            KeysBelongTo::Body => &self.keys,
+            KeysBelongTo::DetachedCamera => &no_keys,
+        };
+        let Some(message) = G::movement_message(keys, &self.session.camera) else {
             return;
         };
         let changed = self.last_movement.as_ref() != Some(&message);
@@ -574,6 +605,10 @@ impl<G: GameDefinition> Viewer<G> {
     fn follow_server(&mut self, now: Instant, seconds: f64) -> Result<(), ClientError> {
         match self.session.mode() {
             Mode::Playing if G::server_moves_players() => {
+                // (The server moves the body; what is moved here is only a camera of the window's own.)
+                if keys_belong_to(self.session.view_mode()) == KeysBelongTo::DetachedCamera {
+                    self.move_camera(seconds);
+                }
                 self.send_movement(now);
                 self.session.advance()?;
                 let seen = self.tick_seen(now);
@@ -876,7 +911,8 @@ impl<G: GameDefinition> Viewer<G> {
             self.surface_configuration.width,
             self.surface_configuration.height,
         );
-        self.last_statistics = self.renderer.render(&view, size, &self.session.camera);
+        let drawn = self.session.drawn_camera();
+        self.last_statistics = self.renderer.render(&view, size, &drawn);
         self.window.pre_present_notify();
         self.context.queue.present(frame);
         if reconfigure {
@@ -1086,6 +1122,7 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                     .surface
                     .configure(&viewer.context.device, &viewer.surface_configuration);
                 viewer.session.set_viewport_height(size.height);
+                viewer.session.set_viewport_width(size.width);
             }
             // A press the system makes up when the window gains focus while a key is down belongs
             // to whatever had the focus before; a release is harmless. (That Left Alt is down is
@@ -1194,26 +1231,38 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                 (MouseButton::Right, true) => viewer.session.mouse_pressed(GameButton::Secondary),
                 _ => {}
             },
-            // The wheel is two buttons that are pressed a notch at a time, and (like the buttons) the world hears it only while the mouse is captured and no interface has the
-            // input.
-            WindowEvent::MouseWheel { delta, .. }
-                if viewer.mouse_captured && !viewer.modal_has_the_input() =>
-            {
-                let notches = match delta {
-                    MouseScrollDelta::LineDelta(_, lines) => {
-                        viewer.wheel.add_lines(f64::from(lines))
-                    }
-                    MouseScrollDelta::PixelDelta(slide) => viewer.wheel.add_pixels(slide.y),
-                };
-                let button = if notches > 0 {
-                    GameButton::WheelUp
-                } else {
-                    GameButton::WheelDown
-                };
-                for _ in 0..notches.unsigned_abs() {
-                    viewer.session.mouse_pressed(button);
+            // The wheel zooms the map when one is drawn. Otherwise it is two buttons that are pressed a notch at a time, and (like the buttons) the world hears it only while
+            // the mouse is captured. An interface that has the input keeps it from both.
+            WindowEvent::MouseWheel { delta, .. } => match wheel_goes_to(
+                viewer.session.view_mode(),
+                viewer.mouse_captured,
+                viewer.modal_has_the_input(),
+            ) {
+                WheelGoesTo::MapZoom => {
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => f64::from(lines),
+                        MouseScrollDelta::PixelDelta(slide) => lines_of_pixels(slide.y),
+                    };
+                    viewer.session.orbit_zoom(map_zoom_factor(lines));
                 }
-            }
+                WheelGoesTo::Game => {
+                    let notches = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            viewer.wheel.add_lines(f64::from(lines))
+                        }
+                        MouseScrollDelta::PixelDelta(slide) => viewer.wheel.add_pixels(slide.y),
+                    };
+                    let button = if notches > 0 {
+                        GameButton::WheelUp
+                    } else {
+                        GameButton::WheelDown
+                    };
+                    for _ in 0..notches.unsigned_abs() {
+                        viewer.session.mouse_pressed(button);
+                    }
+                }
+                WheelGoesTo::Nothing => {}
+            },
             WindowEvent::CursorMoved { position, .. } => viewer.cursor = (position.x, position.y),
             WindowEvent::ModifiersChanged(modifiers) => {
                 viewer.shift = modifiers.state().shift_key()
@@ -1264,12 +1313,21 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
         if let DeviceEvent::MouseMotion { delta } = event
             && viewer.mouse_captured
             && viewer.session.mode() == Mode::Playing
-            && !G::server_sets_view()
         {
-            viewer
-                .session
-                .camera
-                .look_by(-delta.0 * MOUSE_SENSITIVITY, -delta.1 * MOUSE_SENSITIVITY);
+            match viewer.session.view_mode() {
+                ViewMode::Body if !G::server_sets_view() => viewer
+                    .session
+                    .camera
+                    .look_by(-delta.0 * MOUSE_SENSITIVITY, -delta.1 * MOUSE_SENSITIVITY),
+                ViewMode::Body => {}
+                ViewMode::Fly => viewer
+                    .session
+                    .fly_look_by(-delta.0 * MOUSE_SENSITIVITY, -delta.1 * MOUSE_SENSITIVITY),
+                // The mouse takes the map round its focus: right is the camera going left round it, down is higher.
+                ViewMode::Map => viewer
+                    .session
+                    .orbit_by(-delta.0 * MOUSE_SENSITIVITY, delta.1 * MOUSE_SENSITIVITY),
+            }
         }
     }
 

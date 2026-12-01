@@ -32,7 +32,7 @@
 //!   id (its level, where it was, the bricks it touched, and its file: the number of the write and the checksum of the bytes), then the
 //!   ids that were retired by a split or a merge and
 //!   the ships that took their places, then, only if there are any, the pairs of ships that are coupled by their joint ends (a count, and the two ids of each pair, the lower
-//!   first, in order). A coupling is derived from the blocks and places, and only which pairs there were is saved: the joint is made again when both ships are in memory and their ends
+//!   first, in order), and after them, only if any is rigid (`/joint immobilize`), the same of the pairs that are (a count, then the pairs, each one of those). A coupling is derived from the blocks and places, and only which pairs there were is saved: the joint is made again when both ships are in memory and their ends
 //!   are together. The voxels of the ships are in files of their own. Written only when the world has had ships (so a
 //!   world without them is byte for byte what it was before ships).
 //! - `engine:clock`: the ticks since the world was made (a varint), a twentieth of a second each. Written only when it is not zero (so a world that has not
@@ -315,6 +315,8 @@ pub struct GridRecord {
     pub level: NamespacedId,
     pub pose: GridPose,
     pub bounds: Option<BrickBox>,
+    /// The box of the bricks it has in its own coordinates ([`crate::ParkedGrid::extent`]).
+    pub extent: Option<BrickBox>,
     /// The number of the write that made its file (the file is named for it and the ship), and the checksum of the file's bytes.
     pub serial: u64,
     pub checksum: u32,
@@ -335,6 +337,8 @@ pub struct GridsRecord {
     pub tombstones: Vec<(GridId, Vec<(GridId, LatticeTransform)>)>,
     /// The pairs of ships that were coupled by their joint ends, the lower id first, in order, each once: both ships are in `ships`.
     pub couplings: Vec<(GridId, GridId)>,
+    /// The pairs among them that were made rigid at the turn they had, the lower id first, in order, each once: each is one of `couplings`.
+    pub immobilized: Vec<(GridId, GridId)>,
 }
 
 /// Whether a ship id is one a world has given out.
@@ -361,13 +365,17 @@ pub fn encode_grids(record: &GridsRecord) -> Vec<u8> {
         }
         writer.write_varint(ship.serial);
         writer.write_u32(ship.checksum);
-        // The flags of the ship: the first is that it waits for those aboard, the second that it has terrain, the third that it was on a rail. (A file from before the
-        // second or the third reads as it is: a flag it does not have is not set.)
+        // The flags of the ship: the first is that it waits for those aboard, the second that it has terrain, the third that it was on a rail, the fourth that the box of
+        // its own bricks follows. (A file from before the second, the third or the fourth reads as it is: a flag it does not have is not set.)
         writer.write_u8(
             u8::from(ship.waits_for_those_aboard)
                 | (u8::from(ship.has_terrain) << 1)
-                | (u8::from(ship.on_a_rail) << 2),
+                | (u8::from(ship.on_a_rail) << 2)
+                | (u8::from(ship.extent.is_some()) << 3),
         );
+        if let Some(extent) = ship.extent {
+            write_brick_box(&mut writer, extent);
+        }
     }
     writer.write_varint(record.tombstones.len() as u64);
     for (id, successors) in &record.tombstones {
@@ -391,6 +399,14 @@ pub fn encode_grids(record: &GridsRecord) -> Vec<u8> {
         for (first, second) in &record.couplings {
             writer.write_varint(first.get());
             writer.write_varint(second.get());
+        }
+        // The pairs that are rigid, after them and only if there are any (so a world with none is byte for byte what it was before they were saved): a count, then each pair's two ids.
+        if !record.immobilized.is_empty() {
+            writer.write_varint(record.immobilized.len() as u64);
+            for (first, second) in &record.immobilized {
+                writer.write_varint(first.get());
+                writer.write_varint(second.get());
+            }
         }
     }
     writer.into_bytes()
@@ -436,18 +452,24 @@ pub fn decode_grids(payload: &[u8]) -> Result<GridsRecord, DecodeError> {
         }
         let checksum = reader.read_u32()?;
         let flags = reader.read_u8()?;
-        if flags > 0b111 {
+        if flags > 0b1111 {
             return Err(DecodeError::Invalid(
-                "the flags of a ship are more than the three there are",
+                "the flags of a ship are more than the four there are",
             ));
         }
         let (waits_for_those_aboard, has_terrain, on_a_rail) =
             (flags & 0b001 != 0, flags & 0b010 != 0, flags & 0b100 != 0);
+        let extent = if flags & 0b1000 != 0 {
+            Some(read_brick_box(&mut reader)?)
+        } else {
+            None
+        };
         ships.push(GridRecord {
             id,
             level,
             pose,
             bounds,
+            extent,
             serial,
             checksum,
             waits_for_those_aboard,
@@ -538,6 +560,37 @@ pub fn decode_grids(payload: &[u8]) -> Result<GridsRecord, DecodeError> {
             couplings.push((first, second));
         }
     }
+    let mut immobilized: Vec<(GridId, GridId)> = Vec::new();
+    if !reader.remaining().is_empty() {
+        let count = reader.read_count(2)?;
+        if count == 0 {
+            return Err(DecodeError::Invalid(
+                "the rigid pairs are listed, and there are none",
+            ));
+        }
+        immobilized.reserve(count);
+        for _ in 0..count {
+            let first = GridId::new(reader.read_varint()?);
+            let second = GridId::new(reader.read_varint()?);
+            if first >= second {
+                return Err(DecodeError::Invalid(
+                    "a rigid pair does not have the lower id first",
+                ));
+            }
+            if immobilized
+                .last()
+                .is_some_and(|previous| *previous >= (first, second))
+            {
+                return Err(DecodeError::Invalid(
+                    "the rigid pairs are not in order, each once",
+                ));
+            }
+            if couplings.binary_search(&(first, second)).is_err() {
+                return Err(DecodeError::Invalid("a rigid pair is not a coupled pair"));
+            }
+            immobilized.push((first, second));
+        }
+    }
     reader.finish()?;
     Ok(GridsRecord {
         next,
@@ -545,6 +598,7 @@ pub fn decode_grids(payload: &[u8]) -> Result<GridsRecord, DecodeError> {
         ships,
         tombstones,
         couplings,
+        immobilized,
     })
 }
 

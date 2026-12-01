@@ -434,9 +434,11 @@ dependencies = [
 name = "coarse_cells"
 version = "0.0.0"
 dependencies = [
+ "binary_codec",
  "libm",
  "proptest",
  "region_octree",
+ "rustc-hash 2.1.3",
  "voxel_space",
 ]
 
@@ -455,6 +457,7 @@ dependencies = [
  "protocol",
  "region_octree",
  "server",
+ "terrain",
  "transport",
  "voxel_grid",
  "voxel_meshing",
@@ -997,6 +1000,7 @@ dependencies = [
  "binary_codec",
  "block_models",
  "client",
+ "coarse_cells",
  "coarse_streaming",
  "content_registry",
  "ctrlc",
@@ -1019,6 +1023,7 @@ dependencies = [
  "server",
  "terrain",
  "thiserror 2.0.21",
+ "thread-priority",
  "transport",
  "ui",
  "voxel_grid",
@@ -1184,12 +1189,15 @@ dependencies = [
 name = "grid_bodies"
 version = "0.0.0"
 dependencies = [
+ "binary_codec",
  "block_models",
+ "entities",
  "libm",
  "namespaced_id",
  "physics",
  "plugin_host",
- "proptest",
+ "protocol",
+ "region_octree",
  "server",
  "thiserror 2.0.21",
  "voxel_grid",
@@ -2290,6 +2298,7 @@ dependencies = [
  "libm",
  "proptest",
  "rapier3d-f64",
+ "region_octree",
  "thiserror 2.0.21",
  "voxel_space",
 ]
@@ -2744,6 +2753,7 @@ dependencies = [
  "pollster",
  "proptest",
  "region_octree",
+ "rustc-hash 2.1.3",
  "serde_json",
  "thiserror 2.0.21",
  "voxel_grid",
@@ -3267,6 +3277,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "thread-priority"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d2e834949be5111506bb252643498af1514f600d9e1dceedaa42afae155b67f"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+ "log",
+ "rustversion",
+ "windows",
+]
+
+[[package]]
 name = "tiny-skia"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3495,6 +3519,7 @@ dependencies = [
  "block_models",
  "client",
  "coarse_cells",
+ "coarse_streaming",
  "content_registry",
  "data_packs",
  "entities",
@@ -4269,6 +4294,7 @@ name = "world_storage"
 version = "0.0.0"
 dependencies = [
  "binary_codec",
+ "coarse_cells",
  "content_registry",
  "crc32fast",
  "entities",
@@ -4296,6 +4322,7 @@ dependencies = [
  "content_registry",
  "proptest",
  "region_octree",
+ "rustc-hash 2.1.3",
  "terrain",
  "voxel_grid",
  "voxel_meshing",

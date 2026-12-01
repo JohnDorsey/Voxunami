@@ -393,6 +393,20 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// Ambient occlusion (2026-11-13): the stream's hash moved to 1_351_320_025_595_871_517 and nothing else did (the length 7,219,044 and the saved world are the same: only the blue of dirt's normal picture changed, in the package at the start of the stream).
 /// The lamp's picture (2026-11-13): the stream is 1,049 bytes longer (the package's 1,048 and one more, that I believe is the frame's length number as before, not measured), its hash moved to 6_558_331_654_068_808_049, and the saved world's did not.
 /// The placeholder specular pictures (2026-11-13): the stream is exactly 2,048 bytes longer (the package's, 7,220,093 to 7,222,141; no length number crossed a byte boundary), its hash moved to 15_826_922_587_325_389_508, and the saved world's did not.
+/// A ship may be told of as far away (2026-11-17; protocol 12): the stream's hash moved to 139_190_248_021_624_789 and nothing else did (the length and the saved world are the same: the version in the welcome is the only byte that
+/// changed). With the version put back to 11 the old hash, 15_826_922_587_325_389_508, came back.
+/// Free regions in an interest (2026-11-23; protocol 13): the stream is 5 bytes longer (7,222,141 to 7,222,146: the count of free regions in each of its 5 `InterestChanged`), its hash moved to 15_858_216_659_142_805_030 for that and for the
+/// version in the welcome, and the saved world's did not. Checked by taking the stream apart: with the count taken out of those frames and the welcome's version put back to 12, the old hash, 139_190_248_021_624_789, and the old length came back.
+/// The command `/joint` (2026-11-23, `decouple`): the script sends `/nonsense`, whose answer lists every command, and the list has ", /joint ACTION" more: 15 bytes, 7,222,141 to 7,222,156, predicted from
+/// the cause before the new numbers were taken. The saved world's hash did not move. **Control:** with the command's registration taken out, the old hash, length and saved world come back. Windows only.
+/// `/joint` got an optional argument (2026-11-24, `immobilize [SECONDS]`): the list has " [SECONDS]" more, 10 bytes, 7,222,156 to 7,222,166, predicted from the cause; the saved world's hash did not move. **Control:** with the optional
+/// argument left out of the registration, the old hash and length came back (checked).
+/// Both together (the merge of 2026-11-24): the lengths add, 7,222,146 + 25 = 7,222,171; the hash is measured.
+/// The dev hinge joint (2026-11-25): the engine declares `engine:hinge_face` and Cave has one block more, a placeable item. The stream is 480 bytes longer, 7,222,171 to 7,222,651: the package's 450 (`block_golden.rs`) and
+/// the 30 of the item (its 29 characters and a length), predicted before the run and seen. **The saved world's hash moved** (15_594_210_036_057_493_535 to 13_405_604_663_063_795_900), because the world names the blocks it
+/// knows and the registry has one more; the script does not place the joint. Windows only.
+/// The dev axle joint (2026-11-25): the stream is 255 bytes longer, 7,222,651 to 7,222,906: the package's 226 (`block_golden.rs`) and the 29 of the item (its 28 characters and a length). The saved world's hash moved (the registry has one
+/// more block). Windows only.
 // A replaced package (2026-11-16; protocol 12): the stream hash changed once, for the protocol version in the welcome (12, was 11); the length and the saved world did not,
 // and with the version put back to 11 the old hash, 15_826_922_587_325_389_508, came back.
 // `/reload` (2026-11-16): the reply to an unknown command lists the commands, and `, /reload` is 9 bytes: the stream is exactly 9 longer, its hash moved to 2_788_844_366_013_613_380,
@@ -409,8 +423,11 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // and the old stream hash, 13_343_156_623_870_405_502, passed with the new hashes while the version was still 14.
 // `/dev_discover_material` (2026-11-30): the reply to an unknown command lists the commands, and `, /dev_discover_material [ID...]` is 32 bytes: the stream is exactly
 // 32 longer (7,227,270 to 7,227,302), its hash moved from 13_200_870_550_492_368_805, the saved world's did not, and with the plugin left out the old pins passed (run). Windows only.
+// `main` merged into the materials branch (2026-11-30; protocol 16): predicted before the run as what each side added to the base of both, 7,222,141: the branch's 5,161 (`/reload`, the owner's
+// pictures, `/dev_discover_material`) and main's 765 (free regions, `/joint`, the hinge and axle joints), 7,228,067; the saved world is main's (the branch had not moved it).
+// Seen as predicted, length and saved world; the stream's hash is measured, 18_205_416_422_950_708_265.
 const PINNED: (u64, usize, u64) = (
-    9_042_541_044_804_762_236,
-    7_227_302,
-    15_594_210_036_057_493_535,
+    18_205_416_422_950_708_265,
+    7_228_067,
+    10_072_587_723_607_525_272,
 );

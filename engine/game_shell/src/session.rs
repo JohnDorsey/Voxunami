@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use block_models::BlockTable;
 use client::{Client, ClientError, ClientEvent, Handshake, HandshakeProgress};
-use coarse_streaming::{CoarseNodes, SetDetail};
+use coarse_streaming::{CoarseNodes, DetailPlace, MAXIMUM_PLACES, SetDetail};
 use identity::Identity;
 use namespaced_id::NamespacedId;
 use player_presence::{
@@ -26,7 +26,8 @@ use voxel_space::{
 use winit::keyboard::KeyCode;
 use world_view::{
     GridMesher, LodConfig, LodSettings, LodView, MeshUpdate, OccupancyChange, OccupancyStatistics,
-    RayHit, ShipTerrainMesher, ShipTerrainSource, ViewChannels, ViewSettings, WorldMesher,
+    OrthographicCut, RayHit, ShipTerrainMesher, ShipTerrainSource, ViewChannels, ViewSettings,
+    Viewpoint, WorldMesher,
 };
 
 mod surface;
@@ -36,12 +37,18 @@ use crate::client_commands::ClientSettings;
 use crate::client_plugin::{
     ClientContext, ClientHost, ClientPlugin, MouseButton, Outgoing, SessionView,
 };
+use crate::coarse_overrides::CoarseOverrides;
 use crate::definition::{CoarseDetail, GameContent, GameDefinition};
 use crate::host::{COARSE_WATCH_MARGIN_BRICKS, WATCH_MARGIN_BRICKS};
+use crate::orthographic_cut::{MapPicture, orthographic_cut};
 use crate::pack_check::{PackCheck, differences};
 use crate::package_data::{PackageData, PackageError, check_materials};
 use crate::sun::{SunView, position_of_voxels, sun_view};
 use protocol::PackListing;
+
+mod view_modes;
+use view_modes::ViewRig;
+pub use view_modes::{MAP_RESELECT_TOLERANCE, MAP_WARM_TICKS, ViewCommand, ViewMode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -54,6 +61,10 @@ pub enum SessionError {
     #[error("the world around the camera did not finish loading in time")]
     LoadingTimedOut,
 }
+
+/// How many threads make the meshes of a far ship: the nodes it is drawn from are made by the server, and each is meshed here as it comes, so one thread does it (not measured:
+/// the number of threads was the worry, not the speed), where a planet's view has as many as the machine can spare for its generators.
+const FAR_SHIP_WORKERS: usize = 1;
 
 /// Whether the player controls the camera, or the camera follows what a recording captured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,8 +101,6 @@ pub struct OccupancyReport {
 struct CoarseTerrain {
     view: LodView,
     detail: CoarseDetail,
-    /// What the server was last asked (or would have been, in a replay).
-    asked: Option<SetDetail>,
 }
 
 impl TerrainView {
@@ -119,7 +128,7 @@ impl TerrainView {
     /// Whether there is nothing more to make or to put on the screen.
     fn is_settled(&self) -> bool {
         match self {
-            Self::Bricks(mesher) => mesher.pending_jobs() == 0,
+            Self::Bricks(mesher) => mesher.is_settled(),
             Self::Coarse(coarse) => coarse.view.is_settled(),
         }
     }
@@ -131,11 +140,19 @@ fn lod_settings_of(request: &SetDetail, detail: &CoarseDetail) -> LodSettings {
         detail: request.settings(),
         zoom: request.zoom(),
         maximum_distance: detail.maximum_distance,
+        orthographic: None,
     }
 }
 
+/// How many times as wide as high a picture is taken to be until its width is said: wider than screens commonly are.
+const WIDEST_ASSUMED_ASPECT: f64 = 2.5;
+
 /// The height of the picture, in pixels, until a window or a screenshot says otherwise.
 const DEFAULT_VIEWPORT_HEIGHT: f32 = 1080.0;
+
+/// How many bytes of the pictures of nodes that have left the screen a view of terrain keeps on the graphics card in the game ([`Session::hold_hidden_pictures`]): the cut of
+/// a ship's view near the ground is about 23 MB (`docs/specs/viewpoints-spec.md`, section 3), so this holds that and what a map adds to it.
+pub const HELD_PICTURE_BUDGET: usize = 64 << 20;
 
 #[derive(Debug)]
 pub struct Session<C: Connection, G: GameDefinition> {
@@ -169,6 +186,8 @@ pub struct Session<C: Connection, G: GameDefinition> {
     view_settings: ViewSettings,
     /// How many pixels high the picture is, which says how big a pixel is and so how fine the terrain has to be.
     viewport_height: f32,
+    /// The width of the picture in pixels, if it has been said.
+    viewport_width: Option<f64>,
     /// The meshes of the ships the server has told this client of, and what the renderer was last told of where each is.
     grid_mesher: GridMesher,
     /// The bricks around the camera of each planet (a ship with terrain), which the client generates, and the nodes beyond them if the game asks for that; the
@@ -176,6 +195,17 @@ pub struct Session<C: Connection, G: GameDefinition> {
     planets: BTreeMap<GridId, ShipTerrainMesher>,
     /// How far, and how fine, the terrain of a planet is drawn beyond its bricks, if the game says.
     grid_detail: Option<CoarseDetail>,
+    /// How many bytes of pictures of nodes that have left the screen each view of terrain keeps, hidden, to show again without making them again (0: none).
+    held_picture_budget: usize,
+    /// The places the terrain of a grid (a level's root grid, or a planet) is kept ready to be drawn from, besides the camera's, in that grid's coordinates
+    /// ([`Session::keep_ready`]).
+    warm_places: BTreeMap<GridId, WorldPosition>,
+    /// What the picture is made from: the player's eyes, the map, or a camera that flies (`view_modes.rs`).
+    rig: ViewRig,
+    /// The nodes the server has told this session of, which it does not tell again: a view of the terrain that is made again is given them.
+    coarse_overrides: CoarseOverrides,
+    /// What the server was last asked about how the terrain is drawn (or would have been, in a replay).
+    asked: Option<SetDetail>,
     /// Whether the meshers say which voxels of their bricks block the sun (`Session::enable_occupancy`).
     occupancy_wanted: bool,
     /// Whether the terrain follows what the game says for each level (`GameDefinition::level_detail`): coarse nodes in a level it draws so, bricks only in another.
@@ -183,6 +213,12 @@ pub struct Session<C: Connection, G: GameDefinition> {
     sent_poses: BTreeMap<GridId, GridPose>,
     /// The grids the renderer was told are the ground of a planet (a ship with terrain).
     sent_ground: BTreeSet<GridId>,
+    /// The ships that were far (no brick, drawn from nodes) when the renderer was last told of them: a ship that is told of again in the other tier is one the renderer is
+    /// told to drop and is told of afresh.
+    sent_far: BTreeSet<GridId>,
+    /// The ships that were told of again in the other tier since the renderer was last told of them: what was kept of each is gone, and the renderer is told to drop it
+    /// the next time the ships are drawn.
+    changed_tier: BTreeSet<GridId>,
     pub camera: Camera,
     /// The client halves of the game's plugins, and what they registered.
     client_plugins: Vec<Box<dyn ClientPlugin>>,
@@ -200,7 +236,7 @@ pub struct Session<C: Connection, G: GameDefinition> {
     /// The level the player is in, and so the one they ask to watch.
     level: LevelIndex,
     /// Where and in which level the server was last asked to send what the player sees.
-    watched_center: Option<(LevelIndex, BrickCoordinate)>,
+    watched_center: Option<(LevelIndex, BrickCoordinate, Vec<BrickCoordinate>)>,
     /// The level the meshes are of: the one the server last confirmed watching.
     meshed_level: Option<LevelIndex>,
     command_replies: Vec<String>,
@@ -320,13 +356,21 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             terrain,
             view_settings,
             viewport_height: DEFAULT_VIEWPORT_HEIGHT,
+            viewport_width: None,
             grid_mesher,
             planets: BTreeMap::new(),
             grid_detail: None,
+            held_picture_budget: 0,
+            warm_places: BTreeMap::new(),
+            rig: ViewRig::default(),
+            coarse_overrides: CoarseOverrides::default(),
+            asked: None,
             occupancy_wanted: false,
             follows_level_detail: false,
             sent_poses: BTreeMap::new(),
             sent_ground: BTreeSet::new(),
+            sent_far: BTreeSet::new(),
+            changed_tier: BTreeSet::new(),
             camera: start,
             client_plugins,
             client_host,
@@ -484,9 +528,56 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         self.follows_level_detail = true;
     }
 
+    /// Makes each view of terrain (the level's, and each planet's) keep the pictures of the nodes that leave the screen, up to `budget_bytes` of them, hidden on the graphics
+    /// card, so that a node that comes back is shown by a move and not made again (`docs/specs/viewpoints-spec.md`, phase 2). Done before anything is drawn.
+    pub fn hold_hidden_pictures(&mut self, budget_bytes: usize) {
+        self.held_picture_budget = budget_bytes;
+        self.planets.clear();
+        if let TerrainView::Coarse(coarse) = &mut self.terrain {
+            coarse.view.hold_hidden_pictures(budget_bytes);
+        }
+    }
+
+    /// Keeps the terrain of a grid (the root grid of a level, or a planet) ready to be drawn from `place`, in that grid's own coordinates, besides the camera's place: what is
+    /// drawn from there is made, after what the camera needs, and held hidden on the graphics card (`docs/specs/viewpoints-spec.md`, phase 3), so that the camera going there is
+    /// a move of pictures. It reads the same detail settings as the camera. The server is told of a place in the level's own terrain, and sends the edited bricks round it as
+    /// it does round the camera (`docs/specs/viewpoints-spec.md`, 6.3; a planet's bricks are known whole whenever the planet is), and **the coarse nodes** that an edit
+    /// changes round the place, as it does for the camera (the place is named in the [`SetDetail`] the session sends, phase 4b: so is a place in a planet, or in a far ship).
+    /// Needs [`Session::hold_hidden_pictures`]. `None`, the default, keeps nothing ready.
+    pub fn keep_ready(&mut self, grid: GridId, place: Option<WorldPosition>) {
+        match place {
+            Some(place) => {
+                self.warm_places.insert(grid, place);
+            }
+            None => {
+                self.warm_places.remove(&grid);
+            }
+        }
+    }
+
+    /// Where the camera is, in the coordinates of a grid: the same place in the level's root grid, and in a ship or planet its own coordinates (for [`Session::keep_ready`]).
+    /// `None` if the session does not know the grid, or it is not placed.
+    pub fn camera_place_in(&self, grid: GridId) -> Option<WorldPosition> {
+        if grid.root_level().is_some() {
+            return Some(self.camera.position);
+        }
+        self.client
+            .world()
+            .grids()
+            .get(grid)?
+            .pose
+            .world_to_local(self.camera.position)
+    }
+
     /// Pins the sun at a time of day, in minutes from midnight, for this player (what `.time` does), or lets the world's clock move it again.
     pub fn pin_time(&mut self, minutes: Option<u16>) {
         self.settings.pinned_time = minutes;
+    }
+
+    /// Says whether the pictures made for a map that is kept ready ([`Session::keep_ready`]) are let go of when it is taken away, or left held until the room is needed (what
+    /// `.maprelease` does; on by default).
+    pub fn set_release_map_pictures(&mut self, release: bool) {
+        self.settings.release_map_pictures = release;
     }
 
     /// Makes every pixel of a block's picture wholly lit or wholly shaded, or not, for this player (what `.pixelshadows` does).
@@ -517,17 +608,21 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         if self.occupancy_wanted {
             mesher.enable_occupancy();
         }
-        TerrainView::Coarse(Box::new(CoarseTerrain {
-            view: LodView::new(
-                mesher,
-                LodConfig {
-                    unlit: detail.unlit,
-                    worker_count: self.view_settings.worker_count,
-                },
-            ),
-            detail,
-            asked: None,
-        }))
+        let mut view = LodView::new(
+            mesher,
+            LodConfig {
+                unlit: detail.unlit,
+                worker_count: self.view_settings.worker_count,
+            },
+        );
+        view.hold_hidden_pictures(self.held_picture_budget);
+        // (What the server said before this view was made, of the root grids of levels: it says nothing twice.)
+        for (grid, cube, node) in self.coarse_overrides.in_order() {
+            if grid.root_level().is_some() {
+                view.set_override(grid, cube, Some(node.clone()));
+            }
+        }
+        TerrainView::Coarse(Box::new(CoarseTerrain { view, detail }))
     }
 
     /// A view of the terrain as the game says (`None`: bricks and nothing beyond), made with this session's table.
@@ -586,6 +681,11 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         }
     }
 
+    /// Says how wide the picture is, in pixels (a map is chosen for what the picture sees).
+    pub fn set_viewport_width(&mut self, pixels: u32) {
+        self.viewport_width = Some(f64::from(pixels.max(1)));
+    }
+
     /// How many pixels high the picture is: a bigger one has smaller pixels, and terrain is drawn finer to match.
     pub fn set_viewport_height(&mut self, pixels: u32) {
         self.viewport_height = pixels.max(1) as f32;
@@ -604,6 +704,44 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         terrain.max(self.grid_detail.as_ref().map_or(0, distance_in_bricks))
     }
 
+    /// Drops what is kept of a ship that the server has told of again in the other tier since it was drawn (far, or near): its bricks, its nodes and its mesher. The server
+    /// does not send a node again that it has sent, and it forgot them when the ship stopped being what it was; and what it sends of the ship now is sent in this tick
+    /// or a later one. So it is done as each tick's events are taken in, not when the ships are drawn (which may be after several ticks), or what arrived in between
+    /// would be lost with the rest. The nodes held of a ship that is gone are dropped too.
+    fn forget_ships_that_changed_tier(&mut self) {
+        let ships = self.client.world().grids();
+        let changed: Vec<GridId> = self
+            .sent_poses
+            .keys()
+            .copied()
+            .filter(|grid| {
+                ships
+                    .get(*grid)
+                    .is_some_and(|ship| ship.far.is_some() != self.sent_far.contains(grid))
+            })
+            .collect();
+        for grid in changed {
+            self.coarse_overrides.forget_grid(grid);
+            self.grid_mesher.forget_grid(grid);
+            self.planets.remove(&grid);
+            self.changed_tier.insert(grid);
+        }
+        for grid in self.coarse_overrides.ships() {
+            if ships.get(grid).is_none() {
+                self.coarse_overrides.forget_grid(grid);
+            }
+        }
+    }
+
+    /// How many times the cubes the level's terrain is drawn from were chosen again, since the session began (0 where the level is drawn in bricks only): a measure of how
+    /// much a moving camera asks of the view.
+    pub fn coarse_selections(&self) -> u64 {
+        match &self.terrain {
+            TerrainView::Coarse(coarse) => coarse.view.selections(),
+            TerrainView::Bricks(_) => 0,
+        }
+    }
+
     /// What the server is asked for, and what the terrain is drawn with: how fine, as far as the camera sees and the picture is high.
     fn coarse_request(&self, detail: &CoarseDetail) -> SetDetail {
         let tangent = libm::tanf(self.camera.vertical_field_of_view * 0.5);
@@ -613,7 +751,57 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             bytes_per_second: detail.bytes_per_second,
             fine_radius: u8::try_from(self.view_radius_bricks).unwrap_or(u8::MAX),
             zoom: None,
+            places: self.detail_places(),
         }
+    }
+
+    /// The cut of the drawn map when it is orthographic ([`Session::map_is_orthographic`]): see [`crate::orthographic_cut`].
+    fn orthographic_cut(&self, detail: &CoarseDetail) -> Option<OrthographicCut> {
+        let orbit = self.orbit().filter(|_| self.map_is_orthographic())?;
+        let aspect = self.viewport_width.map_or(WIDEST_ASSUMED_ASPECT, |width| {
+            width / f64::from(self.viewport_height)
+        });
+        let picture = MapPicture {
+            height: orbit.orthographic_height(&self.camera),
+            viewport_height: f64::from(self.viewport_height),
+            aspect,
+            elevation: orbit.elevation,
+        };
+        Some(orthographic_cut(
+            picture,
+            detail.cell_pixels,
+            detail.maximum_distance,
+        ))
+    }
+
+    /// The places that are kept ready ([`Session::keep_ready`]) in a grid whose nodes this session draws, in each grid's own coordinates: the server is asked for the nodes
+    /// that an edit changes round each, as it is round the camera (`docs/specs/viewpoints-spec.md`, 6.3). A place in another level's terrain, or in a ship that has no
+    /// terrain of its own and is not far, is a place nothing is drawn from, and is not asked for.
+    pub(crate) fn detail_places(&self) -> Vec<DetailPlace> {
+        let ships = self.client.world().grids();
+        let draws_the_terrain_of_the_level = matches!(self.terrain, TerrainView::Coarse(_));
+        let mut places: Vec<DetailPlace> = Vec::new();
+        // (The places kept ready, and where the nodes drawn from the camera that is not the player's own were chosen: the server chooses from those bricks, as the views did.)
+        for (grid, brick) in self
+            .warm_places_now()
+            .into_iter()
+            .map(|(grid, place)| (grid, place.brick()))
+            .chain(self.drawn_nodes_were_chosen_for())
+        {
+            let wanted = if grid.root_level().is_some() {
+                draws_the_terrain_of_the_level && grid == GridId::root(self.level)
+            } else {
+                ships
+                    .get(grid)
+                    .is_some_and(|ship| ship.terrain.is_some() || ship.far.is_some())
+            };
+            let place = DetailPlace { grid, brick };
+            if wanted && !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        places.truncate(MAXIMUM_PLACES);
+        places
     }
 
     /// What every block and state of this game looks like and how it fills its cell.
@@ -663,7 +851,10 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                     }
                 }
                 // Where ships are and which are gone is read from the client's picture when the view is updated.
-                ClientEvent::GridsChanged => players_changed = true,
+                ClientEvent::GridsChanged => {
+                    players_changed = true;
+                    self.forget_ships_that_changed_tier();
+                }
                 ClientEvent::CommandReply { text } => self.command_replies.push(text),
                 ClientEvent::GameMessage { kind, payload } if kind == LevelChange::kind() => {
                     // The server moved the player. A recording shows the level by what it watches.
@@ -709,15 +900,20 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                     }
                 }
                 ClientEvent::GameMessage { kind, payload } if kind == CoarseNodes::kind() => {
-                    // Nodes the server says differ from what the generators make. A message that cannot be read is dropped, as are the nodes of a game that
-                    // does not draw coarse nodes.
-                    if let (TerrainView::Coarse(coarse), Ok(CoarseNodes(updates))) =
-                        (&mut self.terrain, CoarseNodes::decode(&payload))
-                    {
+                    // Nodes the server says differ from what the generators make. A message that cannot be read is dropped. They are kept by the session, and given to
+                    // the view that draws them, now or when there is one: the server does not say them again.
+                    if let Ok(CoarseNodes(updates)) = CoarseNodes::decode(&payload) {
                         for update in updates {
-                            coarse
-                                .view
-                                .set_override(update.grid, update.cube, update.node);
+                            self.coarse_overrides.apply(&update);
+                            if update.grid.root_level().is_some() {
+                                if let TerrainView::Coarse(coarse) = &mut self.terrain {
+                                    coarse
+                                        .view
+                                        .set_override(update.grid, update.cube, update.node);
+                                }
+                            } else if let Some(planet) = self.planets.get_mut(&update.grid) {
+                                planet.set_override(update.cube, update.node);
+                            }
                         }
                     }
                 }
@@ -1011,12 +1207,19 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .iter()
             .filter_map(|entity| {
                 let appearance = self.client_host.appearance_of(entity)?;
-                // (Aboard a ship an entity is where the ship puts it; the box stays upright in the world.)
-                let (_, position, _) = self.client.world().entity_in_the_world(entity)?;
+                // (Aboard a ship an entity is where the ship puts it; a box or a ball stays upright in the world, and a cylinder, which has a length, is turned as its ship and it are.)
+                let (_, position, orientation) = self.client.world().entity_in_the_world(entity)?;
                 Some(renderer::EntityBox {
                     position: position.translated(appearance.centre_offset),
                     size: appearance.size,
                     material: appearance.material,
+                    shape: appearance.shape,
+                    orientation: match appearance.shape {
+                        renderer::EntityShape::Cylinder => orientation,
+                        renderer::EntityShape::Box | renderer::EntityShape::Ball => {
+                            Orientation::IDENTITY
+                        }
+                    },
                 })
             })
             .collect()
@@ -1090,15 +1293,44 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
     /// Keeps the watched region around the camera, and the meshes around it up to date. Returns what
     /// the renderer must change.
     pub fn update_view(&mut self) -> Vec<MeshUpdate> {
+        // What the picture is made from is the drawn camera's; what the server is told of is the player's body. A camera that is not the player's eyes may go a way from where
+        // the cubes were chosen before they are chosen again (it crosses a brick every frame when it goes round a map).
+        let drawn = self.drawn_camera();
+        let drawn_place = self.drawn_viewer();
+        let tolerance = if self.view_mode() == ViewMode::Body {
+            0.0
+        } else {
+            MAP_RESELECT_TOLERANCE
+        };
         let center = self.camera.position.brick();
-        if self.mode == Mode::Playing && self.watched_center != Some((self.level, center)) {
-            let region = BrickBox::around(
-                center,
-                (self.view_radius_bricks + self.watch_margin_bricks()) as u32,
-            );
+        let warm = self.warm_places_now();
+        // The places that are not the body's but are drawn or kept ready, in the level's own terrain, are watched as well, as free regions (a planet's bricks are all known of
+        // whenever it is: see `docs/specs/viewpoints-spec.md`, 6.3): the one kept ready, and the one that is drawn when it is not the player's own.
+        let mut free_centres: Vec<BrickCoordinate> = Vec::new();
+        let beside_the_body = warm
+            .get(&GridId::root(self.level))
+            .map(|place| place.brick())
+            .into_iter()
+            .chain((self.view_mode() != ViewMode::Body).then(|| drawn_place.brick()));
+        for place in beside_the_body {
+            if place != center && !free_centres.contains(&place) {
+                free_centres.push(place);
+            }
+        }
+        if self.mode == Mode::Playing
+            && self.watched_center.as_ref() != Some(&(self.level, center, free_centres.clone()))
+        {
+            let radius = (self.view_radius_bricks + self.watch_margin_bricks()) as u32;
             // A closed connection shows up in the next `advance`, which reports it.
-            let _ = self.client.watch(self.level, region);
-            self.watched_center = Some((self.level, center));
+            let _ = self.client.watch_with_free(
+                self.level,
+                BrickBox::around(center, radius),
+                free_centres
+                    .iter()
+                    .map(|&place| BrickBox::around(place, radius))
+                    .collect(),
+            );
+            self.watched_center = Some((self.level, center, free_centres));
         }
         let mut updates = std::mem::take(&mut self.pending_updates);
         if self.follows_level_detail
@@ -1118,22 +1350,43 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             TerrainView::Coarse(coarse) => Some(self.coarse_request(&coarse.detail)),
             TerrainView::Bricks(_) => None,
         };
-        match (&mut self.terrain, request) {
+        let orthographic = match &self.terrain {
+            TerrainView::Coarse(coarse) => self.orthographic_cut(&coarse.detail),
+            TerrainView::Bricks(_) => None,
+        };
+        match (&mut self.terrain, &request) {
             (TerrainView::Coarse(coarse), Some(request)) => {
-                let settings = lod_settings_of(&request, &coarse.detail);
+                let settings = lod_settings_of(request, &coarse.detail);
+                // (What is drawn of an orthographic map is chosen by the cut; what is kept ready is the body's, by distance, as it was.)
+                let drawn_settings = LodSettings {
+                    orthographic,
+                    ..settings
+                };
+                coarse
+                    .view
+                    .set_release_warm_pictures(self.settings.release_map_pictures);
+                coarse.view.set_reselect_tolerance(tolerance);
+                coarse.view.set_warm_viewpoint(
+                    warm.get(&GridId::root(level))
+                        .map(|&viewer| Viewpoint { viewer, settings }),
+                );
                 updates.extend(coarse.view.update(
                     GridId::root(level),
                     data,
-                    self.camera.position,
-                    &settings,
+                    drawn_place,
+                    &drawn_settings,
                 ));
                 if let Some(report) = coarse.view.take_stall_report() {
                     eprintln!("warning: {report}");
                 }
             }
-            (terrain, _) => updates.extend(terrain.mesher_mut().update(data, center)),
+            (terrain, _) => {
+                updates.extend(terrain.mesher_mut().update(data, drawn.position.brick()))
+            }
         }
-        if let Some(request) = request {
+        // What the server is asked is how the level is drawn if it is drawn in nodes, and otherwise how the planets are, if they are.
+        let planets = self.grid_detail.map(|detail| self.coarse_request(&detail));
+        if let Some(request) = request.or(planets) {
             self.ask_for_coarse_nodes(request);
         }
         updates.extend(self.ship_updates());
@@ -1142,32 +1395,43 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
 
     /// Tells the server how the terrain is drawn, when that is not what it was told last. A replay asks for nothing.
     fn ask_for_coarse_nodes(&mut self, request: SetDetail) {
-        let TerrainView::Coarse(coarse) = &mut self.terrain else {
-            return;
-        };
-        if coarse.asked == Some(request) {
+        if self.asked.as_ref() == Some(&request) {
             return;
         }
-        coarse.asked = Some(request);
         if self.mode == Mode::Playing {
             self.send_game_message(SetDetail::kind(), request.encode());
         }
+        self.asked = Some(request);
     }
 
     /// What the renderer must change for the ships: the ones that are gone, the ones that moved, and the bricks that were meshed.
     fn ship_updates(&mut self) -> Vec<MeshUpdate> {
+        let drawn = self.drawn_camera();
+        let tolerance = if self.view_mode() == ViewMode::Body {
+            0.0
+        } else {
+            MAP_RESELECT_TOLERANCE
+        };
+        let warm = self.warm_places_now();
         let ships = self.client.world().grids();
         let mut updates = Vec::new();
+        // (A ship that is told of again as far, or near, is another picture of it: taken down whole and made afresh.)
         let gone: Vec<GridId> = self
             .sent_poses
             .keys()
             .filter(|id| ships.get(**id).is_none())
+            .chain(self.changed_tier.iter())
             .copied()
             .collect();
+        self.changed_tier.clear();
         for id in gone {
             self.sent_poses.remove(&id);
             self.sent_ground.remove(&id);
-            self.grid_mesher.forget_grid(id);
+            self.sent_far.remove(&id);
+            // (A ship that changed tier had its bricks forgotten as the events came in, and those that came after are the new ones.)
+            if ships.get(id).is_none() {
+                self.grid_mesher.forget_grid(id);
+            }
             // (Dropping its mesher ends its threads; the renderer drops the ship whole.)
             self.planets.remove(&id);
             updates.push(MeshUpdate::RemoveGrid(id));
@@ -1176,6 +1440,9 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             // (Before its pose: the renderer holds a grid that is ground as it holds terrain, whatever else it is told of it.)
             if ship.terrain.is_some() && self.sent_ground.insert(id) {
                 updates.push(MeshUpdate::GridIsGround(id));
+            }
+            if ship.far.is_some() {
+                self.sent_far.insert(id);
             }
             if self.sent_poses.get(&id) != Some(&ship.pose) {
                 self.sent_poses.insert(id, ship.pose);
@@ -1193,48 +1460,75 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         });
         let world = self.client.world().world();
         for (id, ship) in ships.iter() {
-            let Some(terrain) = ship.terrain else {
+            // A planet is drawn from its generator, and a far ship (no brick, no generator) from the nodes the server sends, and from them only: none without a game that
+            // draws in detail.
+            if ship.terrain.is_none() && (ship.far.is_none() || detail.is_none()) {
+                continue;
+            }
+            let Some(local) = ship.pose.world_to_local(drawn.position) else {
                 continue;
             };
-            let Some(local) = ship.pose.world_to_local(self.camera.position) else {
-                continue;
+            // (No brick of a far ship is ever drawn: the ball of bricks round the viewer has no radius. And it is meshed from nodes the server made, a few at a time: one
+            // thread, not a pool for each of up to sixteen ships.)
+            let view_settings = if ship.far.is_some() {
+                ViewSettings {
+                    view_radius_bricks: 0,
+                    worker_count: FAR_SHIP_WORKERS,
+                }
+            } else {
+                self.view_settings
             };
             let planet = self.planets.entry(id).or_insert_with(|| {
                 let mesher = match detail {
                     Some((detail, settings)) => ShipTerrainMesher::with_detail(
                         id,
-                        self.view_settings,
+                        view_settings,
                         self.view_channels.clone(),
                         Arc::clone(&self.block_table),
                         LodConfig {
                             unlit: detail.unlit,
-                            worker_count: self.view_settings.worker_count,
+                            worker_count: view_settings.worker_count,
                         },
                         settings,
                     ),
                     None => ShipTerrainMesher::new(
                         id,
-                        self.view_settings,
+                        view_settings,
                         self.view_channels.clone(),
                         Arc::clone(&self.block_table),
                     ),
                 };
-                if self.occupancy_wanted {
+                let mut mesher = if self.occupancy_wanted {
                     mesher.with_occupancy()
                 } else {
                     mesher
-                }
+                };
+                mesher.hold_hidden_pictures(self.held_picture_budget);
+                // (What the server said of the planet before its mesher was made: it says nothing twice.)
+                // (The cubes it said are empty too: a far ship waits to be told.)
+                self.coarse_overrides
+                    .tell_of_a_grid(id, |cube, node| mesher.set_override(cube, node));
+                mesher
             });
             if let Some((_, settings)) = detail {
                 planet.set_detail(settings);
             }
-            let generator = world
-                .main()
-                .terrain
-                .generators()
-                .entry(terrain.generator)
-                .and_then(|entry| entry.content().cloned());
-            let source = ShipTerrainSource::new(&ship.voxels, generator, terrain.extent);
+            planet.set_release_warm_pictures(self.settings.release_map_pictures);
+            planet.set_reselect_tolerance(tolerance);
+            planet.keep_ready(warm.get(&id).copied());
+            let source = match (ship.terrain, ship.far) {
+                (Some(terrain), _) => {
+                    let generator = world
+                        .main()
+                        .terrain
+                        .generators()
+                        .entry(terrain.generator)
+                        .and_then(|entry| entry.content().cloned());
+                    ShipTerrainSource::new(&ship.voxels, generator, terrain.extent)
+                }
+                (None, Some(bounds)) => ShipTerrainSource::far(&ship.voxels, bounds),
+                (None, None) => unreachable!("a ship that is neither was left out above"),
+            };
             updates.extend(planet.update(&source, local));
             if let Some(report) = planet.take_stall_report() {
                 eprintln!("warning: the planet {id:?}: {report}");
@@ -1475,7 +1769,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         Some(sun_view(
             &sun,
             hours,
-            self.camera.position,
+            self.drawn_camera().position,
             self.planet_cores(),
         ))
     }
@@ -1498,8 +1792,9 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         self.settings.time_of_day = self
             .sun_by_the_clock()
             .map(|(_, hours)| (hours * 60.0) as u16 % (24 * 60));
+        let drawn = self.drawn_camera();
         let mut context = ClientContext::new(SessionView {
-            camera: &self.camera,
+            camera: &drawn,
             block_table: &self.block_table,
             package: &self.package,
             players: &self.players,
@@ -1518,6 +1813,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             match item {
                 Outgoing::Command(text) => self.send_command(&text),
                 Outgoing::Message(kind, payload) => self.send_game_message(kind, payload),
+                Outgoing::View(command) => self.apply_view_command(command),
             }
         }
         result
@@ -2150,6 +2446,7 @@ mod package_tests {
             ServerMessage::InterestChanged {
                 level: LevelIndex::MAIN,
                 region: BrickBox::around(BrickCoordinate::ORIGIN, 1),
+                free: Vec::new(),
                 assignments: Vec::new(),
             },
         );
@@ -2162,7 +2459,7 @@ mod package_tests {
                     WorldPosition::new(BrickCoordinate::ORIGIN, [0.0; 3]),
                     Orientation::IDENTITY,
                 ),
-                terrain: None,
+                content: protocol::GridContent::Bricks,
             }]),
         );
         send(

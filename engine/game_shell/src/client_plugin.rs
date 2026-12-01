@@ -22,7 +22,7 @@ use world_view::{RayHit, ViewChannels};
 
 use crate::client_commands::ClientSettings;
 use crate::package_data::PackageData;
-use crate::session::Mode;
+use crate::session::{Mode, ViewCommand};
 
 /// The client half of a plugin.
 pub trait ClientPlugin: Any + Send + std::fmt::Debug {
@@ -103,6 +103,7 @@ pub(crate) fn describe_prompt(prompt: &Prompt, waiting: usize) -> String {
 pub(crate) enum Outgoing {
     Command(String),
     Message(NamespacedId, Vec<u8>),
+    View(ViewCommand),
 }
 
 /// What a hook can see of the player's session and ask of the server. A narrow view: it has no
@@ -157,6 +158,11 @@ impl<'a> ClientContext<'a> {
     /// Asks the server to run a command, as if the player had typed it (`/fly`).
     pub fn send_command(&mut self, text: &str) {
         self.outgoing.push(Outgoing::Command(text.to_owned()));
+    }
+
+    /// Asks the session to do something to the camera the picture is made from: the map, a camera that flies off (the keys are the game's).
+    pub fn view(&mut self, command: ViewCommand) {
+        self.outgoing.push(Outgoing::View(command));
     }
 
     /// Sends the server a message of the game.
@@ -269,6 +275,8 @@ pub struct Appearance {
     /// The palette value it is drawn in: a block's number, to look like that block.
     pub material: u32,
     pub centre_offset: [f64; 3],
+    /// What it is shaped like: a box of `size`, or a ball (which ignores it).
+    pub shape: renderer::EntityShape,
 }
 
 type MessageHook = Box<dyn FnMut(&[u8]) -> bool + Send>;
@@ -1204,6 +1212,7 @@ mod tests {
                     size: [4, 4, 4],
                     material: entity.id.get() as u32 + 2,
                     centre_offset: [0.0, -0.25, 0.0],
+                    shape: renderer::EntityShape::Box,
                 })
             });
             // One that says nothing for an entity it will not draw.
@@ -1216,6 +1225,7 @@ mod tests {
                 size: [4, 4, 4],
                 material: 3,
                 centre_offset: [0.0, -0.25, 0.0],
+                shape: renderer::EntityShape::Box,
             })
         );
         assert_eq!(host.appearance_of(&an_entity_of("test:hidden")), None);

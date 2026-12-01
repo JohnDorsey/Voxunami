@@ -8,8 +8,28 @@ use std::sync::Arc;
 use block_models::{BlockTable, PropertyHandle, SharedBlockTable};
 use physics::{BrickHint, Collision, CollisionSource};
 use server::{GridView, ServerWorld};
-use voxel_grid::{ChannelIndex, Grid};
+use voxel_grid::{Brick, ChannelIndex, Grid};
 use voxel_space::{BrickCoordinate, GridId, LevelIndex, VoxelCoordinate};
+
+/// The brick a source read a voxel of last, so that its other voxels are read from it without asking the world again: a body's colliders read all 32,768 voxels of a
+/// brick one after another, and asking the world for each took look-ups in ordered maps and two counts of references, most of the time of making them. A source borrows
+/// the world while it lives, so what is in the brick cannot change under it.
+#[derive(Debug, Default)]
+pub struct LastBrick(Option<(BrickCoordinate, Arc<Brick>)>);
+
+impl LastBrick {
+    /// The brick at `coordinate`, from `fetch` if it is not the one read last; `None` if it cannot be read.
+    fn get(
+        &mut self,
+        coordinate: BrickCoordinate,
+        fetch: impl FnOnce() -> Option<Arc<Brick>>,
+    ) -> Option<&Brick> {
+        if !matches!(&self.0, Some((held, _)) if *held == coordinate) {
+            self.0 = fetch().map(|brick| (coordinate, brick));
+        }
+        self.0.as_ref().map(|(_, brick)| &**brick)
+    }
+}
 
 /// What each block's shape means to something moving through it, worked out once: the whole cube, the boxes in it, or nothing (air, and
 /// the blocks a game says can be passed through, such as flames). The sources below share one, so a body that meets several ships at
@@ -160,19 +180,23 @@ pub struct WorldTerrain<'a> {
     pub orientation_channel: Option<ChannelIndex>,
     pub air: u32,
     pub collisions: &'a BlockCollisions,
+    /// (Empty to begin with.)
+    pub last: LastBrick,
 }
 
 impl CollisionSource for WorldTerrain<'_> {
     fn collision_at(&mut self, voxel: VoxelCoordinate) -> Collision {
-        let Ok(mut terrain) = self.world.grid(GridId::root(self.level)) else {
-            return Collision::Full;
-        };
+        let (coordinate, local) = voxel.split();
+        let (world, level) = (&mut *self.world, self.level);
+        let brick = self
+            .last
+            .get(coordinate, || world.terrain_brick(level, coordinate).ok());
         collision_of_voxel(
             self.collisions,
             self.block_channel,
             self.state_channel,
             self.orientation_channel,
-            |channel| terrain.get(channel, voxel).ok(),
+            |channel| brick.map(|brick| brick.get(channel, local)),
         )
     }
 
@@ -201,16 +225,23 @@ pub struct GeneratedHull<'a> {
     pub orientation_channel: Option<ChannelIndex>,
     pub air: u32,
     pub collisions: &'a BlockCollisions,
+    /// (Empty to begin with.)
+    pub last: LastBrick,
 }
 
 impl CollisionSource for GeneratedHull<'_> {
     fn collision_at(&mut self, voxel: VoxelCoordinate) -> Collision {
+        let (coordinate, local) = voxel.split();
+        let (world, grid) = (self.world, self.grid);
+        let brick = self
+            .last
+            .get(coordinate, || world.moving_brick(grid, coordinate).ok());
         collision_of_voxel(
             self.collisions,
             self.block_channel,
             self.state_channel,
             self.orientation_channel,
-            |channel| self.world.moving_voxel(self.grid, channel, voxel).ok(),
+            |channel| brick.map(|brick| brick.get(channel, local)),
         )
     }
 
@@ -616,6 +647,44 @@ mod tests {
         // A table that was given as it was is not the one that was replaced.
         assert_eq!(fixed.of(MIST, 0, 0), Collision::Empty);
         assert_eq!(fixed.of(STONE, 0, 0), Collision::Full);
+    }
+
+    #[test]
+    fn the_last_brick_is_fetched_again_only_when_another_is_read_and_one_that_cannot_be_read_is_not_kept()
+     {
+        let (block, _, _) = channels();
+        let layout = Arc::new(
+            GridLayout::new(vec![ChannelDefinition::number(
+                "test:block".parse().unwrap(),
+                AIR,
+            )])
+            .unwrap(),
+        );
+        let filled = |value: u32| {
+            let mut brick = Brick::new(&layout);
+            brick.channel_mut(block).fill(value);
+            Arc::new(brick)
+        };
+        let (first, second) = (BrickCoordinate::new(0, 0, 0), BrickCoordinate::new(1, 0, 0));
+        let mut last = LastBrick::default();
+        let mut fetches = 0;
+        let mut read = |coordinate, answer: Option<u32>| {
+            let voxel = VoxelCoordinate::new(0, 0, 0).split().1;
+            last.get(coordinate, || {
+                fetches += 1;
+                answer.map(filled)
+            })
+            .map(|brick| brick.get(block, voxel))
+        };
+        assert_eq!(read(first, Some(STONE)), Some(STONE));
+        // The same brick is not asked for again.
+        assert_eq!(read(first, Some(MIST)), Some(STONE));
+        assert_eq!(read(second, Some(MIST)), Some(MIST));
+        // Back to the first, which cannot be read now: a wall, and not what was remembered of the second.
+        assert_eq!(read(first, None), None);
+        // And it is asked for again, not remembered as unreadable.
+        assert_eq!(read(first, Some(AIR)), Some(AIR));
+        assert_eq!(fetches, 4);
     }
 
     #[test]

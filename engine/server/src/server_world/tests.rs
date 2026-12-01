@@ -15,11 +15,13 @@ use super::*;
 mod alone_groups;
 mod coasting_ships;
 mod exit_ships;
+mod far_ships;
 mod group_ships;
 mod hyperbola_ships;
 mod near_ships;
 mod prediction_ships;
 mod renumbering;
+mod ships_near_a_group;
 mod structure_changes;
 
 /// A generator that counts how many bricks it is asked for.
@@ -1557,6 +1559,7 @@ fn a_ship_in_the_sphere_of_a_planet_on_a_rail_goes_with_it_held_or_free_and_one_
         place_of(&world, held),
         place_of(&world, distant),
     );
+    let planet_velocity_before = world.data().grids().get(planet).unwrap().linear_velocity;
     world.data.set_clock(20);
     world.apply_rails(20);
     let moved = planet_before
@@ -1580,9 +1583,22 @@ fn a_ship_in_the_sphere_of_a_planet_on_a_rail_goes_with_it_held_or_free_and_one_
         distant_before,
         "beyond the sphere"
     );
-    // What is carried keeps its own velocity: the planet's is the planet's, and the ship's speed against it is the ship's.
+    // What is carried keeps its own velocity against the planet: the world's speed of it changes with the planet's over the tick (the planet's speed of the end of the tick is put
+    // after the bodies' step, and what it carries is given the change with the displacement: 2026-11-22, 4c-5-4d phase 3), and the ship's speed against the planet is the ship's.
+    let planet_velocity = world.data().grids().get(planet).unwrap().linear_velocity;
+    assert!(
+        (0..3).any(|axis| planet_velocity[axis] != planet_velocity_before[axis]),
+        "the planet's speed changed in the tick"
+    );
     let carried_ship = world.data().grids().get(free).unwrap();
-    assert_eq!(carried_ship.linear_velocity, [1.0, 2.0, 3.0]);
+    for axis in 0..3 {
+        let expected = [1.0, 2.0, 3.0][axis] + planet_velocity[axis] - planet_velocity_before[axis];
+        assert!(
+            (carried_ship.linear_velocity[axis] - expected).abs() < 1.0e-12,
+            "axis {axis}: {} against {expected}",
+            carried_ship.linear_velocity[axis]
+        );
+    }
     assert_eq!(carried_ship.angular_velocity, [0.0, 0.5, 0.0]);
     // Told again in the same tick (the server does, after the rules), nothing moves it twice.
     let (once_planet, once_free) = (place_of(&world, planet), place_of(&world, free));
@@ -2904,7 +2920,10 @@ fn a_planet_is_told_of_with_its_generator_and_extent_and_sent_only_the_bricks_th
         &mut known,
         Some((LevelIndex::MAIN, region)),
         None,
-        1000,
+        crate::grid_replication::ShipLimits {
+            maximum_bricks: 1000,
+            far: None,
+        },
         &[],
     );
     let ServerMessage::GridsSpawned(states) = &messages[0] else {
@@ -2914,13 +2933,13 @@ fn a_planet_is_told_of_with_its_generator_and_extent_and_sent_only_the_bricks_th
     assert_eq!(states.len(), 2);
     assert_eq!(states[0].id, planet);
     assert_eq!(
-        states[0].terrain,
-        Some(protocol::GridTerrainState {
+        states[0].content,
+        protocol::GridContent::Generated(protocol::GridTerrainState {
             generator: terrain.generator.raw(),
             extent: terrain.extent
         })
     );
-    assert_eq!(states[1].terrain, None);
+    assert_eq!(states[1].content, protocol::GridContent::Bricks);
     // The bricks that follow are the ones that are stored, one for each ship, and not the planet's generated ones.
     let sent: Vec<(GridId, BrickCoordinate)> = messages
         .iter()
@@ -2958,7 +2977,10 @@ fn a_planet_is_told_of_to_a_client_watching_anywhere_in_its_level_and_an_ordinar
             &mut known,
             watched,
             None,
-            1000,
+            crate::grid_replication::ShipLimits {
+                maximum_bricks: 1000,
+                far: None,
+            },
             &[],
         );
         let ships: Vec<GridId> = match messages.first() {
@@ -3030,4 +3052,98 @@ fn a_ship_that_nothing_generates_still_reads_its_default_and_its_stored_bricks_o
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     let (brick, _) = at.split();
     assert!(world.edits[&(ship, brick)].created);
+}
+
+// ---- a whole brick at once: what the colliders of a body read (it must be what reading the voxels one at a time gives) ----
+
+/// The voxels of a brick, each with its place in the brick.
+fn voxels_of(brick: BrickCoordinate) -> impl Iterator<Item = (VoxelCoordinate, LocalVoxelIndex)> {
+    LocalVoxelIndex::all().map(move |local| {
+        let voxel = VoxelCoordinate::new(
+            brick.x() * 32 + i128::from(local.x()),
+            brick.y() * 32 + i128::from(local.y()),
+            brick.z() * 32 + i128::from(local.z()),
+        );
+        assert_eq!(voxel.split(), (brick, local));
+        (voxel, local)
+    })
+}
+
+/// Whether the brick holds what reading each voxel of the grid gives.
+fn assert_the_brick_is_the_voxels(
+    world: &mut ServerWorld,
+    grid: GridId,
+    channel: ChannelIndex,
+    coordinate: BrickCoordinate,
+    brick: &Brick,
+) {
+    for (voxel, local) in voxels_of(coordinate) {
+        let one_by_one = world.grid(grid).unwrap().get(channel, voxel).unwrap();
+        assert_eq!(brick.get(channel, local), one_by_one, "{grid:?} {voxel:?}");
+    }
+}
+
+#[test]
+fn a_brick_of_the_terrain_holds_what_reading_its_voxels_gives_edited_or_not() {
+    let (mut world, channel, calls) = counting_world();
+    let level = LevelIndex::MAIN;
+    let edited = BrickCoordinate::new(0, 0, 0);
+    let at = VoxelCoordinate::new(5, 20, 7);
+    assert!(
+        world
+            .grid(GridId::root(level))
+            .unwrap()
+            .set(channel, at, 1)
+            .unwrap()
+    );
+    for coordinate in [
+        edited,
+        BrickCoordinate::new(1, 0, 0),
+        BrickCoordinate::new(-3, -2, 5),
+    ] {
+        let brick = world.terrain_brick(level, coordinate).unwrap();
+        assert_the_brick_is_the_voxels(
+            &mut world,
+            GridId::root(level),
+            channel,
+            coordinate,
+            &brick,
+        );
+    }
+    // The edit is in the brick that was read.
+    let brick = world.terrain_brick(level, edited).unwrap();
+    assert_eq!(brick.get(channel, at.split().1), 1);
+    // Each brick was made once, whether it was asked for whole or a voxel at a time.
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert!(matches!(
+        world.terrain_brick(LevelIndex::new(1), edited),
+        Err(AccessError::NoSuchLevel(_))
+    ));
+}
+
+#[test]
+fn a_brick_of_a_ship_holds_what_reading_its_voxels_gives_stored_made_or_neither() {
+    // A planet: a stored brick, one its generator makes, and one outside its extent.
+    let (mut world, planet, channel, _) = world_with_a_planet();
+    let at = VoxelCoordinate::new(5, 20, 7);
+    assert!(world.grid(planet).unwrap().set(channel, at, 1).unwrap());
+    // A ship with no terrain: a stored brick and one where nothing was put.
+    let ship = world
+        .create_grid(LevelIndex::MAIN, GridPose::identity())
+        .unwrap();
+    assert!(world.grid(ship).unwrap().set(channel, at, 1).unwrap());
+    for (grid, coordinate) in [
+        (planet, BrickCoordinate::new(0, 0, 0)),
+        (planet, BrickCoordinate::new(1, -1, 0)),
+        (planet, BrickCoordinate::new(40, 0, 0)),
+        (ship, BrickCoordinate::new(0, 0, 0)),
+        (ship, BrickCoordinate::new(0, -1, 0)),
+    ] {
+        let brick = world.moving_brick(grid, coordinate).unwrap();
+        assert_the_brick_is_the_voxels(&mut world, grid, channel, coordinate, &brick);
+    }
+    assert!(matches!(
+        world.moving_brick(GridId::new(999), BrickCoordinate::ORIGIN),
+        Err(AccessError::NoSuchGrid(_))
+    ));
 }

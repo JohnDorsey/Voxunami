@@ -40,7 +40,12 @@ pub struct Scene {
 
 /// Flat ground: stone below, three layers of dirt, grass at height 10 (the top voxel is y = 9).
 pub fn scene() -> Scene {
-    let game = Game::new(&[Plugin::BaseBlocks]);
+    scene_of(&[Plugin::BaseBlocks])
+}
+
+/// The same, in a game with the plugins given (`Plugin::FancyTerrain` adds a second generator, flat ground to 40).
+pub fn scene_of(plugins: &[Plugin]) -> Scene {
+    let game = Game::new(plugins);
     let world = game.new_world();
     let material = world
         .main()
@@ -98,18 +103,44 @@ impl Scene {
         }
     }
 
+    /// What a client does when the server answers a watch: it is told which generator made every cube that covers the region (the default, for what was not
+    /// made yet), and takes the word. Unlike [`Scene::assign_around`] this is the word of another, and it comes again for the cubes the next watch shares.
+    pub fn tell_assignments_around(&mut self, center: BrickCoordinate, radius: u32) {
+        let terrain = &mut self.world.main_mut().terrain;
+        let default = terrain.default_generator();
+        for cube in BrickCube::covering(
+            BrickBox::around(center, radius),
+            terrain.assignment_cube_level(),
+        ) {
+            terrain.set_assignment(cube, Some(default));
+        }
+    }
+
     pub fn mesher(&self, radius: i128) -> WorldMesher {
         self.mesher_seeing(radius, ViewChannels::new(self.material, None, None))
     }
 
     pub fn mesher_seeing(&self, radius: i128, channels: ViewChannels) -> WorldMesher {
+        self.mesher_of(radius, 3, channels)
+    }
+
+    /// A mesher with `workers` threads (`mesher` has three).
+    pub fn mesher_with_workers(&self, radius: i128, workers: usize) -> WorldMesher {
+        self.mesher_of(
+            radius,
+            workers,
+            ViewChannels::new(self.material, None, None),
+        )
+    }
+
+    fn mesher_of(&self, radius: i128, workers: usize, channels: ViewChannels) -> WorldMesher {
         // Air is see-through; every other block of the fixtures is an opaque cube.
         let mut opaque = vec![true; 16];
         opaque[self.air as usize] = false;
         WorldMesher::new(
             ViewSettings {
                 view_radius_bricks: radius,
-                worker_count: 3,
+                worker_count: workers,
             },
             channels,
             Arc::new(BlockTable::of_cubes(&opaque)),

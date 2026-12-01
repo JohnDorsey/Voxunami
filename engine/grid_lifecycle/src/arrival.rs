@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use grid_bodies::collision::{BlockCollisions, GeneratedHull, ShipHull, SolidAt};
+use grid_bodies::collision::{BlockCollisions, GeneratedHull, LastBrick, ShipHull, SolidAt};
 use physics::Collision;
 use server::{GridView, ServerWorld};
 use voxel_grid::{ChannelIndex, Grid};
@@ -276,6 +276,7 @@ impl<'a> Obstacles<'a> {
                 orientation_channel: self.orientation_channel,
                 air: self.air,
                 collisions: self.collisions,
+                last: LastBrick::default(),
             }
             .solid_at(here)
             .then(|| (grid, voxel_of(local)))
@@ -413,6 +414,7 @@ mod tests {
             grid.set(block, VoxelCoordinate::new(x, y, z), STONE);
         }
         let ship = MovingGrid {
+            hull: None,
             level: LevelIndex::MAIN,
             pose: GridPose::identity(),
             linear_velocity: [0.0; 3],

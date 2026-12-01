@@ -7,7 +7,7 @@ use voxel_grid::Grid;
 use voxel_space::{GridId, VoxelCoordinate, WorldPosition};
 use world_view::{RayHit, ShipTerrainMesher, SurfaceRayHit, cast_ray, cast_surface};
 
-use super::Session;
+use super::{Session, ViewMode};
 use crate::definition::GameDefinition;
 
 /// What is in a voxel: the block, its state and its orientation (0 where the game has none).
@@ -125,8 +125,12 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
     }
 
     /// The solid voxel under the crosshair, within the game's reach: of the terrain of the level, or of a ship, whichever the ray reaches first. A ship is aimed at by
-    /// turning the ray into the ship's own coordinates.
+    /// turning the ray into the ship's own coordinates. Nothing is aimed at while the picture is not the player's own: a map or a camera that flew off is not where the
+    /// player's hands are.
     pub fn target(&self) -> Option<RayHit> {
+        if self.view_mode() != ViewMode::Body {
+            return None;
+        }
         self.aimed_grids(self.camera.forward().to_array().map(f64::from))
             .filter_map(|aimed| {
                 cast_ray(
@@ -150,6 +154,9 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
     /// As [`Session::target_surface`], along another ray from the camera: `direction` (in the world, not necessarily a unit vector) is where a pointer that is not the
     /// crosshair looks (see [`renderer::Camera::direction_through`]).
     pub fn target_surface_toward(&self, direction: [f64; 3]) -> Option<SurfaceTarget> {
+        if self.view_mode() != ViewMode::Body {
+            return None;
+        }
         let hit = self
             .aimed_grids(direction)
             .filter_map(|aimed| {

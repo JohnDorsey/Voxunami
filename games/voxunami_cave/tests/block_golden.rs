@@ -36,6 +36,8 @@ fn cave_numbers_its_blocks_as_it_always_did() {
             "voxunami_cave:dev_command_seat",
             "voxunami_cave:dev_rocket_engine",
             "voxunami_cave:dev_ball_joint",
+            "voxunami_cave:dev_hinge_joint",
+            "voxunami_cave:dev_axle_joint",
         ]
     );
 }
@@ -103,12 +105,20 @@ fn what_the_block_table_says_of_each_cave_block_is_pinned() {
 /// The lamp's picture (2026-11-13): `lamp.png`, 16 by 16, is now the lamp's texture, so the package is 1,048 bytes longer, 16,073 to 17,121 (1,024 of them the pixels; the other 24 are the picture's name and its entry, worked out by neither of us and not itemised), the lamp's faces are pictures (6 faces by 4 shades: 24 more materials, 319 to 343 colours) and every block after it has faces numbered 24 higher.
 /// The placeholder specular pictures (2026-11-13): `lamp_s.png` and `leaves_s.png`, 16 by 16 of four bytes each, so the package is 2,048 bytes longer, 17,121 to 19,169 (predicted before
 /// the run, and seen: the flag byte of each picture was there already); the table is the same (a companion makes no material), and the hash moved.
+/// The dev hinge joint (2026-11-25, `decisions/joints-and-cars.md`): the engine declares `engine:hinge_face` and Cave has one block more, which is a placeable item. The package is 19,169 bytes before and 19,619 now (+450:
+/// the declaration and the block with its entry, measured; the stream of `golden_session.rs` is 480 longer, the other 30 being the item). Every old block's face numbers moved, as they did for the ball joint: the new block's colour
+/// takes a place after the blocks' (the fire's state colours, the seat's brown, the engine's red and the ball's blue are one more), and its green end and orange line faces two places after the faces' own colours (every picture's
+/// face is three more: 31 to 34 for the stone's); so the old blocks' lines have other digests, and the palette is 346 colours where it was 343.
+/// The dev axle joint (2026-11-25): Cave has one block more, and the property `engine:hinge_face` became `engine:joint_line_face` with a new doc line, as it serves axles too. The package is 19,619 bytes before and 19,845 now
+/// (+226: 24 for the property, as 2048's and Eels' show, and 202 for the block with its entry). Face numbers moved again by the new block's colour and its purple end.
 /// The leaves' specular picture painted again (owner, 2026-11-18, with VirtualAtlas: 31 pixels have a reflectance of 30 now, the green byte): the same length, 19,169, and the hash moved to
 /// 4_612_593_762_799_626_470. Checked: with the owner's other pictures and the old `leaves_s.png` the old hash came back, so that file alone moved it (the new `_n` and `_s` files of the
 /// owner's are not in the package: the plugin lists the pictures it carries).
 /// The owner's five companions are in the package (2026-11-18: `grass_n`, `stone_n`, `leaves_n`, `dirt_s`, `stone_s`): 5 pictures of 16 by 16 of four bytes, so exactly 5,120 bytes longer (predicted
 /// before the run, and seen), 19,169 to 24,289; the table is the same, and the hash moved to 8_706_316_493_947_038_325.
-const PINNED_PACKAGE: (usize, u64) = (24289, 8_706_316_493_947_038_325);
+/// `main` merged into the materials branch (2026-11-30): the lengths add, 19,169 + 5,120 (the owner's pictures) + 676 (the hinge and axle joints) = 24,965 (predicted before the run, and seen). In the table the lines of blocks 0 to 13 are the branch's to the byte; the hinge's and the axle's
+/// colours of their ends and lines are at 4,425 and on, as the branch numbers them, in the pattern `main` had them in (the palette is 3 more, 4,425 to 4,428).
+const PINNED_PACKAGE: (usize, u64) = (24965, 14_847_884_569_308_049_585);
 
 /// What moved on 2026-11-09 (the dev ball joint, `docs/decisions/joints-and-cars.md`, step 2), and what did not. Every line has `joint none` or `joint PositiveY` after the docking face (the
 /// word `joint` is new, so every line is longer), and the new block is line 13. **Behaviour digests and face numbers moved for the old blocks, and the control says why:** with the new block
@@ -136,5 +146,7 @@ const PINNED_TABLE: &[&str] = &[
     "11 voxunami_cave:dev_command_seat: colour #2b3638, 1 states, state 0 faces [11 4422 4422 11 11 11], front PositiveX, axis none, docking none, joint none, placement FrontToPlayer(PositiveX), behaviour 9fe251e11f6151af",
     "12 voxunami_cave:dev_rocket_engine: colour #2b3638, 1 states, state 0 faces [12 12 12 4423 12 12], front none, axis PositiveY, docking none, joint none, placement AlongPlacedFace(PositiveY), behaviour d1dbafe285c44933",
     "13 voxunami_cave:dev_ball_joint: colour #2b3638, 1 states, state 0 faces [13 13 13 4424 13 13], front none, axis PositiveY, docking none, joint PositiveY, placement AlongPlacedFace(PositiveY), behaviour 3efd07314ddee494",
-    "palette: 4425 colours, digest 02565cce86b09003, pictures 312 on it, digest babe685f80eb4ad5",
+    "14 voxunami_cave:dev_hinge_joint: colour #363026, 1 states, state 0 faces [4425 4425 14 4426 14 14], front PositiveX, axis PositiveY, docking none, joint PositiveY, line PositiveX, placement AlongPlacedFaceFacingPlayer { axis: PositiveY, front: PositiveX }, behaviour d393ea4dd6479f6c",
+    "15 voxunami_cave:dev_axle_joint: colour #262e3d, 1 states, state 0 faces [15 15 15 4427 15 15], front none, axis PositiveY, docking none, joint PositiveY, line PositiveY, placement AlongPlacedFace(PositiveY), behaviour 51a5ece32abf6cf8",
+    "palette: 4428 colours, digest 170cd56186ccf3a6, pictures 312 on it, digest bdc04800b4735545",
 ];

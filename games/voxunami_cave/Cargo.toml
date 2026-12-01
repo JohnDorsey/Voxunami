@@ -12,6 +12,7 @@ binary_codec.workspace = true
 blake3 = { version = "1", features = ["pure"] }
 block_models.workspace = true
 coarse_cells.workspace = true
+coarse_streaming.workspace = true
 content_registry.workspace = true
 data_packs.workspace = true
 game_shell.workspace = true

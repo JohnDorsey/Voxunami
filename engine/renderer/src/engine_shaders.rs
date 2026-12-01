@@ -44,6 +44,8 @@ engine_shader_parts! {
     relief_parallax_occlusion => "relief_parallax_occlusion.wgsl",
     contact_on => "contact_on.wgsl",
     contact_off => "contact_off.wgsl",
+    contact_none => "contact_none.wgsl",
+    volume_table => "volume_table.wgsl",
     shapes_on => "shapes_on.wgsl",
     shapes_off => "shapes_off.wgsl",
     windows_on => "windows_on.wgsl",

@@ -307,6 +307,13 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// The engine declares one more block property, `engine:joint_face` (the dev ball joint, 2026-11-09): every game's package carries the declaration, 198 bytes (measured in Cave's package, then predicted for this one
 /// and seen: 3,172 to 3,370 in `block_golden.rs`), and the stream is 198 bytes longer, 58,770 to 58,968, the welcome being the only place the package is in it. The saved world is the same to the hash (15_563_235_043_056_448_435),
 /// as predicted: nothing is saved that was not.
+/// A ship may be told of as far away (2026-11-17; protocol 12): the stream's hash moved to 1_716_639_404_753_635_118 and nothing else did (the length and the saved world are the same: the version in the welcome is the only byte that
+/// changed). With the version put back to 11 the old hash, 3_770_636_189_421_880_079, came back.
+/// Free regions in an interest (2026-11-23; protocol 13): the stream is 1 byte longer (58,968 to 58,969: the count of free regions in each of its 1 `InterestChanged`), its hash moved to 13_621_063_276_189_007_546 for that and for the
+/// version in the welcome, and the saved world's did not. Checked by taking the stream apart: with the count taken out of those frames and the welcome's version put back to 12, the old hash, 1_716_639_404_753_635_118, and the old length came back.
+/// The declaration of `engine:hinge_face` (the dev hinge joint, 2026-11-25): the welcome carries the package, which is 210 bytes longer (`block_golden.rs`), so the stream is 210 longer, 58,969 to 59,179 (predicted as the
+/// package's growth before the run, and seen); the saved world's hash did not move. Windows only.
+/// `engine:joint_line_face` (2026-11-25): the package in the welcome is 24 bytes longer, so is the stream; the saved world did not move. Windows only.
 // A replaced package (2026-11-16; protocol 12): the stream hash changed once, for the protocol version in the welcome (12, was 11); the length and the saved world did not,
 // and with the version put back to 11 the old hash, 1_716_639_404_753_635_118, came back.
 // Packs a client keeps as files (2026-11-22; protocol 13): the stream hash changed once, for the protocol version in the welcome (13, was 12); the length and the saved world did not,
@@ -315,4 +322,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // and with the version put back to 13 the old hash, 10_928_414_660_542_349_572, came back.
 // Pack hashes are BLAKE3 (2026-11-26; protocol 15): the stream hash changed once, for the protocol version in the welcome (15, was 14); the length and the saved world did not,
 // and the old stream hash, 4_395_887_580_573_967_503, passed with the new hashes while the version was still 14.
-const PINNED: (u64, usize, u64) = (802_286_643_955_896_821, 58_968, 15_563_235_043_056_448_435);
+// `main` merged into the materials branch (2026-11-30; protocol 16): the length and the saved world are main's, and the stream's hash changed for the version in the welcome. Checked: with the version put back to 13, main's pins passed.
+const PINNED: (u64, usize, u64) = (
+    14_262_438_525_781_768_713,
+    59_203,
+    15_563_235_043_056_448_435,
+);

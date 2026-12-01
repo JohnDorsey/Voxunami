@@ -22,7 +22,9 @@ use crate::block_properties;
 use crate::frame_terms::{cross, frame_motion, pull_in_a_frame};
 use block_models::SharedBlockTable;
 use game_shell::PlayerPose;
-use grid_bodies::collision::{BlockCollisions, GeneratedHull, ShipHull, ShipSource, WorldTerrain};
+use grid_bodies::collision::{
+    BlockCollisions, GeneratedHull, LastBrick, ShipHull, ShipSource, WorldTerrain,
+};
 use physics::{CharacterBody, CharacterSettings, ForeignGrid, MoveInput};
 use protocol::ClientId;
 use server::ServerWorld;
@@ -229,6 +231,7 @@ impl Blocks {
                 orientation_channel: Some(self.orientation_channel),
                 air: self.air,
                 collisions: &self.collisions,
+                last: LastBrick::default(),
             })
         } else {
             ShipSource::Stored(self.hull(ship))
@@ -245,6 +248,7 @@ impl Blocks {
             orientation_channel: Some(self.orientation_channel),
             air: self.air,
             collisions: &self.collisions,
+            last: LastBrick::default(),
         }
     }
 }
@@ -450,9 +454,14 @@ impl Movement {
             .map(|player| player.body.eye_position())
     }
 
-    /// Tells the bodies that the blocks in a brick of a grid (a level's root grid or a ship) changed.
-    pub fn brick_changed(&mut self, grid: GridId, brick: BrickCoordinate) {
-        self.changed.insert((grid, brick));
+    /// Tells the bodies that the block in a voxel of a grid (a level's root grid or a ship) changed: the colliders of its brick are made again, and so are those of
+    /// the brick across each face of it that the voxel is on (they are made from the voxels across that face).
+    pub fn voxel_changed(&mut self, grid: GridId, voxel: voxel_space::VoxelCoordinate) {
+        self.changed.extend(
+            physics::bricks_whose_colliders_read(voxel)
+                .into_iter()
+                .map(|brick| (grid, brick)),
+        );
     }
 
     /// One tick: every body takes its steps, in the order of the players' ids, in the frame the player's record says they are in now

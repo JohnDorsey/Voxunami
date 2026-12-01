@@ -6,9 +6,11 @@
 //! taken in **groups**: a cube and the cubes of the other set that it overlaps (they are its halves, or its quarters, or the cube that holds it) change together,
 //! and only when every cube that comes in is ready.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 
 use region_octree::BrickCube;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Cubes that go and cubes that come, which are to change in one frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,31 +28,102 @@ fn order(cube: &BrickCube) -> (std::cmp::Reverse<u8>, [i128; 3]) {
     )
 }
 
-/// The cube of `set` that holds `cube` (and is not it), if there is one. Cubes of a set do not overlap, so there is at most one.
-fn holder(cube: BrickCube, set: &HashSet<BrickCube>, highest_level: u8) -> Option<BrickCube> {
-    (cube.level() + 1..=highest_level)
-        .map(|level| BrickCube::containing(cube.origin(), level))
-        .find(|candidate| set.contains(candidate))
+/// The cube of `set` that holds a cube (and is not it), if there is one, asked of many cubes: cubes of a set do not overlap, so there is at most one. The answers for the
+/// cubes above the ones asked are kept, since the cubes asked are mostly sisters and cousins that share them: a planning of a big change asks of tens of thousands.
+struct Holders<'a> {
+    set: &'a FxHashSet<BrickCube>,
+    highest_level: u8,
+    /// For a cube above one asked: what holds the cubes inside it, itself included.
+    known: FxHashMap<BrickCube, Option<BrickCube>>,
+}
+
+impl<'a> Holders<'a> {
+    fn of_set(set: &'a FxHashSet<BrickCube>) -> Self {
+        Self {
+            set,
+            highest_level: set.iter().map(|cube| cube.level()).max().unwrap_or(0),
+            known: FxHashMap::default(),
+        }
+    }
+
+    fn holder(&mut self, cube: BrickCube) -> Option<BrickCube> {
+        if cube.level() >= self.highest_level {
+            return None;
+        }
+        let parent = BrickCube::containing(cube.origin(), cube.level() + 1);
+        if let Some(&held) = self.known.get(&parent) {
+            return held;
+        }
+        let held = if self.set.contains(&parent) {
+            Some(parent)
+        } else {
+            self.holder(parent)
+        };
+        self.known.insert(parent, held);
+        held
+    }
 }
 
 /// The changes that can be made now, from what is `shown` to what is `wanted`: the groups whose cubes that come are all `ready`, and the cubes that go and
 /// have nothing coming (they are out of what is wanted). Biggest first. Neither set has two cubes that overlap, and after the changes `shown` has none either,
 /// and every brick that was covered by a shown cube and is covered by a wanted one is covered still (by the cube that was shown, or by the ones that replaced it).
-pub fn plan_swaps(
-    shown: &HashSet<BrickCube>,
-    wanted: &HashSet<BrickCube>,
+pub fn plan_swaps<S: BuildHasher>(
+    shown: &HashSet<BrickCube, S>,
+    wanted: &HashSet<BrickCube, S>,
     ready: impl Fn(BrickCube) -> bool,
 ) -> Vec<Swap> {
-    let going: HashSet<BrickCube> = shown.difference(wanted).copied().collect();
-    let coming: HashSet<BrickCube> = wanted.difference(shown).copied().collect();
-    let highest = |set: &HashSet<BrickCube>| set.iter().map(|cube| cube.level()).max().unwrap_or(0);
-    let (highest_going, highest_coming) = (highest(&going), highest(&coming));
+    let (going, coming) = differences(shown, wanted);
+    swaps_between(&going, &held_by(&coming, &going), &coming, ready)
+}
+
+/// What is shown and not wanted, and what is wanted and not shown.
+fn differences<S: BuildHasher>(
+    shown: &HashSet<BrickCube, S>,
+    wanted: &HashSet<BrickCube, S>,
+) -> (FxHashSet<BrickCube>, FxHashSet<BrickCube>) {
+    (
+        shown.difference(wanted).copied().collect(),
+        wanted.difference(shown).copied().collect(),
+    )
+}
+
+/// Each cube of `coming` with the cube of `going` that holds it, if one does.
+fn held_by(
+    coming: &FxHashSet<BrickCube>,
+    going: &FxHashSet<BrickCube>,
+) -> Vec<(BrickCube, Option<BrickCube>)> {
+    let mut among_going = Holders::of_set(going);
+    coming
+        .iter()
+        .map(|&cube| (cube, among_going.holder(cube)))
+        .collect()
+}
+
+/// [`plan_swaps`], of the differences; `held` is [`held_by`] of `coming` and `going`.
+fn swaps_between(
+    going: &FxHashSet<BrickCube>,
+    held: &[(BrickCube, Option<BrickCube>)],
+    coming: &FxHashSet<BrickCube>,
+    ready: impl Fn(BrickCube) -> bool,
+) -> Vec<Swap> {
+    let mut among_coming = Holders::of_set(coming);
 
     // A group is named by its biggest cube. A cube that something in the other set holds is in that cube's group, and one that nothing holds is the name of
-    // its own (and of the cubes it holds, if it holds any).
-    let mut groups: HashMap<BrickCube, Swap> = HashMap::new();
-    for &cube in &going {
-        let name = holder(cube, &coming, highest_coming).unwrap_or(cube);
+    // its own (and of the cubes it holds, if it holds any). A group with a cube that comes and is not ready waits: such groups are found first, so that nothing is gathered
+    // of them (while a world loads that is nearly all of them).
+    let mut waiting: FxHashSet<BrickCube> = FxHashSet::default();
+    for &(cube, holder) in held {
+        let name = holder.unwrap_or(cube);
+        if !waiting.contains(&name) && !ready(cube) {
+            waiting.insert(name);
+        }
+    }
+    let mut groups: FxHashMap<BrickCube, Swap> = FxHashMap::default();
+    for &cube in going {
+        let name = among_coming.holder(cube).unwrap_or(cube);
+        if waiting.contains(&name) {
+            continue;
+        }
         groups
             .entry(name)
             .or_insert_with(|| Swap {
@@ -60,8 +133,11 @@ pub fn plan_swaps(
             .remove
             .push(cube);
     }
-    for &cube in &coming {
-        let name = holder(cube, &going, highest_going).unwrap_or(cube);
+    for &(cube, holder) in held {
+        let name = holder.unwrap_or(cube);
+        if waiting.contains(&name) {
+            continue;
+        }
         groups
             .entry(name)
             .or_insert_with(|| Swap {
@@ -72,10 +148,7 @@ pub fn plan_swaps(
             .push(cube);
     }
 
-    let mut chosen: Vec<(BrickCube, Swap)> = groups
-        .into_iter()
-        .filter(|(_, swap)| swap.add.iter().all(|&cube| ready(cube)))
-        .collect();
+    let mut chosen: Vec<(BrickCube, Swap)> = groups.into_iter().collect();
     chosen.sort_by_key(|(name, _)| order(name));
     chosen
         .into_iter()
@@ -86,6 +159,126 @@ pub fn plan_swaps(
         })
         .collect()
 }
+
+/// A cube that is shown and is not wanted, and the cubes that are wanted and not shown inside it: what it is to be replaced by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refinement {
+    pub going: BrickCube,
+    /// Every one is strictly inside `going`, and they are in the order cubes are put in (the biggest first).
+    pub coming: Vec<BrickCube>,
+}
+
+/// The refinements from what is `shown` to what is `wanted`, the biggest cube that goes first: the cubes that go with something wanted inside them. (A cube that
+/// something wanted holds is the other way round, a coarsening, and has none of this: the one cube that comes is ready or it is not.)
+pub fn refinements<S: BuildHasher>(
+    shown: &HashSet<BrickCube, S>,
+    wanted: &HashSet<BrickCube, S>,
+) -> Vec<Refinement> {
+    let (going, coming) = differences(shown, wanted);
+    refinements_between(&held_by(&coming, &going))
+}
+
+/// [`refinements`], of the differences, given [`held_by`] of what comes and what goes.
+fn refinements_between(held: &[(BrickCube, Option<BrickCube>)]) -> Vec<Refinement> {
+    let mut found: FxHashMap<BrickCube, Vec<BrickCube>> = FxHashMap::default();
+    for &(cube, holder) in held {
+        if let Some(holder) = holder {
+            found.entry(holder).or_default().push(cube);
+        }
+    }
+    let mut found: Vec<Refinement> = found
+        .into_iter()
+        .map(|(going, mut coming)| {
+            coming.sort_by_key(order);
+            Refinement { going, coming }
+        })
+        .collect();
+    found.sort_by_key(|refinement| order(&refinement.going));
+    found
+}
+
+/// The cubes that stand between a cube that goes and the cubes that replace it, when those are more than a level finer: for each cube that comes **and is not
+/// `ready`**, its ancestors that are finer than the cube that goes. None of them is wanted (nothing that is wanted holds something that is wanted). They are what is made
+/// so that the cube that goes can be replaced a level at a time ([`plan_progressive_swaps`]): a cube that comes and is ready needs nothing between, since it is shown as it
+/// is when what holds it is replaced, so that when nearly all of what comes is ready already (held pictures) only what holds the rest is made. In the order cubes are put in.
+pub fn intermediate_cubes(
+    refinements: &[Refinement],
+    ready: impl Fn(BrickCube) -> bool,
+) -> Vec<BrickCube> {
+    let mut found: FxHashSet<BrickCube> = FxHashSet::default();
+    for refinement in refinements {
+        for coming in refinement.coming.iter().filter(|coming| !ready(**coming)) {
+            for level in coming.level() + 1..refinement.going.level() {
+                found.insert(BrickCube::containing(coming.origin(), level));
+            }
+        }
+    }
+    let mut found: Vec<BrickCube> = found.into_iter().collect();
+    found.sort_by_key(order);
+    found
+}
+
+/// [`plan_swaps`], and besides it the first step of the swaps that cannot be made yet: a cube that goes and has cubes coming that are more than a level finer is
+/// replaced, when it can be, by what is ready of what comes and the cubes that cover the rest. Each half of it that holds a cube that comes is replaced by the cubes that
+/// come in it if **all** of those are ready (the nodes that are held, in a view that has come back), and otherwise by the half itself, which is a cube of
+/// [`intermediate_cubes`] and has to be ready; the whole is a swap only if every cube that comes in is ready. So what is on the screen is never more than a level
+/// coarser than what has been built, a node does not wait for the whole of what replaces it, and **what is ready is not made to wait for what is not**: the swap puts up
+/// everything that is ready at once and keeps a coarser cover over the rest. The next call takes the next step, from the halves that cover. Cubes that come that are not
+/// wanted are only these.
+pub fn plan_progressive_swaps<S: BuildHasher>(
+    shown: &HashSet<BrickCube, S>,
+    wanted: &HashSet<BrickCube, S>,
+    ready: impl Fn(BrickCube) -> bool,
+) -> Vec<Swap> {
+    let (going, coming) = differences(shown, wanted);
+    let held = held_by(&coming, &going);
+    let mut swaps = swaps_between(&going, &held, &coming, &ready);
+    let changed: FxHashSet<BrickCube> = swaps
+        .iter()
+        .flat_map(|swap| swap.remove.iter().copied())
+        .collect();
+    for refinement in refinements_between(&held) {
+        let level = refinement.going.level();
+        let steps_between = refinement
+            .coming
+            .iter()
+            .any(|cube| cube.level() + 1 < level);
+        if level < 2 || !steps_between || changed.contains(&refinement.going) {
+            continue;
+        }
+        // What comes, by the half of the cube that goes that holds it.
+        let mut by_half: FxHashMap<BrickCube, Vec<BrickCube>> = FxHashMap::default();
+        for &cube in &refinement.coming {
+            by_half
+                .entry(BrickCube::containing(cube.origin(), level - 1))
+                .or_default()
+                .push(cube);
+        }
+        let mut add: Vec<BrickCube> = Vec::new();
+        let mut possible = true;
+        for (half, coming) in by_half {
+            if coming.iter().all(|&cube| ready(cube)) {
+                add.extend(coming);
+            } else if ready(half) {
+                add.push(half);
+            } else {
+                possible = false;
+                break;
+            }
+        }
+        if possible {
+            add.sort_by_key(order);
+            swaps.push(Swap {
+                remove: vec![refinement.going],
+                add,
+            });
+        }
+    }
+    swaps
+}
+
+#[cfg(test)]
+mod reference;
 
 #[cfg(test)]
 mod tests {
@@ -329,6 +522,48 @@ mod tests {
             if ready_share == 100 {
                 prop_assert_eq!(&after, &wanted);
             }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn the_plans_are_those_of_the_planner_as_it_was_to_the_order_of_every_list(
+            level in 1u8..=5,
+            shown_seed in 1u64..u64::MAX,
+            wanted_seed in 1u64..u64::MAX,
+            shown_splits in 5u64..90,
+            wanted_splits in 5u64..90,
+            kept_share in prop_oneof![Just(100u64), 30u64..100],
+            ready_seed in 0u64..1000,
+            ready_share in prop_oneof![Just(0u64), Just(100u64), 0u64..=100, 90u64..=100],
+        ) {
+            let chosen = |cube: &BrickCube, seed: u64, share: u64| {
+                let origin = cube.origin();
+                let mixed = (origin.x() * 13 + origin.y() * 29 + origin.z() * 3 + i128::from(cube.level()) * 7
+                    + i128::from(seed)).unsigned_abs();
+                mixed % 100 < u128::from(share)
+            };
+            // The two tilings, some cubes of each left out so that they cover different places.
+            let part = |seed: u64, splits: u64, salt: u64| -> HashSet<BrickCube> {
+                tiling(level, seed, splits)
+                    .into_iter()
+                    .filter(|cube| chosen(cube, salt, kept_share))
+                    .collect()
+            };
+            let shown = part(shown_seed, shown_splits, 1);
+            let wanted = part(wanted_seed, wanted_splits, 2);
+            let ready = |cube: BrickCube| chosen(&cube, ready_seed, ready_share);
+            prop_assert_eq!(
+                plan_swaps(&shown, &wanted, ready),
+                reference::plan_swaps(&shown, &wanted, ready)
+            );
+            prop_assert_eq!(refinements(&shown, &wanted), reference::refinements(&shown, &wanted));
+            prop_assert_eq!(
+                plan_progressive_swaps(&shown, &wanted, ready),
+                reference::plan_progressive_swaps(&shown, &wanted, ready)
+            );
         }
     }
 }

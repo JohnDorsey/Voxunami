@@ -5,7 +5,9 @@ use std::path::Path;
 
 use block_models::BlockTable;
 use data_packs::Tile;
-use renderer::{Atmosphere, Avatar, Camera, OverlayRect, PictureSize, ShaderPack, VoxelRenderer};
+use renderer::{
+    Atmosphere, Avatar, Camera, HeldMesh, OverlayRect, PictureSize, ShaderPack, VoxelRenderer,
+};
 use transport::Connection;
 use voxel_space::WorldPosition;
 use world_view::{MeshUpdate, OccupancyChange};
@@ -364,6 +366,11 @@ pub fn lit_atmosphere<C: Connection, G: GameDefinition>(
         session.fog_radius_bricks(),
         session.settings().ambient_light,
     );
+    // (A map without perspective has no fog: its whole box is as clear at the far end as at the near one.)
+    if let renderer::Projection::Orthographic { depth, .. } = session.drawn_camera().projection {
+        lit.fog_start = depth * 2.0;
+        lit.fog_end = depth * 2.0 + 1.0;
+    }
     let Some(sun) = session.sun_view() else {
         return (lit, Vec::new());
     };
@@ -434,6 +441,46 @@ pub fn apply_updates(renderer: &mut VoxelRenderer, updates: Vec<MeshUpdate>) {
             }
             MeshUpdate::RemoveGridCoarse { grid, cube } => {
                 renderer.remove_grid_coarse_node(grid, cube);
+            }
+            MeshUpdate::UploadHiddenCoarse { cube, mesh } => {
+                renderer.upload_hidden_mesh(HeldMesh::Node(cube), &mesh);
+            }
+            MeshUpdate::UploadHiddenGridCoarse { grid, cube, mesh } => {
+                renderer.upload_hidden_mesh(HeldMesh::GridNode(grid, cube), &mesh);
+            }
+            MeshUpdate::HideCoarse(cube) => {
+                renderer.hide_mesh(HeldMesh::Node(cube));
+            }
+            MeshUpdate::ShowCoarse(cube) => {
+                renderer.show_mesh(HeldMesh::Node(cube));
+            }
+            MeshUpdate::HideGridCoarse { grid, cube } => {
+                renderer.hide_mesh(HeldMesh::GridNode(grid, cube));
+            }
+            MeshUpdate::ShowGridCoarse { grid, cube } => {
+                renderer.show_mesh(HeldMesh::GridNode(grid, cube));
+            }
+            MeshUpdate::UploadHiddenBrick { coordinate, mesh } => {
+                renderer.upload_hidden_mesh(HeldMesh::Brick(coordinate), &mesh);
+            }
+            MeshUpdate::UploadHiddenGridBrick {
+                grid,
+                coordinate,
+                mesh,
+            } => {
+                renderer.upload_hidden_mesh(HeldMesh::GridBrick(grid, coordinate), &mesh);
+            }
+            MeshUpdate::HideBrick(coordinate) => {
+                renderer.hide_mesh(HeldMesh::Brick(coordinate));
+            }
+            MeshUpdate::ShowBrick(coordinate) => {
+                renderer.show_mesh(HeldMesh::Brick(coordinate));
+            }
+            MeshUpdate::HideGridBrick { grid, coordinate } => {
+                renderer.hide_mesh(HeldMesh::GridBrick(grid, coordinate));
+            }
+            MeshUpdate::ShowGridBrick { grid, coordinate } => {
+                renderer.show_mesh(HeldMesh::GridBrick(grid, coordinate));
             }
         }
     }

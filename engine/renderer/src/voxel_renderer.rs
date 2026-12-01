@@ -12,7 +12,8 @@ use voxel_meshing::{
     PackedQuad, mesh_brick,
 };
 use voxel_space::{
-    BRICK_VOXEL_COUNT, BrickCoordinate, GridId, GridPose, LocalVoxelIndex, WorldPosition,
+    BRICK_VOXEL_COUNT, BrickCoordinate, GridId, GridPose, LocalVoxelIndex, Orientation,
+    WorldPosition,
 };
 use wgpu::util::DeviceExt;
 
@@ -20,11 +21,12 @@ use crate::block_textures::{
     BlockTextures, PictureSize, PictureWrite, PictureWriteError, has_relief, relief_of,
     words_with_relief_flags,
 };
-use crate::camera::{Camera, Frustum};
+use crate::camera::{Camera, Frustum, Projection};
 use crate::contact_volume::{ContactGpu, WindowUniform, WindowsUniform};
 use crate::crosshair::Crosshair;
 use crate::engine_shaders::{EngineShaderError, EngineShaderTexts};
 use crate::graphics_context::GraphicsContext;
+use crate::mesh_store::MeshStore;
 use crate::occupancy_volume::{
     MAXIMUM_WINDOWS, SLOT_BYTES, Volume, VolumeKey, VolumeStatistics, WINDOW_BRICKS, WINDOW_ENTRIES,
 };
@@ -116,6 +118,78 @@ pub struct Avatar {
 /// Radius of a sphere around an entity's box, for culling.
 const ENTITY_BOX_BOUNDING_RADIUS: f32 = 1.0;
 
+/// What an entity that is drawn as a thing without a model is shaped like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EntityShape {
+    /// A box of the size the [`EntityBox`] says.
+    #[default]
+    Box,
+    /// A ball of half a voxel across (the ball of a joint), made of boxes as the world is: a cross of four, with a flat top and bottom, the size being ignored.
+    Ball,
+    /// A cylinder of half a voxel across and half a voxel long (the cylinder of a hinge), made of boxes as the world is, with its length along its own x axis (turned as the box's
+    /// [`EntityBox::orientation`] says), the size being ignored.
+    Cylinder,
+}
+
+/// The boxes that a ball is made of, in eighths of a voxel in a cell of eight, about its middle: a plus of two boxes that is four across and two high, and a cap on it and under it that is two across
+/// and one high (so it is four eighths, half a voxel, across and high, and has no corners).
+pub(crate) fn ball_boxes() -> [ShapeBox; 4] {
+    [
+        ShapeBox {
+            min: [2, 3, 3],
+            max: [6, 5, 5],
+        },
+        ShapeBox {
+            min: [3, 3, 2],
+            max: [5, 5, 6],
+        },
+        ShapeBox {
+            min: [3, 2, 3],
+            max: [5, 3, 5],
+        },
+        ShapeBox {
+            min: [3, 5, 3],
+            max: [5, 6, 5],
+        },
+    ]
+}
+
+/// The boxes that a cylinder is made of, in eighths of a voxel in a cell of eight, about its middle: the round of the ball's plus (two boxes, four across and two thick, crossing) four long, along x. Seen
+/// from the end it is the ball's cross (12 of 16 cells), and from the side a whole square of 16.
+pub(crate) fn cylinder_boxes() -> [ShapeBox; 2] {
+    [
+        ShapeBox {
+            min: [2, 2, 3],
+            max: [6, 6, 5],
+        },
+        ShapeBox {
+            min: [2, 3, 2],
+            max: [6, 5, 6],
+        },
+    ]
+}
+
+/// Where the corner of the mesh of an entity's box is to be put, and how the mesh is turned, for the middle of its voxel to be at `relative` (from the camera) with the turn `orientation`: the
+/// mesh is a voxel in the middle of a brick, turned about that voxel's middle, so the corner is where the turned middle is not. No turn leaves the box upright in the world, as it always was.
+fn entity_box_corner(relative: Vec3, orientation: Orientation) -> (Vec3, [[f32; 3]; 3]) {
+    let eye = Vec3::splat(f32::from(AVATAR_EYE_VOXEL) + 0.5);
+    if orientation == Orientation::IDENTITY {
+        return (relative - eye, NO_TURN);
+    }
+    let turn = GridPose::new(
+        WorldPosition::new(BrickCoordinate::ORIGIN, [0.0; 3]),
+        orientation,
+    )
+    .rotation_matrix()
+    .map(|row| row.map(|entry| entry as f32));
+    let turned_eye = Vec3::new(
+        turn[0][0] * eye.x + turn[0][1] * eye.y + turn[0][2] * eye.z,
+        turn[1][0] * eye.x + turn[1][1] * eye.y + turn[1][2] * eye.z,
+        turn[2][0] * eye.x + turn[2][1] * eye.y + turn[2][2] * eye.z,
+    );
+    (relative - turned_eye, turn)
+}
+
 /// An entity drawn as a box: a thing that is not a player, and has no model yet (an item on the ground).
 /// Boxes are placed like avatars, and made like blocks that do not fill their cell, so their sizes are in
 /// eighths of a voxel.
@@ -124,35 +198,43 @@ pub struct EntityBox {
     /// The middle of the box.
     pub position: WorldPosition,
     /// How big the box is along each axis, in eighths of a voxel. Each is made even and from 2 to 8, so that
-    /// the box can be centred on `position`.
+    /// the box can be centred on `position`. (A ball is of one size, and ignores this.)
     pub size: [u8; 3],
     /// The palette value it is drawn in (the same values the blocks of the world are drawn in); the values
     /// the avatars use are not for boxes.
     pub material: u32,
+    /// What it is shaped like.
+    pub shape: EntityShape,
+    /// How it is turned, about the middle of the box: none for a thing that stands upright in the world (an item, a ball); a cylinder is turned so that its length runs the way it should.
+    pub orientation: Orientation,
 }
 
 impl EntityBox {
-    /// What the box is made of, as the renderer remembers its mesh: the size made even and put from 2 to 8,
-    /// and the material put among the game's.
-    pub(crate) fn key(&self) -> (u32, [u8; 3]) {
+    /// What the box is made of, as the renderer remembers its mesh: the size made even and put from 2 to 8 (a ball's is its own), and the material put among the game's.
+    pub(crate) fn key(&self) -> (u32, [u8; 3], EntityShape) {
         let material = self.material.clamp(1, MAXIMUM_GAME_MATERIALS as u32 - 1);
-        (
-            material,
-            self.size.map(|size| size.clamp(1, 8).div_ceil(2) * 2),
-        )
+        let size = match self.shape {
+            EntityShape::Box => self.size.map(|size| size.clamp(1, 8).div_ceil(2) * 2),
+            EntityShape::Ball | EntityShape::Cylinder => [4; 3],
+        };
+        (material, size, self.shape)
     }
 }
 
 /// The mesh of a box of one material and size: a voxel at the middle of a brick whose shape is a box.
-fn box_mesh(material: u32, size: [u8; 3]) -> PackedBrickMesh {
+fn box_mesh(material: u32, size: [u8; 3], shape: EntityShape) -> PackedBrickMesh {
     let mut values = vec![0u32; BRICK_VOXEL_COUNT];
     let at = LocalVoxelIndex::new(AVATAR_EYE_VOXEL, AVATAR_EYE_VOXEL, AVATAR_EYE_VOXEL);
     values[at.index()] = 1;
     let storage = ChannelStorage::from_values(&values);
-    let shape = Shape::from_boxes(&[ShapeBox {
-        min: size.map(|size| (8 - size) / 2),
-        max: size.map(|size| (8 + size) / 2),
-    }]);
+    let shape = match shape {
+        EntityShape::Box => Shape::from_boxes(&[ShapeBox {
+            min: size.map(|size| (8 - size) / 2),
+            max: size.map(|size| (8 + size) / 2),
+        }]),
+        EntityShape::Ball => Shape::from_boxes(&ball_boxes()),
+        EntityShape::Cylinder => Shape::from_boxes(&cylinder_boxes()),
+    };
     let solid = BlockDefinition::cube([0.5; 3]).with_shapes(vec![shape]);
     let air = BlockDefinition::air();
     let definitions: Vec<Option<&BlockDefinition>> = vec![Some(&air), Some(&solid)];
@@ -405,8 +487,8 @@ pub struct RenderStatistics {
     pub shadow_casters_drawn: usize,
     /// How many cascades of the sky's maps (the terrain seen from straight above, for [`Atmosphere::sky_light_under_cover`]) were drawn again this frame.
     pub sky_cascades_drawn: usize,
-    /// How many windows of voxels that block the sun the faces were traced in this frame (0: the picture was drawn with the shader that has no walk of the sun's ray, which is
-    /// the case while no voxel that blocks the sun was told of, and while there are no shadows).
+    /// How many windows of voxels that block the sun the faces were walked in this frame (0: the picture was drawn with the shader that has no walk of the sun's ray, which is
+    /// the case while no voxel that blocks the sun was told of, and while there are no shadows; the faces are shaded at their corners all the same where some voxel was told of).
     pub traced_windows: usize,
     /// Whether the walk was the one that goes through the eighths of voxels that block the sun in part (some brick has such voxels), which is a shader of its own and slower.
     pub walked_shapes: bool,
@@ -462,7 +544,13 @@ struct FrameUniform {
     /// x: how far from the camera a picture on a face begins to fade into the face's flat colour, y: how far it is gone (0: pictures are not drawn), z: 1 if each pixel of
     /// a picture is wholly in the light or wholly in the shade (`pixelated_place` in `pictures_on.wgsl`), 0 if not.
     pictures: [f32; 4],
+    /// x: how much one level of the shade of the corners of a face darkens it (`SHADE_PER_LEVEL`'s place, [`VoxelRenderer::set_corner_shade`]).
+    shade: [f32; 4],
 }
+
+/// How much a level of the shade of the corners of a face darkens its ambient light, unless [`VoxelRenderer::set_corner_shade`] says another: a fifth, so that the darkest corner
+/// (level 3) keeps two fifths.
+pub const DEFAULT_CORNER_SHADE: f32 = 0.2;
 
 /// A cascade of the shadow map as the shader has it: the matrix from a place relative to the camera to the map, how far from the camera the cascade is looked in,
 /// the width of a texel in voxels, the depth range in voxels and half the width of the map in voxels.
@@ -492,22 +580,23 @@ impl GpuBrick {
 
     /// The ranges of quads on the faces that look away from the sun when the brick is turned by `rotation` (the sun's direction is a unit vector, in the world): what a
     /// shadow map is drawn from. Neighbouring faces' ranges are joined.
-    fn back_faces(
-        faces: &[u32; 7],
-        rotation: &[[f32; 3]; 3],
-        toward_sun: Vec3,
-    ) -> Vec<std::ops::Range<u32>> {
+    fn back_faces(faces: &[u32; 7], rotation: &[[f32; 3]; 3], toward_sun: Vec3) -> FaceRanges {
         Self::faces_where(faces, rotation, toward_sun, |facing| facing < 0.0)
     }
 
     /// The ranges of quads on the faces that look toward `toward_light` (a unit vector, in the world, up for the sky's maps): the highest thing over a column is one of them, and
     /// it is what a sky map is drawn from.
-    fn front_faces(
+    fn front_faces(faces: &[u32; 7], rotation: &[[f32; 3]; 3], toward_light: Vec3) -> FaceRanges {
+        Self::faces_where(faces, rotation, toward_light, |facing| facing > 0.0)
+    }
+
+    /// The ranges of quads on the faces that look back at an orthographic camera that looks along `forward` (or are edge on to it).
+    fn faces_toward_the_eye(
         faces: &[u32; 7],
         rotation: &[[f32; 3]; 3],
-        toward_light: Vec3,
-    ) -> Vec<std::ops::Range<u32>> {
-        Self::faces_where(faces, rotation, toward_light, |facing| facing > 0.0)
+        forward: Vec3,
+    ) -> FaceRanges {
+        Self::faces_where(faces, rotation, forward, |cosine| cosine < EDGE_ON)
     }
 
     /// The ranges of quads on the faces whose normal, turned by `rotation`, has a cosine with `direction` that `wanted` says yes to. Neighbouring faces' ranges are joined.
@@ -516,8 +605,8 @@ impl GpuBrick {
         rotation: &[[f32; 3]; 3],
         direction: Vec3,
         wanted: impl Fn(f32) -> bool,
-    ) -> Vec<std::ops::Range<u32>> {
-        let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
+    ) -> FaceRanges {
+        let mut ranges = FaceRanges::default();
         for face in 0..6 {
             let (axis, sign) = (face / 2, if face % 2 == 1 { 1.0 } else { -1.0 });
             let normal = Vec3::new(rotation[0][axis], rotation[1][axis], rotation[2][axis]) * sign;
@@ -525,10 +614,7 @@ impl GpuBrick {
             if !wanted(normal.dot(direction)) || range.is_empty() {
                 continue;
             }
-            match ranges.last_mut() {
-                Some(last) if last.end == range.start => last.end = range.end,
-                _ => ranges.push(range),
-            }
+            ranges.push_joined(range);
         }
         ranges
     }
@@ -574,7 +660,7 @@ impl GpuBrick {
         faces: &[u32; 7],
         rotation: &[[f32; 3]; 3],
         toward_light: Vec3,
-    ) -> Vec<std::ops::Range<u32>> {
+    ) -> FaceRanges {
         match kind {
             MapKind::Sun => Self::back_faces(faces, rotation, toward_light),
             MapKind::Sky => Self::front_faces(faces, rotation, toward_light),
@@ -591,24 +677,99 @@ impl GpuBrick {
     }
 }
 
-/// Draws the quads of the buffer that is set, in the order of the faces they are on (`faces`): all of them, or (given where the camera is in the cells of the brick) those on
-/// faces that can look at it. Returns how many quads were left out.
-fn draw_quads_facing(
-    pass: &mut wgpu::RenderPass<'_>,
-    faces: &[u32; 7],
-    camera_in_cells: Option<Vec3>,
-) -> usize {
+/// At most three ranges of quads, in order (the faces of a brick are six, and neighbours that are drawn are joined, so there are
+/// never more), kept without an allocation: there are thousands of these a frame.
+#[derive(Clone, Debug, Default)]
+struct FaceRanges {
+    ranges: [std::ops::Range<u32>; 3],
+    count: usize,
+}
+
+impl FaceRanges {
+    /// A range after the ones that are there, joined to the last if it begins where that ends.
+    fn push_joined(&mut self, range: std::ops::Range<u32>) {
+        match self.ranges[..self.count].last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => {
+                self.ranges[self.count] = range;
+                self.count += 1;
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for FaceRanges {
+    type Target = [std::ops::Range<u32>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.ranges[..self.count]
+    }
+}
+
+impl IntoIterator for FaceRanges {
+    type Item = std::ops::Range<u32>;
+    type IntoIter = std::iter::Take<std::array::IntoIter<std::ops::Range<u32>, 3>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.ranges.into_iter().take(self.count)
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<Vec<std::ops::Range<u32>>> for FaceRanges {
+    fn eq(&self, other: &Vec<std::ops::Range<u32>>) -> bool {
+        **self == other[..]
+    }
+}
+
+/// What a face must be able to look at to be drawn.
+#[derive(Clone, Copy)]
+enum SeenFrom {
+    /// Every face is drawn.
+    Anywhere,
+    /// A perspective camera at this place, in the cells of what is drawn.
+    Point(Vec3),
+    /// An orthographic camera looking this way (in the world's axes), at what is turned by `rotation`: it sees the same faces wherever it is.
+    Direction {
+        forward: Vec3,
+        rotation: [[f32; 3]; 3],
+    },
+}
+
+/// How far from edge on a face may be turned from an orthographic camera and still be drawn, as a cosine: what rounding can make of a face that is exactly edge on.
+const EDGE_ON: f32 = 1.0e-4;
+
+/// Draws the quads of the buffer that is set, in the order of the faces they are on (`faces`): those on faces that can be seen from `from`. Returns how many quads were
+/// left out.
+fn draw_quads_facing(pass: &mut wgpu::RenderPass<'_>, faces: &[u32; 7], from: SeenFrom) -> usize {
     let total = faces[6];
-    let Some(camera) = camera_in_cells else {
-        pass.draw(0..6, 0..total);
-        return 0;
-    };
     let mut drawn = 0;
-    GpuBrick::each_range_facing_camera(faces, camera, |range| {
+    let mut draw = |range: std::ops::Range<u32>| {
         drawn += range.len() as u32;
         pass.draw(0..6, range);
-    });
+    };
+    match from {
+        SeenFrom::Anywhere => draw(0..total),
+        SeenFrom::Point(camera) => GpuBrick::each_range_facing_camera(faces, camera, draw),
+        SeenFrom::Direction { forward, rotation } => {
+            GpuBrick::faces_toward_the_eye(faces, &rotation, forward)
+                .into_iter()
+                .for_each(&mut draw);
+        }
+    }
     (total - drawn) as usize
+}
+
+/// What the faces of a thing placed so are seen from: a point, or (`along`, for an orthographic camera) a direction.
+fn seen_from(skip: bool, along: Option<Vec3>, placement: &Placement) -> SeenFrom {
+    match along {
+        _ if !skip => SeenFrom::Anywhere,
+        Some(forward) => SeenFrom::Direction {
+            forward,
+            rotation: placement.rotation,
+        },
+        None => SeenFrom::Point(placement.camera_in_cells()),
+    }
 }
 
 /// Where the things on each face begin, for things in the order of their faces (0 to 5): the number of things before the first of each face, and the total after the last.
@@ -674,14 +835,17 @@ fn node_sphere(corner: Vec3, scale: f32) -> (Vec3, f32) {
     )
 }
 
-/// A brick the renderer holds: one of the terrain, or one of a ship.
+/// Why a mesh a frame walks can be looked up: it was found in the draw list, and nothing changes the lists while a frame is planned.
+const DRAWN: &str = "a mesh the frame walks is in the draw list";
+
+/// A mesh the renderer holds, by what it is the mesh of: a brick of the terrain, a brick of a grid (a ship or a planet), a coarse node of the terrain or of a grid (detail level
+/// 1 or more: cells of `2^n` voxels). It is **drawn** or **hidden** ([`VoxelRenderer::hide_mesh`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum BrickKey {
-    Terrain(BrickCoordinate),
-    Ship(GridId, BrickCoordinate),
-    /// A coarse node of the terrain or of a ship (detail level 1 or more): cells of `2^n` voxels.
-    CoarseTerrain(BrickCube),
-    CoarseShip(GridId, BrickCube),
+pub enum HeldMesh {
+    Brick(BrickCoordinate),
+    GridBrick(GridId, BrickCoordinate),
+    Node(BrickCube),
+    GridNode(GridId, BrickCube),
 }
 
 /// The turn and place of a ship for one frame, as the camera sees it.
@@ -701,9 +865,9 @@ struct VolumeFrame {
 /// What a placement draws: a brick or node the renderer holds, an avatar's mesh, or a box's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MeshKey {
-    Held(BrickKey),
+    Held(HeldMesh),
     Avatar(usize),
-    Box((u32, [u8; 3])),
+    Box((u32, [u8; 3], EntityShape)),
 }
 
 /// What a map is a picture of: everything that casts a shadow seen from the sun (it keeps what is nearest the sun, the backs of things), or the terrain seen from straight above
@@ -849,6 +1013,8 @@ struct SeenFromTheCamera<'a> {
     drawables: &'a [Drawable],
     nearest: f32,
     farthest: f32,
+    /// The corners of the box an orthographic camera sees, relative to it; `None` for a perspective one.
+    seen_box: Option<[Vec3; 8]>,
     frame: u64,
 }
 
@@ -891,6 +1057,56 @@ struct SizedTarget {
     view: wgpu::TextureView,
 }
 
+/// The corners, relative to the camera, of the box that holds what an orthographic camera sees: as wide and high as its picture, and along the way it looks from the nearest to
+/// the farthest of the things seen (`spheres`: the middle relative to the camera and the radius of each), within its near and far planes. `None` for a perspective camera.
+fn box_seen(
+    camera: &Camera,
+    aspect_ratio: f32,
+    spheres: impl Iterator<Item = (Vec3, f32)>,
+) -> Option<[Vec3; 8]> {
+    let Projection::Orthographic { height, depth } = camera.projection else {
+        return None;
+    };
+    let forward = camera.forward();
+    let (mut nearest, mut farthest) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (middle, radius) in spheres {
+        let ahead = middle.dot(forward);
+        nearest = nearest.min(ahead - radius);
+        farthest = farthest.max(ahead + radius);
+    }
+    let end = camera.near_plane + depth;
+    let (nearest, farthest) = (
+        nearest.clamp(camera.near_plane, end),
+        farthest.clamp(camera.near_plane, end),
+    );
+    let right = camera.right() * (height * aspect_ratio * 0.5);
+    let up = camera.up() * (height * 0.5);
+    Some(std::array::from_fn(|index| {
+        let side = |bit: usize| if index >> bit & 1 == 1 { 1.0 } else { -1.0 };
+        let ahead = if index >> 2 & 1 == 1 {
+            farthest
+        } else {
+            nearest
+        };
+        right * side(0) + up * side(1) + forward * ahead
+    }))
+}
+
+/// The matrix the sky is drawn with: from a point of the near plane in clip space to the direction the pixel looks along. For a perspective camera that is the inverse of its
+/// matrix; an orthographic camera looks along one direction at every pixel, so the matrix sends every point to that direction.
+fn sky_rays_of(camera: &Camera, view_projection: glam::Mat4) -> glam::Mat4 {
+    if camera.is_orthographic() {
+        glam::Mat4::from_cols(
+            glam::Vec4::ZERO,
+            glam::Vec4::ZERO,
+            glam::Vec4::ZERO,
+            camera.forward().extend(1.0),
+        )
+    } else {
+        view_projection.inverse()
+    }
+}
+
 /// Draws bricks of meshed voxels. Positions are camera-relative: each brick's offset from the
 /// camera is computed in exact integer arithmetic, so precision does not degrade far from the
 /// origin.
@@ -929,6 +1145,8 @@ pub struct VoxelRenderer {
     picture_distance: f32,
     /// Whether the shadow of a face is looked up at the middle of the picture's pixel each pixel of the screen is in ([`VoxelRenderer::set_pixelated_shadows`]).
     pixelated_shadows: bool,
+    /// How much one level of the shade of the corners of a face darkens its ambient light ([`VoxelRenderer::set_corner_shade`]).
+    corner_shade: f32,
     frame_bind_group: wgpu::BindGroup,
     /// The shadow maps: drawn into when there are shadows, looked up in by the pictures.
     shadow_target: ShadowTarget,
@@ -946,6 +1164,8 @@ pub struct VoxelRenderer {
     placement_layout: wgpu::BindGroupLayout,
     placements: PlacementBuffer,
     placement_stride: u64,
+    /// The bytes of the placements of the last frame, kept so that a frame does not allocate megabytes.
+    placement_bytes: Vec<u8>,
     /// Which voxels block the sun, for the walk of the sun's ray (`docs/specs/contact-trace-spec.md`), and what the graphics card holds of it: made when the first voxel that blocks
     /// the sun is told of, so that a renderer that is never told of any draws with the shader that has no walk.
     volume: Volume,
@@ -965,12 +1185,12 @@ pub struct VoxelRenderer {
     /// The cells of the shapes of the block table that stop the sun in part (`BlockTable::shape_cells`), and whether the graphics card has them yet.
     sun_shapes: Vec<[u64; 8]>,
     sun_shapes_written: bool,
-    bricks: HashMap<BrickCoordinate, GpuBrick>,
-    /// The bricks of ships, in the ships' own coordinates, and where each ship is. A ship without a pose is not drawn.
-    ship_bricks: HashMap<(GridId, BrickCoordinate), GpuBrick>,
-    /// The coarse nodes (detail level 1 or more) of the terrain, and of ships in their own coordinates.
-    coarse_nodes: HashMap<BrickCube, GpuBrick>,
-    ship_coarse_nodes: HashMap<(GridId, BrickCube), GpuBrick>,
+    /// The meshes held, each store with the ones that are drawn (the only ones a frame walks) and the ones that are hidden ([`MeshStore`]): the bricks of the terrain, the
+    /// bricks of ships in the ships' own coordinates (a ship without a pose is not drawn), and the coarse nodes (detail level 1 or more) of the terrain and of ships.
+    bricks: MeshStore<BrickCoordinate, GpuBrick>,
+    ship_bricks: MeshStore<(GridId, BrickCoordinate), GpuBrick>,
+    coarse_nodes: MeshStore<BrickCube, GpuBrick>,
+    ship_coarse_nodes: MeshStore<(GridId, BrickCube), GpuBrick>,
     ship_poses: BTreeMap<GridId, GridPose>,
     /// The grids that are ground (the terrain of a planet), which a shadow map holds like the terrain of a level and not like a ship ([`VoxelRenderer::set_grid_is_ground`]).
     ground_grids: BTreeSet<GridId>,
@@ -978,7 +1198,7 @@ pub struct VoxelRenderer {
     avatars: Vec<Avatar>,
     entity_boxes: Vec<EntityBox>,
     /// The meshes of the boxes there have been, by material and size, made when first asked for.
-    box_meshes: HashMap<(u32, [u8; 3]), GpuBrick>,
+    box_meshes: HashMap<(u32, [u8; 3], EntityShape), GpuBrick>,
     atmosphere: Atmosphere,
     sun_occluders: Vec<SunOccluder>,
     /// How many times the terrain held changed (a brick or node came, went or was replaced), and the things that move (ships, avatars, boxes): what a kept map is held
@@ -1000,7 +1220,7 @@ impl std::fmt::Debug for VoxelRenderer {
         formatter
             .debug_struct("VoxelRenderer")
             .field("color_format", &self.color_format)
-            .field("brick_count", &self.bricks.len())
+            .field("brick_count", &self.bricks.drawn_len())
             .field("quad_count", &self.total_quad_count())
             .finish()
     }
@@ -1257,6 +1477,7 @@ impl VoxelRenderer {
             block_textures,
             picture_distance: DEFAULT_PICTURE_DISTANCE,
             pixelated_shadows: false,
+            corner_shade: DEFAULT_CORNER_SHADE,
             frame_bind_group,
             shadow_target,
             shadow_sampler,
@@ -1271,6 +1492,7 @@ impl VoxelRenderer {
             placement_layout,
             placements,
             placement_stride,
+            placement_bytes: Vec::new(),
             volume: Volume::new(maximum_slots),
             contact: None,
             contact_debug: ContactDebug::Off,
@@ -1281,10 +1503,10 @@ impl VoxelRenderer {
             shading_declared: (SettingChoices::new(), Vec::new()),
             sun_shapes: Vec::new(),
             sun_shapes_written: false,
-            bricks: HashMap::new(),
-            ship_bricks: HashMap::new(),
-            coarse_nodes: HashMap::new(),
-            ship_coarse_nodes: HashMap::new(),
+            bricks: MeshStore::default(),
+            ship_bricks: MeshStore::default(),
+            coarse_nodes: MeshStore::default(),
+            ship_coarse_nodes: MeshStore::default(),
             ship_poses: BTreeMap::new(),
             ground_grids: BTreeSet::new(),
             avatar_meshes: Vec::new(),
@@ -1611,6 +1833,19 @@ impl VoxelRenderer {
         self.pixelated_shadows = on;
     }
 
+    /// Chooses how much each level of the shade of the corners of a face (0 to 3, from the voxels beside it: ambient occlusion) cuts the ambient light that reaches it: the share
+    /// of its brightness a face loses at level 1, so that a corner at level 3 keeps one minus three times this. 0 is no shade, and the most is a third (level 3 is black). The
+    /// default is [`DEFAULT_CORNER_SHADE`]. The sun's light is not cut. (Untuned: the default was a guess.)
+    ///
+    /// Panics if it is not from 0 to a third.
+    pub fn set_corner_shade(&mut self, per_level: f32) {
+        assert!(
+            (0.0..=1.0 / 3.0).contains(&per_level),
+            "a level of shade cuts from nothing to a third, not {per_level}"
+        );
+        self.corner_shade = per_level;
+    }
+
     fn remake_frame_bind_group(&mut self) {
         self.frame_bind_group = Self::frame_bind_group(
             &self.device,
@@ -1691,10 +1926,11 @@ impl VoxelRenderer {
     /// Sets which boxes are drawn from now on, replacing the previous ones.
     pub fn set_entity_boxes(&mut self, boxes: &[EntityBox]) {
         for entity_box in boxes {
-            let (material, size) = entity_box.key();
-            if !self.box_meshes.contains_key(&(material, size)) {
-                let mesh = self.gpu_brick(&box_mesh(material, size));
-                self.box_meshes.insert((material, size), mesh);
+            let key = entity_box.key();
+            if !self.box_meshes.contains_key(&key) {
+                let (material, size, shape) = key;
+                let mesh = self.gpu_brick(&box_mesh(material, size, shape));
+                self.box_meshes.insert(key, mesh);
             }
         }
         if self.entity_boxes != boxes {
@@ -1714,37 +1950,132 @@ impl VoxelRenderer {
         self.sun_occluders = occluders.to_vec();
     }
 
-    /// Replaces the mesh of one brick. An empty mesh removes the brick.
-    pub fn upload_brick(&mut self, coordinate: BrickCoordinate, mesh: &PackedBrickMesh) {
-        self.terrain_version += 1;
+    /// Puts a mesh in the store it belongs to, as drawn if it is new and `new_is_drawn`, as hidden if it is new and not, and where it is if it is there already. An empty
+    /// mesh removes it. Counts a change of the draw list, and only that, for the shadow maps that are kept.
+    fn put_mesh(&mut self, held: HeldMesh, mesh: &PackedBrickMesh, new_is_drawn: bool) {
+        if let HeldMesh::Node(cube) | HeldMesh::GridNode(_, cube) = held {
+            assert!(cube.level() > 0, "a cube of level 0 is a brick");
+        }
         if mesh.is_empty() {
-            self.bricks.remove(&coordinate);
+            self.remove_mesh(held);
             return;
         }
-        let brick = self.gpu_brick(mesh);
-        self.bricks.insert(coordinate, brick);
+        let gpu = self.gpu_brick(mesh);
+        let changed = match held {
+            HeldMesh::Brick(coordinate) => self.bricks.put(coordinate, gpu, new_is_drawn),
+            HeldMesh::GridBrick(grid, coordinate) => {
+                self.ship_bricks.put((grid, coordinate), gpu, new_is_drawn)
+            }
+            HeldMesh::Node(cube) => self.coarse_nodes.put(cube, gpu, new_is_drawn),
+            HeldMesh::GridNode(grid, cube) => {
+                self.ship_coarse_nodes.put((grid, cube), gpu, new_is_drawn)
+            }
+        };
+        self.draw_list_changed(held, changed);
     }
 
+    /// Forgets a mesh wherever it is.
+    fn remove_mesh(&mut self, held: HeldMesh) {
+        let changed = match held {
+            HeldMesh::Brick(coordinate) => self.bricks.remove(&coordinate),
+            HeldMesh::GridBrick(grid, coordinate) => self.ship_bricks.remove(&(grid, coordinate)),
+            HeldMesh::Node(cube) => self.coarse_nodes.remove(&cube),
+            HeldMesh::GridNode(grid, cube) => self.ship_coarse_nodes.remove(&(grid, cube)),
+        };
+        self.draw_list_changed(held, changed);
+    }
+
+    /// Counts a change of what is drawn, of the terrain or of a grid (the maps that are kept are out of date), if `changed`.
+    fn draw_list_changed(&mut self, held: HeldMesh, changed: bool) {
+        if !changed {
+            return;
+        }
+        match held {
+            HeldMesh::Brick(_) | HeldMesh::Node(_) => self.terrain_version += 1,
+            HeldMesh::GridBrick(grid, _) | HeldMesh::GridNode(grid, _) => self.grid_changed(grid),
+        }
+    }
+
+    /// Takes a mesh out of what is drawn and keeps it on the graphics card: the frame does not walk it, cull it, or draw shadows from it, and [`VoxelRenderer::show_mesh`]
+    /// puts it back as it was, with nothing made again. Whether it was drawn.
+    pub fn hide_mesh(&mut self, held: HeldMesh) -> bool {
+        let moved = match held {
+            HeldMesh::Brick(coordinate) => self.bricks.hide(&coordinate),
+            HeldMesh::GridBrick(grid, coordinate) => self.ship_bricks.hide(&(grid, coordinate)),
+            HeldMesh::Node(cube) => self.coarse_nodes.hide(&cube),
+            HeldMesh::GridNode(grid, cube) => self.ship_coarse_nodes.hide(&(grid, cube)),
+        };
+        self.draw_list_changed(held, moved);
+        moved
+    }
+
+    /// Puts a hidden mesh back in what is drawn. Whether it was hidden.
+    pub fn show_mesh(&mut self, held: HeldMesh) -> bool {
+        let moved = match held {
+            HeldMesh::Brick(coordinate) => self.bricks.show(&coordinate),
+            HeldMesh::GridBrick(grid, coordinate) => self.ship_bricks.show(&(grid, coordinate)),
+            HeldMesh::Node(cube) => self.coarse_nodes.show(&cube),
+            HeldMesh::GridNode(grid, cube) => self.ship_coarse_nodes.show(&(grid, cube)),
+        };
+        self.draw_list_changed(held, moved);
+        moved
+    }
+
+    /// Replaces the mesh of one that is held, **hidden if it is new**: the way to make a picture that is not drawn yet (for a view that is not the one on the screen), without
+    /// a frame in which it is, and without the shadow maps that are kept being drawn again for it. A mesh that is drawn stays drawn (this replaces it as the calls that upload
+    /// it do), and one that is hidden stays hidden. An empty mesh removes it. Panics for a node of level 0, which is a brick.
+    pub fn upload_hidden_mesh(&mut self, held: HeldMesh, mesh: &PackedBrickMesh) {
+        self.put_mesh(held, mesh, false);
+    }
+
+    /// Whether a mesh is held and not drawn.
+    pub fn is_mesh_hidden(&self, held: HeldMesh) -> bool {
+        match held {
+            HeldMesh::Brick(coordinate) => self.bricks.is_hidden(&coordinate),
+            HeldMesh::GridBrick(grid, coordinate) => {
+                self.ship_bricks.is_hidden(&(grid, coordinate))
+            }
+            HeldMesh::Node(cube) => self.coarse_nodes.is_hidden(&cube),
+            HeldMesh::GridNode(grid, cube) => self.ship_coarse_nodes.is_hidden(&(grid, cube)),
+        }
+    }
+
+    /// How many meshes are held and not drawn, of the four kinds: what costs the graphics card its memory and a frame nothing.
+    pub fn hidden_mesh_count(&self) -> usize {
+        self.bricks.hidden_len()
+            + self.ship_bricks.hidden_len()
+            + self.coarse_nodes.hidden_len()
+            + self.ship_coarse_nodes.hidden_len()
+    }
+
+    /// Replaces the mesh of one brick; it is drawn if it is new (a brick that is hidden stays hidden: [`VoxelRenderer::upload_hidden_mesh`]). An empty mesh removes the brick,
+    /// drawn or hidden.
+    pub fn upload_brick(&mut self, coordinate: BrickCoordinate, mesh: &PackedBrickMesh) {
+        self.put_mesh(HeldMesh::Brick(coordinate), mesh, true);
+    }
+
+    /// Forgets a brick, drawn or hidden.
     pub fn remove_brick(&mut self, coordinate: BrickCoordinate) {
-        self.terrain_version += 1;
-        self.bricks.remove(&coordinate);
+        self.remove_mesh(HeldMesh::Brick(coordinate));
     }
 
+    /// How many bricks of the terrain are drawn.
     pub fn brick_count(&self) -> usize {
-        self.bricks.len()
+        self.bricks.drawn_len()
     }
 
+    /// Whether a brick of the terrain is drawn.
     pub fn has_brick(&self, coordinate: BrickCoordinate) -> bool {
-        self.bricks.contains_key(&coordinate)
+        self.bricks.drawn(&coordinate).is_some()
     }
 
-    /// Whole-voxel quads and detailed quads of every brick held, of the terrain and of ships.
+    /// Whole-voxel quads and detailed quads of every brick and node drawn, of the terrain and of ships.
     pub fn total_quad_count(&self) -> usize {
         self.bricks
-            .values()
-            .chain(self.ship_bricks.values())
-            .chain(self.coarse_nodes.values())
-            .chain(self.ship_coarse_nodes.values())
+            .drawn_values()
+            .chain(self.ship_bricks.drawn_values())
+            .chain(self.coarse_nodes.drawn_values())
+            .chain(self.ship_coarse_nodes.drawn_values())
             .map(GpuBrick::quad_total)
             .sum()
     }
@@ -1757,18 +2088,12 @@ impl VoxelRenderer {
         coordinate: BrickCoordinate,
         mesh: &PackedBrickMesh,
     ) {
-        self.grid_changed(grid);
-        if mesh.is_empty() {
-            self.ship_bricks.remove(&(grid, coordinate));
-            return;
-        }
-        let brick = self.gpu_brick(mesh);
-        self.ship_bricks.insert((grid, coordinate), brick);
+        self.put_mesh(HeldMesh::GridBrick(grid, coordinate), mesh, true);
     }
 
+    /// Forgets a brick of a ship, drawn or hidden.
     pub fn remove_grid_brick(&mut self, grid: GridId, coordinate: BrickCoordinate) {
-        self.grid_changed(grid);
-        self.ship_bricks.remove(&(grid, coordinate));
+        self.remove_mesh(HeldMesh::GridBrick(grid, coordinate));
     }
 
     /// Notes that something of a grid changed (a brick, a node, its pose, whether it is ground): the maps that hold the things that move are out of date, and those that hold
@@ -1786,27 +2111,22 @@ impl VoxelRenderer {
     /// The renderer draws what it holds and does not choose: a node and the bricks inside it that are both held are both drawn, so whoever selects the
     /// nodes (`coarse_cells::select_nodes`) removes what a node replaces.
     pub fn upload_coarse_node(&mut self, cube: BrickCube, mesh: &PackedBrickMesh) {
-        assert!(cube.level() > 0, "a cube of level 0 is a brick");
-        self.terrain_version += 1;
-        if mesh.is_empty() {
-            self.coarse_nodes.remove(&cube);
-            return;
-        }
-        let node = self.gpu_brick(mesh);
-        self.coarse_nodes.insert(cube, node);
+        self.put_mesh(HeldMesh::Node(cube), mesh, true);
     }
 
+    /// Forgets a coarse node of the terrain, drawn or hidden.
     pub fn remove_coarse_node(&mut self, cube: BrickCube) {
-        self.terrain_version += 1;
-        self.coarse_nodes.remove(&cube);
+        self.remove_mesh(HeldMesh::Node(cube));
     }
 
+    /// How many coarse nodes of the terrain are drawn.
     pub fn coarse_node_count(&self) -> usize {
-        self.coarse_nodes.len()
+        self.coarse_nodes.drawn_len()
     }
 
+    /// Whether a coarse node of the terrain is drawn.
     pub fn has_coarse_node(&self, cube: BrickCube) -> bool {
-        self.coarse_nodes.contains_key(&cube)
+        self.coarse_nodes.drawn(&cube).is_some()
     }
 
     /// The same for a coarse node of a ship, in the ship's own coordinates.
@@ -1816,24 +2136,17 @@ impl VoxelRenderer {
         cube: BrickCube,
         mesh: &PackedBrickMesh,
     ) {
-        assert!(cube.level() > 0, "a cube of level 0 is a brick");
-        self.grid_changed(grid);
-        if mesh.is_empty() {
-            self.ship_coarse_nodes.remove(&(grid, cube));
-            return;
-        }
-        let node = self.gpu_brick(mesh);
-        self.ship_coarse_nodes.insert((grid, cube), node);
+        self.put_mesh(HeldMesh::GridNode(grid, cube), mesh, true);
     }
 
+    /// Forgets a coarse node of a ship, drawn or hidden.
     pub fn remove_grid_coarse_node(&mut self, grid: GridId, cube: BrickCube) {
-        self.grid_changed(grid);
-        self.ship_coarse_nodes.remove(&(grid, cube));
+        self.remove_mesh(HeldMesh::GridNode(grid, cube));
     }
 
-    /// How many coarse nodes of ships are held.
+    /// How many coarse nodes of ships are drawn.
     pub fn grid_coarse_node_count(&self) -> usize {
-        self.ship_coarse_nodes.len()
+        self.ship_coarse_nodes.drawn_len()
     }
 
     /// Says where a ship is and how it is turned: its bricks are drawn there from the next picture on.
@@ -1859,19 +2172,19 @@ impl VoxelRenderer {
         }
     }
 
-    /// Forgets a ship, its pose and all its bricks.
+    /// Forgets a ship, its pose and all its bricks and nodes, drawn or hidden.
     pub fn remove_grid(&mut self, grid: GridId) {
         self.grid_changed(grid);
         self.ground_grids.remove(&grid);
         self.ship_poses.remove(&grid);
-        self.ship_bricks.retain(|(held, _), _| *held != grid);
-        self.ship_coarse_nodes.retain(|(held, _), _| *held != grid);
+        self.ship_bricks.retain(|(held, _)| *held != grid);
+        self.ship_coarse_nodes.retain(|(held, _)| *held != grid);
         self.volume.clear_grid(VolumeKey::Grid(grid));
     }
 
-    /// How many bricks of ships are held.
+    /// How many bricks of ships are drawn.
     pub fn grid_brick_count(&self) -> usize {
-        self.ship_bricks.len()
+        self.ship_bricks.drawn_len()
     }
 
     /// Tells which voxels of a brick of the terrain block the sun whole, for the walk of the sun's ray through the voxels: the first few cells of the ray from a face are
@@ -2255,12 +2568,16 @@ impl VoxelRenderer {
         frame
     }
 
-    fn brick_of(&self, key: BrickKey) -> &GpuBrick {
+    fn brick_of(&self, key: HeldMesh) -> &GpuBrick {
         match key {
-            BrickKey::Terrain(coordinate) => &self.bricks[&coordinate],
-            BrickKey::Ship(grid, coordinate) => &self.ship_bricks[&(grid, coordinate)],
-            BrickKey::CoarseTerrain(cube) => &self.coarse_nodes[&cube],
-            BrickKey::CoarseShip(grid, cube) => &self.ship_coarse_nodes[&(grid, cube)],
+            HeldMesh::Brick(coordinate) => self.bricks.drawn(&coordinate).expect(DRAWN),
+            HeldMesh::GridBrick(grid, coordinate) => {
+                self.ship_bricks.drawn(&(grid, coordinate)).expect(DRAWN)
+            }
+            HeldMesh::Node(cube) => self.coarse_nodes.drawn(&cube).expect(DRAWN),
+            HeldMesh::GridNode(grid, cube) => {
+                self.ship_coarse_nodes.drawn(&(grid, cube)).expect(DRAWN)
+            }
         }
     }
 
@@ -2275,7 +2592,15 @@ impl VoxelRenderer {
     /// Every thing that may be drawn this frame, placed relative to the camera: the placement of a brick is computed exactly from integers, then it is only a matter of which
     /// of them the camera sees and which a shadow map wants.
     fn gather(&self, camera: &Camera, traced: &[u32; MAXIMUM_WINDOWS]) -> Gathered {
-        let mut drawables: Vec<Drawable> = Vec::new();
+        // (Sized once: thousands are gathered a frame.)
+        let mut drawables: Vec<Drawable> = Vec::with_capacity(
+            self.bricks.drawn_len()
+                + self.coarse_nodes.drawn_len()
+                + self.ship_bricks.drawn_len()
+                + self.ship_coarse_nodes.drawn_len()
+                + self.avatars.len()
+                + self.entity_boxes.len(),
+        );
         // (The number of the window a grid's faces are traced in: 0 for a grid with none.)
         // (Found once for the frame: there are a few windows, and this is asked for every brick of every ship and planet.)
         let windows: Vec<(VolumeKey, u32)> = self
@@ -2295,11 +2620,11 @@ impl VoxelRenderer {
                 .map_or(0, |&(_, number)| number)
         };
         let terrain_window = window_of(VolumeKey::Terrain);
-        for &coordinate in self.bricks.keys() {
+        for &coordinate in self.bricks.drawn_keys() {
             let corner = WorldPosition::new(coordinate, [0.0; 3]).relative_to(camera.position);
             let corner = crate::camera::gpu_vector(corner);
             drawables.push(Drawable {
-                mesh: MeshKey::Held(BrickKey::Terrain(coordinate)),
+                mesh: MeshKey::Held(HeldMesh::Brick(coordinate)),
                 placement: Placement {
                     offset: corner,
                     scale: 1.0,
@@ -2312,14 +2637,14 @@ impl VoxelRenderer {
             });
         }
         // Coarse nodes of the terrain: a node of detail level `n` is `2^n` bricks along an edge, drawn from its mesh in cells of `2^n` voxels.
-        for &cube in self.coarse_nodes.keys() {
+        for &cube in self.coarse_nodes.drawn_keys() {
             let scale = cell_scale(cube.level());
             let corner = crate::camera::gpu_vector(
                 WorldPosition::new(cube.origin(), [0.0; 3]).relative_to(camera.position),
             );
             let (middle, radius) = node_sphere(corner, scale);
             drawables.push(Drawable {
-                mesh: MeshKey::Held(BrickKey::CoarseTerrain(cube)),
+                mesh: MeshKey::Held(HeldMesh::Node(cube)),
                 placement: Placement {
                     offset: corner,
                     scale,
@@ -2347,7 +2672,7 @@ impl VoxelRenderer {
                 )
             })
             .collect();
-        for &(grid, coordinate) in self.ship_bricks.keys() {
+        for &(grid, coordinate) in self.ship_bricks.drawn_keys() {
             let Some(frame) = frames.get(&grid) else {
                 continue;
             };
@@ -2365,7 +2690,7 @@ impl VoxelRenderer {
                 coordinate.z() as f64 * 32.0,
             ];
             drawables.push(Drawable {
-                mesh: MeshKey::Held(BrickKey::Ship(grid, coordinate)),
+                mesh: MeshKey::Held(HeldMesh::GridBrick(grid, coordinate)),
                 placement: Placement {
                     offset: place(local),
                     scale: 1.0,
@@ -2377,7 +2702,7 @@ impl VoxelRenderer {
                 dynamic: !self.ground_grids.contains(&grid),
             });
         }
-        for &(grid, cube) in self.ship_coarse_nodes.keys() {
+        for &(grid, cube) in self.ship_coarse_nodes.drawn_keys() {
             let Some(frame) = frames.get(&grid) else {
                 continue;
             };
@@ -2398,7 +2723,7 @@ impl VoxelRenderer {
             ];
             let half = f64::from(BRICK_CENTER_OFFSET) * f64::from(scale);
             drawables.push(Drawable {
-                mesh: MeshKey::Held(BrickKey::CoarseShip(grid, cube)),
+                mesh: MeshKey::Held(HeldMesh::GridNode(grid, cube)),
                 placement: Placement {
                     offset: place(local),
                     scale,
@@ -2432,12 +2757,13 @@ impl VoxelRenderer {
         for entity_box in &self.entity_boxes {
             let relative =
                 crate::camera::gpu_vector(entity_box.position.relative_to(camera.position));
+            let (corner, rotation) = entity_box_corner(relative, entity_box.orientation);
             drawables.push(Drawable {
                 mesh: MeshKey::Box(entity_box.key()),
                 placement: Placement {
-                    offset: relative - eye,
+                    offset: corner,
                     scale: 1.0,
-                    rotation: NO_TURN,
+                    rotation,
                     volume: 0,
                 },
                 middle: relative,
@@ -2503,6 +2829,7 @@ impl VoxelRenderer {
     fn plan_shadows(
         &mut self,
         camera: &Camera,
+        aspect_ratio: f32,
         drawables: &[Drawable],
         seen: &[usize],
     ) -> Option<ShadowPlan> {
@@ -2532,11 +2859,18 @@ impl VoxelRenderer {
             nearest = nearest.min((distance - drawables[index].radius).max(0.0));
             farthest = farthest.max(distance + drawables[index].radius);
         }
+        let seen_box = box_seen(
+            camera,
+            aspect_ratio,
+            seen.iter()
+                .map(|&index| (drawables[index].middle, drawables[index].radius)),
+        );
         let view = SeenFromTheCamera {
             camera,
             drawables,
             nearest,
             farthest,
+            seen_box,
             frame: self.shadow_frame,
         };
         let mut spent = 0usize;
@@ -2551,8 +2885,10 @@ impl VoxelRenderer {
                 &mut spent,
             )
         };
+        // (The sky's maps are squares round the camera looked in by the distance from it, which says nothing of a view with no perspective, whose camera is far from what it
+        // sees: in such a view the sky is taken to be open.)
         let sky = match zenith(&balls, flat_ground) {
-            Some(up) if cover_counted => self.plan_maps(
+            Some(up) if cover_counted && seen_box.is_none() => self.plan_maps(
                 MapKind::Sky,
                 &view,
                 &LightBasis::new(up),
@@ -2584,26 +2920,44 @@ impl VoxelRenderer {
             drawables,
             nearest,
             farthest,
+            seen_box,
             frame,
         } = *view;
         let light = basis.toward_sun;
         let camera_across_the_light = basis.coordinates_of(camera.position);
         let mut previous_reach = 0.0;
         let mut cascades = Vec::new();
+        // A view with no perspective has one map of the sun, fitted to the box it sees.
+        let fitted = seen_box.map(|corners| {
+            (
+                Cascade::fitted(basis, camera_across_the_light, &corners),
+                corners,
+            )
+        });
+        let widths: Vec<f32> = match &fitted {
+            Some((cascade, _)) => vec![cascade.half_width],
+            None => widths.to_vec(),
+        };
         for (index, &half_width) in widths.iter().enumerate() {
             let slot = kind.first_layer() + index;
-            let mut cascade = kind.cascade(half_width, camera_across_the_light);
+            let mut cascade = fitted.map_or_else(
+                || kind.cascade(half_width, camera_across_the_light),
+                |(cascade, _)| cascade,
+            );
             let serves = cascade.serves(previous_reach, nearest, farthest);
             previous_reach = cascade.reach;
             let kept = self.shadow_cache[slot]
                 .as_ref()
-                .filter(|kept| kept.cascade.half_width == half_width);
+                .filter(|kept| kept.cascade.stands_for(&cascade));
             // How the map that is kept stands: where the camera is from where it was, how far the light has turned, what has changed.
             let moved = kept.map_or(Vec3::ZERO, |kept| {
                 crate::camera::gpu_vector(camera.position.relative_to(kept.camera))
             });
             let standing = kept.map(|kept| Standing {
-                holds: kept.cascade.holds_after_moving(&kept.basis, moved),
+                holds: match &fitted {
+                    Some((_, corners)) => kept.cascade.holds_box(&kept.basis, moved, corners),
+                    None => kept.cascade.holds_after_moving(&kept.basis, moved),
+                },
                 turned: if kept.basis.toward_sun.dot(light) > 0.0 {
                     kept.basis.toward_sun.cross(light).length()
                 } else {
@@ -2629,7 +2983,12 @@ impl VoxelRenderer {
                 None => (Vec::new(), f32::NEG_INFINITY),
             };
             if redraw {
+                // (A fitted map has a depth range of its box as well as of what casts into it.)
+                let of_the_box = cascade.range;
                 cascade.fit(highest);
+                if fitted.is_some() {
+                    cascade.range = cascade.range.max(of_the_box);
+                }
                 *spent += self.shadow_cost(drawables, kind, &casters, basis);
                 self.shadow_cache[slot] = Some(CascadeCache {
                     cascade,
@@ -2682,7 +3041,11 @@ impl VoxelRenderer {
         self.ensure_depth_target(size);
         let aspect_ratio = size.0 as f32 / size.1 as f32;
         let view_projection = camera.view_projection(aspect_ratio);
-        let frustum = Frustum::from_view_projection(view_projection);
+        let frustum = Frustum::of_camera(camera, aspect_ratio);
+        // (An orthographic camera sees along one direction from everywhere: whether a face looks at it is not a matter of where it is, so every face is drawn.)
+        let skip_faces_looking_away = self.skip_faces_looking_away;
+        // (A camera with perspective sees a face or not by where it is; an orthographic one by the way it looks alone.)
+        let along = camera.is_orthographic().then(|| camera.forward());
 
         self.prepare_volume(camera);
         let volume_frame = self.volume_frame(camera);
@@ -2716,21 +3079,21 @@ impl VoxelRenderer {
             .chain(&visible_boxes)
             .copied()
             .collect();
-        let shadows = self.plan_shadows(camera, &drawables, &seen);
+        let shadows = self.plan_shadows(camera, aspect_ratio, &drawables, &seen);
         if shadows.is_some() && !self.shadow_target.full_size {
             self.shadow_target = ShadowTarget::new(&self.device, true);
             self.remake_frame_bind_group();
         }
-        // The faces are traced (the shader with the walk of the sun's ray is used) while some window of voxels that block the sun is in view, and there are shadows for the
-        // walk to correct, or its answer is asked for.
+        // The faces are walked (the shader with the walk of the sun's ray is used) while some window of voxels that block the sun is in view, and there are shadows for the
+        // walk to correct, or its answer is asked for. Whenever a window is in view the shader has the voxels, for the shade of the corners of faces (`volume_shade_level`); with no
+        // walk it is the shader that has them and nothing more.
         let traced_windows = volume_frame
             .numbers
             .iter()
             .filter(|&&number| number != 0)
             .count();
-        let tracing = self.contact.is_some()
-            && traced_windows > 0
-            && (shadows.is_some() || self.contact_debug != ContactDebug::Off);
+        let tracing = self.contact.is_some() && traced_windows > 0;
+        let walking = tracing && (shadows.is_some() || self.contact_debug != ContactDebug::Off);
         let with_pictures = self.pictures_in_use && self.picture_distance > 0.0;
         // The walk goes through the eighths of voxels that block the sun in part only while some brick has such voxels: the code for it makes the shader slower even where there
         // are none.
@@ -2744,10 +3107,14 @@ impl VoxelRenderer {
             Vec::new()
         };
         let with_entities = !sun_boxes.is_empty();
-        let walk = SunWalk::Voxels {
-            shapes: with_shapes,
-            other_windows: with_other_windows,
-            entities: with_entities,
+        let walk = if walking {
+            SunWalk::Voxels {
+                shapes: with_shapes,
+                other_windows: with_other_windows,
+                entities: with_entities,
+            }
+        } else {
+            SunWalk::Shade
         };
         if tracing && let Some(contact) = &mut self.contact {
             contact.ensure_pipelines(&self.device, self.color_format, with_pictures, walk);
@@ -2777,18 +3144,13 @@ impl VoxelRenderer {
             bricks_drawn: visible.len(),
             coarse_nodes_drawn: visible
                 .iter()
-                .filter(|&&index| {
-                    matches!(
-                        held(index),
-                        BrickKey::CoarseTerrain(_) | BrickKey::CoarseShip(..)
-                    )
-                })
+                .filter(|&&index| matches!(held(index), HeldMesh::Node(_) | HeldMesh::GridNode(..)))
                 .count(),
             bricks_culled: pieces - visible.len(),
-            traced_windows: if tracing { traced_windows } else { 0 },
-            walked_shapes: tracing && with_shapes,
-            walked_other_windows: tracing && with_other_windows,
-            walked_entities: tracing && with_entities,
+            traced_windows: if walking { traced_windows } else { 0 },
+            walked_shapes: walking && with_shapes,
+            walked_other_windows: walking && with_other_windows,
+            walked_entities: walking && with_entities,
             quads_drawn: visible
                 .iter()
                 .map(|&index| self.mesh(drawables[index].mesh).quad_total())
@@ -2814,6 +3176,7 @@ impl VoxelRenderer {
         self.write_frame_uniform(
             view_projection,
             camera.vertical_field_of_view / size.1 as f32,
+            sky_rays_of(camera, view_projection),
             camera.position,
             shadows.as_ref(),
         );
@@ -3012,8 +3375,7 @@ impl VoxelRenderer {
                 looking_away_skipped += draw_quads_facing(
                     &mut pass,
                     &brick.quad_faces,
-                    self.skip_faces_looking_away
-                        .then(|| drawables[index].placement.camera_in_cells()),
+                    seen_from(skip_faces_looking_away, along, &drawables[index].placement),
                 );
             }
             // The bricks that have blocks that do not fill their cells, with the other pipeline.
@@ -3028,8 +3390,7 @@ impl VoxelRenderer {
                 looking_away_skipped += draw_quads_facing(
                     &mut pass,
                     &brick.detailed_faces,
-                    self.skip_faces_looking_away
-                        .then(|| drawables[index].placement.camera_in_cells()),
+                    seen_from(skip_faces_looking_away, along, &drawables[index].placement),
                 );
             }
             pass.set_pipeline(whole_pipeline);
@@ -3249,7 +3610,9 @@ impl VoxelRenderer {
             );
         }
         let stride = self.placement_stride as usize;
-        let mut bytes = vec![0u8; placements.len() * stride];
+        // (What is between two placements is never read, so it need not be cleared again.)
+        let bytes = &mut self.placement_bytes;
+        bytes.resize(placements.len() * stride, 0);
         for (index, placement) in placements.iter().enumerate() {
             let rotation = placement.rotation;
             // The matrix by columns, each padded to four floats.
@@ -3277,7 +3640,7 @@ impl VoxelRenderer {
                 .copy_from_slice(bytemuck::cast_slice(&[placement.volume, 0u32, 0, 0]));
         }
         if !bytes.is_empty() {
-            self.queue.write_buffer(&self.placements.buffer, 0, &bytes);
+            self.queue.write_buffer(&self.placements.buffer, 0, bytes);
         }
     }
 
@@ -3285,6 +3648,7 @@ impl VoxelRenderer {
         &self,
         view_projection: glam::Mat4,
         pixel_angle: f32,
+        sky_rays: glam::Mat4,
         camera: WorldPosition,
         shadows: Option<&ShadowPlan>,
     ) {
@@ -3347,7 +3711,7 @@ impl VoxelRenderer {
                     .filter(|planned| planned.used)
                     .map_or_else(Zeroable::zeroed, cascade_uniform)
             }),
-            sky_rays: view_projection.inverse().to_cols_array_2d(),
+            sky_rays: sky_rays.to_cols_array_2d(),
             star_frame: self
                 .atmosphere
                 .heavens
@@ -3377,6 +3741,7 @@ impl VoxelRenderer {
             } else {
                 [0.0; 4]
             },
+            shade: [self.corner_shade, 0.0, 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -3411,13 +3776,17 @@ impl VoxelRenderer {
 }
 
 /// The voxel shader: `voxel.wgsl` and, for what a face looks like where it may have a picture, either `pictures_on.wgsl` (the pictures are read from their textures) or
-/// `pictures_off.wgsl` (they are not, and the shader uses no texture at all); and for the walk of the sun's ray through the voxels that block it, either `contact_on.wgsl` (it is
-/// walked, in the buffers of the third bind group) or `contact_off.wgsl` (it is not, and the shader uses no buffer for it).
+/// `pictures_off.wgsl` (they are not, and the shader uses no texture at all); and for the voxels that block the sun, `volume_table.wgsl` (in the buffers of the third bind group: for
+/// the shade of the corners of faces) with either `contact_on.wgsl` (the sun's ray is walked through them) or `contact_none.wgsl` (it is not), or `contact_off.wgsl` alone (there are
+/// no voxels, and the shader uses no buffer for them).
 /// How much of the walk of the sun's ray the fragment shader has: none, or the walk through voxels that block the sun whole, with, as each is wanted, the walk through the eighths
 /// of those that block it in part, and the walk through the windows of other grids than the face's own. Each is code the shader is slower for, even where it has nothing to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SunWalk {
+    /// The shader has no voxels that block the sun: no walk, and no shade of the corners of a face.
     None,
+    /// The shader has the voxels, for the shade of the corners of a face, and no walk of the sun's ray (there are no shadows to correct).
+    Shade,
     Voxels {
         shapes: bool,
         other_windows: bool,
@@ -3455,13 +3824,27 @@ pub(crate) fn voxel_source(with_pictures: bool, walk: SunWalk, shading: &Shading
         texts.pictures_off.clone()
     };
     let (contact, shapes, windows, entities) = match walk {
-        SunWalk::None => (texts.contact_off.as_str(), "", "", ""),
+        SunWalk::None => (texts.contact_off.clone(), "", "", ""),
+        SunWalk::Shade => (
+            format!(
+                "{}
+{}",
+                texts.volume_table, texts.contact_none
+            ),
+            "",
+            "",
+            "",
+        ),
         SunWalk::Voxels {
             shapes,
             other_windows,
             entities,
         } => (
-            texts.contact_on.as_str(),
+            format!(
+                "{}
+{}",
+                texts.volume_table, texts.contact_on
+            ),
             if shapes {
                 texts.shapes_on.as_str()
             } else {
@@ -3553,6 +3936,7 @@ pub(crate) fn voxel_shader(
         },
         match walk {
             SunWalk::None => "",
+            SunWalk::Shade => " and the shade of faces",
             SunWalk::Voxels { .. } => " and the sun's ray",
         },
         match walk {
@@ -3646,6 +4030,55 @@ pub(crate) fn voxel_pipelines(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_box_an_orthographic_camera_sees_is_as_wide_and_high_as_its_picture_and_as_deep_as_the_things_seen_within_its_planes()
+     {
+        let mut camera = Camera::new(WorldPosition::new(
+            voxel_space::BrickCoordinate::new(0, 0, 0),
+            [0.0; 3],
+        ));
+        let spheres = [
+            (Vec3::new(5.0, 0.0, -100.0), 10.0),
+            (Vec3::new(-9.0, 3.0, -300.0), 20.0),
+        ];
+        assert_eq!(
+            box_seen(&camera, 2.0, spheres.into_iter()),
+            None,
+            "perspective"
+        );
+        camera.projection = Projection::Orthographic {
+            height: 100.0,
+            depth: 1_000.0,
+        };
+        // (The camera looks along -z: right is x, up is y.) 200 wide, 100 high, from 90 to 320 ahead.
+        let corners = box_seen(&camera, 2.0, spheres.into_iter()).unwrap();
+        for corner in corners {
+            assert!((corner.x.abs() - 100.0).abs() < 1e-3, "{corner}");
+            assert!((corner.y.abs() - 50.0).abs() < 1e-3, "{corner}");
+            assert!(
+                (corner.z + 90.0).abs() < 1e-3 || (corner.z + 320.0).abs() < 1e-3,
+                "{corner}"
+            );
+        }
+        // All eight corners, each once.
+        for (index, corner) in corners.iter().enumerate() {
+            assert!(corners[index + 1..].iter().all(|other| other != corner));
+        }
+        // Things behind the near plane or past the far one do not stretch the box beyond them.
+        let wild = [
+            (Vec3::new(0.0, 0.0, 500.0), 10.0),
+            (Vec3::new(0.0, 0.0, -9_000.0), 10.0),
+        ];
+        for corner in box_seen(&camera, 1.0, wild.into_iter()).unwrap() {
+            let ahead = -corner.z;
+            assert!(
+                (ahead - camera.near_plane).abs() < 1e-3
+                    || (ahead - camera.near_plane - 1_000.0).abs() < 1e-2,
+                "{corner}"
+            );
+        }
+    }
+
     #[test]
     fn the_scale_of_a_cell_is_two_to_its_level_exactly_at_every_level_there_is() {
         let mut expected = 1.0f32;
@@ -4148,7 +4581,8 @@ mod tests {
     fn the_walk_of_the_suns_ray_and_the_books_of_the_volume_agree_on_sizes_and_on_what_an_entry_says()
      {
         use crate::occupancy_volume::{ENTRY_EMPTY, ENTRY_FULL, ENTRY_UNKNOWN, FIRST_SLOT_ENTRY};
-        let walk = include_str!("contact_on.wgsl");
+        let walk = include_str!("volume_table.wgsl");
+        let walk_alone = include_str!("contact_on.wgsl");
         for declaration in [
             format!("const WINDOW_BRICKS: u32 = {WINDOW_BRICKS}u;"),
             format!("const ENTRY_UNKNOWN: u32 = {ENTRY_UNKNOWN}u;"),
@@ -4168,13 +4602,14 @@ mod tests {
                 "const PARTIAL_ENTRY_SHIFT: u32 = {}u;",
                 crate::occupancy_volume::PARTIAL_ENTRY_SHIFT
             ),
-            format!(
-                "const CASTER_SLOPE_BIAS: f32 = {:?};",
-                crate::shadow::CASTER_SLOPE_BIAS
-            ),
         ] {
             assert!(walk.contains(&declaration), "{declaration}");
         }
+        let declaration = format!(
+            "const CASTER_SLOPE_BIAS: f32 = {:?};",
+            crate::shadow::CASTER_SLOPE_BIAS
+        );
+        assert!(walk_alone.contains(&declaration), "{declaration}");
         // And the pool's slots are the words the shader reads, four bytes each.
         assert_eq!(SLOT_BYTES, voxel_meshing::OCCUPANCY_WORDS * 4);
     }
@@ -4192,6 +4627,189 @@ mod tests {
         assert!(
             (MAXIMUM_GAME_MATERIALS as u32) <= AVATAR_MATERIAL_BASE,
             "no game material is an avatar colour"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ball_tests {
+    use super::*;
+
+    /// The eighths of the cell that boxes fill.
+    fn filled(boxes: &[ShapeBox]) -> std::collections::BTreeSet<[u8; 3]> {
+        let mut cells = std::collections::BTreeSet::new();
+        for shape_box in boxes {
+            for x in shape_box.min[0]..shape_box.max[0] {
+                for y in shape_box.min[1]..shape_box.max[1] {
+                    for z in shape_box.min[2]..shape_box.max[2] {
+                        cells.insert([x, y, z]);
+                    }
+                }
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn the_ball_is_half_a_voxel_across_and_the_same_from_every_side_with_no_corners() {
+        let cells = filled(&ball_boxes());
+        // Centred in the cell of eight: from 2 to 6 along each axis, and each of the six ways it is turned (swapping two axes) is the same.
+        for axis in 0..3 {
+            assert_eq!(cells.iter().map(|cell| cell[axis]).min(), Some(2));
+            assert_eq!(cells.iter().map(|cell| cell[axis]).max(), Some(5));
+        }
+        for (first, second) in [(0, 1), (0, 2), (1, 2)] {
+            let swapped: std::collections::BTreeSet<[u8; 3]> = cells
+                .iter()
+                .map(|cell| {
+                    let mut cell = *cell;
+                    cell.swap(first, second);
+                    cell
+                })
+                .collect();
+            assert_eq!(swapped, cells, "axes {first} and {second}");
+        }
+        // And as to mirror images: each axis is the same about the middle (2..6 is mirrored by 7 - n).
+        for axis in 0..3 {
+            let mirrored: std::collections::BTreeSet<[u8; 3]> = cells
+                .iter()
+                .map(|cell| {
+                    let mut cell = *cell;
+                    cell[axis] = 7 - cell[axis];
+                    cell
+                })
+                .collect();
+            assert_eq!(mirrored, cells, "axis {axis}");
+        }
+        // No corner of the four-by-four-by-four is in it (it is round, to the eighth), and it is the volume of a sphere of two eighths' radius to a cell or two: the plus is 16 + 16 - 8 where its
+        // two boxes meet, the caps 4 + 4, so 32 of the 64 (a sphere of that radius is 33.5).
+        for corner in [[2, 2, 2], [5, 5, 5], [2, 2, 5], [5, 2, 5], [2, 5, 2]] {
+            assert!(!cells.contains(&corner), "{corner:?}");
+        }
+        assert_eq!(cells.len(), 32);
+    }
+
+    #[test]
+    fn the_cylinder_is_half_a_voxel_across_and_long_along_x_and_round_from_its_end_and_whole_from_its_side()
+     {
+        let cells = filled(&cylinder_boxes());
+        // From 2 to 6 along each axis, as the ball is; 48 of the 64 (a plus of 12 of the 16 across, four long).
+        for axis in 0..3 {
+            assert_eq!(cells.iter().map(|cell| cell[axis]).min(), Some(2));
+            assert_eq!(cells.iter().map(|cell| cell[axis]).max(), Some(5));
+        }
+        assert_eq!(cells.len(), 48);
+        // The same about its length whichever way it is turned a quarter, and the same from each end.
+        let swapped: std::collections::BTreeSet<[u8; 3]> = cells
+            .iter()
+            .map(|cell| [cell[0], cell[2], cell[1]])
+            .collect();
+        assert_eq!(swapped, cells, "y and z");
+        for axis in 0..3 {
+            let mirrored: std::collections::BTreeSet<[u8; 3]> = cells
+                .iter()
+                .map(|cell| {
+                    let mut cell = *cell;
+                    cell[axis] = 7 - cell[axis];
+                    cell
+                })
+                .collect();
+            assert_eq!(mirrored, cells, "axis {axis}");
+        }
+        // No corner of the square across it: it is round, to the eighth, as the ball is.
+        for x in 2..6 {
+            for (y, z) in [(2, 2), (5, 5), (2, 5), (5, 2)] {
+                assert!(!cells.contains(&[x, y, z]), "{x} {y} {z}");
+            }
+        }
+        // The ball's plus is the same plus.
+        let ball_cells = filled(&ball_boxes());
+        for y in 2..6 {
+            for z in 2..6 {
+                let ball_has_it = ball_cells.contains(&[4, y, z]);
+                assert_eq!(cells.contains(&[3, y, z]), ball_has_it, "{y} {z}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cylinder_is_of_one_size_and_a_mesh_of_its_own_and_a_box_is_turned_about_its_middle() {
+        let cylinder = |size| EntityBox {
+            position: WorldPosition::from_voxels([0.0; 3]),
+            size,
+            material: 3,
+            shape: EntityShape::Cylinder,
+            orientation: Orientation::IDENTITY,
+        };
+        assert_eq!(cylinder([8, 8, 8]).key(), cylinder([2, 2, 2]).key());
+        assert_eq!(
+            cylinder([8, 2, 6]).key(),
+            (3, [4, 4, 4], EntityShape::Cylinder)
+        );
+        let ball = EntityBox {
+            shape: EntityShape::Ball,
+            ..cylinder([4, 4, 4])
+        };
+        assert_ne!(ball.key(), cylinder([4, 4, 4]).key());
+        // (How it is turned is not in the mesh: the mesh is turned when it is placed, so one mesh serves every turn.)
+        let turned = EntityBox {
+            orientation: Orientation::from_components([
+                0.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+            ])
+            .unwrap(),
+            ..cylinder([4, 4, 4])
+        };
+        assert_eq!(turned.key(), cylinder([4, 4, 4]).key());
+    }
+
+    #[test]
+    fn a_box_with_no_turn_is_placed_as_it_always_was_and_one_with_a_turn_has_the_middle_of_its_voxel_where_it_is_asked()
+     {
+        let relative = Vec3::new(3.0, -2.0, 7.5);
+        let eye = Vec3::splat(16.5);
+        assert_eq!(
+            entity_box_corner(relative, Orientation::IDENTITY),
+            (relative - eye, NO_TURN)
+        );
+        // A quarter turn about y carries x to -z and z to x: the corner is where the turned middle of the voxel is `relative`.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let quarter = Orientation::from_components([0.0, half, 0.0, half]).unwrap();
+        let (corner, turn) = entity_box_corner(relative, quarter);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        assert!(near(turn[0][2], 1.0) && near(turn[2][0], -1.0), "{turn:?}");
+        let middle = Vec3::new(
+            corner.x + turn[0][0] * eye.x + turn[0][1] * eye.y + turn[0][2] * eye.z,
+            corner.y + turn[1][0] * eye.x + turn[1][1] * eye.y + turn[1][2] * eye.z,
+            corner.z + turn[2][0] * eye.x + turn[2][1] * eye.y + turn[2][2] * eye.z,
+        );
+        assert!(
+            near(middle.x, relative.x) && near(middle.y, relative.y) && near(middle.z, relative.z),
+            "{middle:?} for {relative:?}"
+        );
+    }
+
+    #[test]
+    fn a_ball_is_of_one_size_whatever_size_is_asked_and_has_a_mesh_of_its_own() {
+        let ball = |size| EntityBox {
+            position: WorldPosition::from_voxels([0.0; 3]),
+            size,
+            material: 3,
+            shape: EntityShape::Ball,
+            orientation: Orientation::IDENTITY,
+        };
+        assert_eq!(ball([8, 8, 8]).key(), ball([2, 2, 2]).key());
+        assert_eq!(ball([8, 2, 6]).key(), (3, [4, 4, 4], EntityShape::Ball));
+        let plain = EntityBox {
+            shape: EntityShape::Box,
+            ..ball([4, 4, 4])
+        };
+        assert_ne!(
+            plain.key(),
+            ball([4, 4, 4]).key(),
+            "a box of the size of a ball is not its mesh"
         );
     }
 }
