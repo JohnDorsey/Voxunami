@@ -339,7 +339,7 @@ A handler receives the actor next to the client (`Context` today has `client: Op
 
 - The mechanism: **host objects** whose attributes are read live from the server's state, and whose methods are host calls **[read]**.
 - `server.players.by_nickname("Alex")` gives a player object with a visible `.nickname` and `.key`. A nickname is never a key, so the by-nickname spelling keeps `Alex` from looking like something one can index by. **[decided 2026-11-23]**
-- **Everything else** (positions, ships, blocks, the world, settings, and what is writeable) is in a separate document, the *data review*, written before phase 6 (section 12). Until then a script sees `server.players` and the caller's own data. **[open]** The data review is `scripting-data-review.md` (2026-12-01), a proposal awaiting the owner; it asks for D1 to D10, S6 among them.
+- **Everything else** (positions, ships, blocks, the world, settings, and what is writeable) is in a separate document, the *data review*, written before phase 6 (section 12). Until then a script sees `server.players` and the caller's own data. **[open]** The data review is `scripting-data-review.md` (2026-12-01), a proposal awaiting the owner; it asks for D1 to D10, S6 among them. **Answered 2026-12-01 (owner):** all ten recommendations accepted, with two changes: the permission to see other players is `engine:script.observe_other_players`, and positions have no arithmetic at all (a small object with `.x`, `.y`, `.z`). So S6 is answered too: typed calls such as `commands.tp(10, 64, 3)`, with the same check as a typed line. The random numbers of D10 replace the world seed that 9.1 names with a secret the server keeps.
 
 ## 9. Scripts
 

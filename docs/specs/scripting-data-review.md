@@ -1,8 +1,15 @@
 # Data review: what a script sees, and what it is called
 
-**Status: a proposal (2026-12-01), awaiting the owner. Nothing is built.** `scripting-spec.md` 8.3 puts nothing in a script's reach until this list has been reviewed ("a careful review of what data items will be exposed in monty and what names they will have there", the owner). Already decided there: `server.players.by_nickname("Alex")` gives a player with `.nickname` and `.key`, and a nickname is never a key.
+**Status: answered by the owner on 2026-12-01 (see "Answers" below). Nothing is built yet.** `scripting-spec.md` 8.3 puts nothing in a script's reach until this list has been reviewed ("a careful review of what data items will be exposed in monty and what names they will have there", the owner). Already decided there: `server.players.by_nickname("Alex")` gives a player with `.nickname` and `.key`, and a nickname is never a key.
 
 **How to answer:** the questions are D1 to D10 below. "Yes to all" or "yes except D4 and D8" is enough.
+
+## Answers (the owner, 2026-12-01)
+
+All the recommendations are accepted except two changes, which the rest of this document follows:
+
+- **D3: the permission is called `engine:script.observe_other_players`**, not `engine:script.observe`. "Descriptive names are better than shortened names."
+- **D4: positions get no arithmetic at all.** No vector type, no change to the fork for it, no unpacking. A position (and a velocity, and a spin) is a small game object with `.x`, `.y` and `.z`, sent whole when the object is made, so two of them are equal when all three numbers are. `+` and `*` on one are a `TypeError` (to be checked when built; the tuple that was the other choice joins two of them with `+`, which is the trap this avoids). The three numbers do arithmetic on their own: `p.x + 5`.
 
 ## What to decide
 
@@ -10,8 +17,8 @@
 |---|---|---|---|
 | **D1** | May a script change anything other than by running a command? | **No.** Data is read-only; every change is a command, so there is one list of permissions and a recording holds every change. | high |
 | **D2** | The names and the first list (section 3) | Take them; add later as scripts ask for more. | medium |
-| **D3** | Who may read what (section 4) | Public things and your own: anyone who may run code. Anything else about others: one new permission, `engine:script.observe`, proposed for ops. | medium |
-| **D4** | What is a position? | A vector with arithmetic (`+`, `-`, `*`, unpacking). It needs a change to the Monty fork. Without one it is a named tuple, where `+` joins instead of adding. | medium |
+| **D3** | Who may read what (section 4) | Public things and your own: anyone who may run code. Anything else about others: one new permission, `engine:script.observe_other_players`, proposed for ops. | medium |
+| **D4** | What is a position? | **Answered: no arithmetic at all.** A small object with `.x`, `.y`, `.z` (see "Answers"). | owner |
 | **D5** | `by_nickname` finds nobody: an error, or `None`? | **An error** that says so. `None` would fail one step later with a message about `NoneType`. | high |
 | **D6** | Two more changes to the fork: refuse assignment to game objects, and let them print readably | **Both.** Today `me.flying = True` succeeds, changes nothing, and the script then reads back `True`. | high for the first, medium for the second |
 | **D7** | How does code run a command? (the spec's S6) | `commands.tp(10, 64, 3)`: the same check and the same result as a typed line. | medium |
@@ -30,7 +37,7 @@ Run on the fork at 693cfe46 with a stand-in game (`../history/spikes/scripting/m
 - **`for p in server.players` and `len(server.players)` do not work** (`TypeError`). A list comes from a method.
 - **There is no `dir()`, no `help()` and no `yield`.** A call of an unknown name reaches the game, so the game can provide `help`.
 - **A stored object still works after the session is saved and loaded**, and still compares equal, if the game makes its id from its identity. (The spec's section 3 says a restored session holds dead objects. That was about the Python package's own bookkeeping, not the interpreter.)
-- **A class defined in a script gets full arithmetic** (`__add__`, `__sub__`, `__iter__`, and so on), **but the game cannot make instances of it** to hand to a script. Hence D4 needs a change to the fork.
+- **A class defined in a script gets full arithmetic** (`__add__`, `__sub__`, `__iter__`, and so on), **but the game cannot make instances of it** to hand to a script. That is why the vector first recommended for D4 would have needed a change to the fork; the owner chose no arithmetic instead, so none is made.
 
 ## 2. Rules for the list
 
@@ -69,28 +76,28 @@ Run on the fork at 693cfe46 with a stand-in game (`../history/spikes/scripting/m
 |---|---|---|---|---|
 | `key` | text, 64 hex digits | engine | by anyone | readable |
 | `nickname` | text | engine | by anyone | readable |
-| `position`, `voxel` | position; three whole numbers | `player_presence` | observe | readable |
-| `level` | level | `player_presence` | observe | readable |
-| `ship` | the ship aboard, or `None` | `player_presence` | observe | readable |
-| `yaw`, `pitch` | radians | `player_presence` | observe | readable |
-| `velocity` | vector | Cave | observe | **needs a way to read it** |
-| `flying`, `thrusters`, `buckled` | yes or no | Cave | observe | readable (thrusters only by switching: **needs one**) |
-| `piloting` | ship or `None` | Cave | observe | **needs a way to read it** |
-| `inventory` | list of `(item, count)` | `player_presence` | observe | readable |
+| `position`, `voxel` | position (`.x .y .z`); three whole numbers | `player_presence` | observe_other_players | readable |
+| `level` | level | `player_presence` | observe_other_players | readable |
+| `ship` | the ship aboard, or `None` | `player_presence` | observe_other_players | readable |
+| `yaw`, `pitch` | radians | `player_presence` | observe_other_players | readable |
+| `velocity` | velocity | Cave | observe_other_players | **needs a way to read it** |
+| `flying`, `thrusters`, `buckled` | yes or no | Cave | observe_other_players | readable (thrusters only by switching: **needs one**) |
+| `piloting` | ship or `None` | Cave | observe_other_players | **needs a way to read it** |
+| `inventory` | list of `(item, count)` | `player_presence` | observe_other_players | readable |
 
 ### A ship
 
 | Name | Type | Others' may be read | In the game today |
 |---|---|---|---|
 | `number` | whole number | by anyone | readable |
-| `level`, `position`, `voxel` | | observe | readable |
-| `velocity`, `spin` | vectors (voxels/s; radians/s) | observe | readable |
-| `mass` | kilograms | observe | readable |
-| `held`, `vanishes` | yes or no | observe | readable |
-| `players` | who is aboard | observe | readable |
-| `pilot` | player or `None` | observe | **needs a way to read it** |
-| `coupled` | the ships joined to it | observe | readable |
-| `loaded` | no for a ship put away in a file, which has only `number`, `level` and `position` | observe | readable |
+| `level`, `position`, `voxel` | | observe_other_players | readable |
+| `velocity`, `spin` | each three numbers `.x .y .z` (voxels/s; radians/s) | observe_other_players | readable |
+| `mass` | kilograms | observe_other_players | readable |
+| `held`, `vanishes` | yes or no | observe_other_players | readable |
+| `players` | who is aboard | observe_other_players | readable |
+| `pilot` | player or `None` | observe_other_players | **needs a way to read it** |
+| `coupled` | the ships joined to it | observe_other_players | readable |
+| `loaded` | no for a ship put away in a file, which has only `number`, `level` and `position` | observe_other_players | readable |
 
 Ships have no names today. Your own ship (the one you are aboard) needs no permission.
 
@@ -100,7 +107,7 @@ Ships have no names today. Your own ship (the one you are aboard) needs no permi
 |---|---|---|
 | `planet.name` (its generator's id), `.level`, `.position`, `.velocity` | | anyone: every client is already sent every planet of its level |
 | `level.name`, `.planets` | | anyone |
-| `level.players`, `.ships` | lists | observe (with it, all; without it, only yourself and your ship) |
+| `level.players`, `.ships` | lists | observe_other_players (with it, all; without it, only yourself and your ship) |
 
 ### Left out on purpose
 
@@ -109,7 +116,7 @@ Blocks (D9). What another player is pressing or looking at. Chat. Groups, rules 
 ## 4. Who may read what (D3)
 
 - **Anyone who may run code** reads: the list of connected players with `key` and `nickname`, levels, planets, ship numbers, the clock, the game mode, everything about **themselves**, and the ship they are aboard. (`/gamemode` alone, which says the mode, is for ops today; whether that stays is an open point of phase 4a, and should be answered the same way as this.)
-- **`engine:script.observe`** (class `read`, proposed for ops) reads the rest. One permission, granted or denied like any other: `/perm grant builders engine:script.observe`. Without it, the read raises an error that says what may not be seen.
+- **`engine:script.observe_other_players`** (class `read`, proposed for ops) reads the rest. One permission, granted or denied like any other: `/perm grant builders engine:script.observe`. Without it, the read raises an error that says what may not be seen.
 - A script runs with **its actor's** power (the spec's 6.3), so a command block reads what its owner may.
 - This is stricter than what clients are sent today (section 9).
 
@@ -138,8 +145,8 @@ Reading a block in terrain nobody has visited runs the terrain generator (10 ms 
 
 - The declarations (rule 4) and the objects behind them.
 - Ways to read: a player's velocity, thrusters and piloting, a ship's pilot, the game mode.
-- In the fork: refuse assignment to game objects (D6), vectors the game can create (D4), readable printing (D6).
-- `engine:script.observe` as a permission without a command.
+- In the fork: refuse assignment to game objects (D6) and readable printing (D6). Positions need nothing in the fork (D4).
+- `engine:script.observe_other_players` as a permission without a command.
 - **A step charge for each read and each item of a list.** The step budget does not count what the game does for a script. The interpreter lets the game reach the step count when a method is called (read in its code, not tried); I did not find the same for an attribute read.
 
 ## 9. Found while looking, outside this review
