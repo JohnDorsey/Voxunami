@@ -86,6 +86,12 @@ pub trait GameContent: Debug + Send {
         self.define_blocks(&names)
     }
 
+    /// The generator of materials, and its version, that a planet is given the first time its materials are made, if the game makes materials for planets whose
+    /// terrain has slots for them (see [`crate::place_planet_materials`]). None by default.
+    fn material_generator(&self) -> Option<world_storage::MaterialGenerator> {
+        None
+    }
+
     /// What a program that shows the world does to the package a server sent before it draws with it: draws the pictures of the blocks that
     /// are drawn from their names (materials), which a server does not send. The default does nothing.
     fn draw_pictures(&self, _package: &mut PackageData) {}

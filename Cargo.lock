@@ -1019,6 +1019,7 @@ dependencies = [
  "region_octree",
  "renderer",
  "replay",
+ "secret_derivation",
  "serde_json",
  "server",
  "terrain",

@@ -1,5 +1,5 @@
-//! `/dev_discover_material ID`: for testing, gives a block as if its player had mined it, and makes a material that does not exist yet
-//! first (`docs/specs/procedural-materials-spec.md`, section 10).
+//! The materials in play (`docs/specs/procedural-materials-spec.md`, sections 5 and 10): a planet's material that is mined or placed is recorded, and
+//! `/dev_discover_material ID`, for testing, gives a block as if its player had mined it, making a material that does not exist yet first.
 //!
 //! It takes **any** id of the right shape, which nothing else may: a server otherwise accepts only the ids it made itself (the spec,
 //! section 4). So it is a development command, to be gone or limited before anyone else plays.
@@ -10,10 +10,10 @@
 use game_shell::{PackageData, SharedPackage};
 use namespaced_id::NamespacedId;
 use player_presence::{SharedPresence, lock};
-use plugin_host::{Argument, CommandSpec, Context, Plugin, Registrar};
+use plugin_host::{Argument, CommandSpec, Context, HandlerSpec, Plugin, Registrar};
 use protocol::ClientId;
 
-use super::block_editing::BlockBroken;
+use super::block_editing::{BlockBroken, BlockPlaced};
 use crate::items::{CREATIVE_ONLY, PLACEABLE, voxel_of};
 use crate::materials::{hint, is_material};
 
@@ -52,6 +52,15 @@ impl Plugin for MaterialsPlugin {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) {
+        // A planet's material that someone takes is recorded from then on (a block that is no planet's material is not).
+        registrar.on::<BlockBroken>(
+            HandlerSpec::new("voxunami_cave:record_a_mined_material"),
+            |event, context| context.world().record_material_block(event.block),
+        );
+        registrar.on::<BlockPlaced>(
+            HandlerSpec::new("voxunami_cave:record_a_placed_material"),
+            |event, context| context.world().record_material_block(event.block),
+        );
         let package = self.package.clone();
         let players = std::sync::Arc::clone(&self.players);
         registrar.command(

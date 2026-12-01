@@ -22,6 +22,7 @@ protocol.workspace = true
 region_octree.workspace = true
 renderer.workspace = true
 replay.workspace = true
+secret_derivation.workspace = true
 serde_json.workspace = true
 plugin_host.workspace = true
 server.workspace = true

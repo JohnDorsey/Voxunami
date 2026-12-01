@@ -426,8 +426,10 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // `main` merged into the materials branch (2026-11-30; protocol 16): predicted before the run as what each side added to the base of both, 7,222,141: the branch's 5,161 (`/reload`, the owner's
 // pictures, `/dev_discover_material`) and main's 765 (free regions, `/joint`, the hinge and axle joints), 7,228,067; the saved world is main's (the branch had not moved it).
 // Seen as predicted, length and saved world; the stream's hash is measured, 18_205_416_422_950_708_265.
+// A planet's materials told to a client (2026-11-30; protocol 17): only the stream's hash changed, for the version in the welcome; with the version put back to 16 the
+// old values passed. This session has no planet, so it is told none.
 const PINNED: (u64, usize, u64) = (
-    18_205_416_422_950_708_265,
+    8_199_630_636_735_782_097,
     7_228_067,
     10_072_587_723_607_525_272,
 );

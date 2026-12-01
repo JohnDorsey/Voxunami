@@ -323,8 +323,10 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // Pack hashes are BLAKE3 (2026-11-26; protocol 15): the stream hash changed once, for the protocol version in the welcome (15, was 14); the length and the saved world did not,
 // and the old stream hash, 4_395_887_580_573_967_503, passed with the new hashes while the version was still 14.
 // `main` merged into the materials branch (2026-11-30; protocol 16): the length and the saved world are main's, and the stream's hash changed for the version in the welcome. Checked: with the version put back to 13, main's pins passed.
+// A planet's materials told to a client (2026-11-30; protocol 17): only the stream's hash changed, for the version in the welcome; with the version put back to 16 the
+// old values passed. This session has no planet, so it is told none.
 const PINNED: (u64, usize, u64) = (
-    14_262_438_525_781_768_713,
+    15_933_120_559_599_895_800,
     59_203,
     15_563_235_043_056_448_435,
 );

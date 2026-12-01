@@ -22,6 +22,7 @@ mod grid_frame;
 mod hand_over;
 mod hull;
 mod moving_grids;
+mod planet_materials;
 mod private_world;
 pub mod rail;
 mod ship_file;
@@ -38,6 +39,7 @@ pub use hull::HullBox;
 #[cfg(any(test, feature = "test-support"))]
 pub use moving_grids::RenumberError;
 pub use moving_grids::{GridStore, GridTerrain, GroupCentre, MovingGrid, ParkedGrid, PilotLogout};
+pub use planet_materials::PlanetWithSlots;
 pub use private_world::{
     Fingerprint, GeneratorVersion, MaterialGenerator, MaterialOrigin, MaterialRecord, PrivateFile,
     PrivateFileError, PrivateWorld, WithoutPrivateFile, private_file_beside,

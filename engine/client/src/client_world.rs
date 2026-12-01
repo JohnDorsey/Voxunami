@@ -46,6 +46,12 @@ pub enum ClientEvent {
         appended: Vec<RegistryAdditions>,
         package: Vec<u8>,
     },
+    /// The server told the materials of a planet (`ServerMessage::PlanetMaterials`): the material of each of its slots. The program finds the number of each
+    /// one's block and says it with [`ClientWorld::place_planet_materials`].
+    PlanetMaterials {
+        planet: NamespacedId,
+        materials: Vec<NamespacedId>,
+    },
 }
 
 /// What a client asks of the program when the server appends entries to a registry: the numbers the program's own registry gives these entries (its own number for one
@@ -186,6 +192,12 @@ impl ClientWorld {
         &self.entities
     }
 
+    /// Has this client's own copy of a planet's generator put these blocks (by the numbers of this program) in its slots, so that it makes the ground the server's
+    /// does. `false`, and nothing changes, if the world has no such planet or its generator takes no blocks or not so many.
+    pub fn place_planet_materials(&mut self, planet: &NamespacedId, blocks: &[u32]) -> bool {
+        self.world.bind_planet_generator(planet, blocks)
+    }
+
     /// The ships the server has told this client of.
     pub fn grids(&self) -> &ClientGrids {
         &self.grids
@@ -322,6 +334,12 @@ impl ClientWorld {
                 }
                 self.verifies_edit_digests = self.translator.is_identity();
                 Ok(Some(ClientEvent::PackageReplaced { appended, package }))
+            }
+            ServerMessage::PlanetMaterials { planet, slots, .. } => {
+                Ok(Some(ClientEvent::PlanetMaterials {
+                    planet,
+                    materials: slots.into_iter().map(|slot| slot.material).collect(),
+                }))
             }
             // (The packs are no part of the picture of the world: `Client` takes them in as they arrive, and a view that is handed them has nothing to show of them.)
             ServerMessage::Packs { .. } | ServerMessage::PackChunk { .. } => Ok(None),

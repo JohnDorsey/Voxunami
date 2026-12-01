@@ -5,7 +5,9 @@ use data_packs::{FamilyData, FamilyProblem};
 use jsonschema::Validator;
 use serde_json::{Value, json};
 use voxunami_cave::generators::PlanetSettings;
-use voxunami_cave::generators::{planet_family_data, planet_family_identifier};
+use voxunami_cave::generators::{
+    planet_family_data, planet_family_identifier, planet_with_materials_family_identifier,
+};
 
 fn data() -> std::sync::Arc<dyn FamilyData> {
     planet_family_data()
@@ -37,7 +39,10 @@ fn the_family_is_the_one_the_plugin_makes_generators_with() {
             .iter()
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>(),
-        [planet_family_identifier()]
+        [
+            planet_family_identifier(),
+            planet_with_materials_family_identifier()
+        ]
     );
 }
 

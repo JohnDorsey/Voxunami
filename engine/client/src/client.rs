@@ -155,6 +155,15 @@ impl<C: Connection> Client<C> {
         &self.world
     }
 
+    /// See [`ClientWorld::place_planet_materials`].
+    pub fn place_planet_materials(
+        &mut self,
+        planet: &namespaced_id::NamespacedId,
+        blocks: &[u32],
+    ) -> bool {
+        self.world.place_planet_materials(planet, blocks)
+    }
+
     /// The packs the server replicates: the list it told, and the ones this client holds, verified. They are taken in as the messages arrive, not at the end of a
     /// tick.
     pub fn packs(&self) -> &ClientPacks {

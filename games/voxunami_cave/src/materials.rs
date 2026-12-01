@@ -10,6 +10,7 @@ pub mod look;
 use block_models::{BlockDefinition, FacePictures};
 use game_shell::PackageData;
 use namespaced_id::NamespacedId;
+use world_storage::{GeneratorVersion, MaterialGenerator};
 
 use crate::items::PLACEABLE;
 
@@ -19,6 +20,20 @@ pub const GENERATOR: &str = "voxunami_cave";
 pub const DIGITS: usize = 32;
 /// An id of a material, to show what one looks like.
 pub const EXAMPLE: &str = "voxunami_cave:m0123456789abcdef0123456789abcdef";
+
+/// The generator of materials a planet of Cave is given: the prototype, whose looks are drawn by [`look`]. Its name's namespace is that of the ids it makes.
+pub fn generator() -> MaterialGenerator {
+    MaterialGenerator {
+        name: format!("{GENERATOR}:material_prototype")
+            .parse()
+            .expect("a constant identifier is valid"),
+        version: GeneratorVersion {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        },
+    }
+}
 
 /// The colour a server gives a material's block: nobody sees it, since a client puts the average of the picture it draws in its place.
 const NOT_YET_DRAWN: [f32; 3] = [0.5; 3];

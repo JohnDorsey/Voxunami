@@ -2917,3 +2917,15 @@ Not run: Linux, and the integrated adapter (its driver has been resetting since 
 **Pins, predicted before they were measured.** Every stream length and saved world's hash is what the two sides' changes add up to. With the protocol number put back to 13, the recording of `replay_equals_live` and the sessions of 2048 and Eels give `main`'s old hashes to the bit. The shader text of all 40 kinds equals what `main`'s code made. In Cave's block table the lines of blocks 0 to 13 are the branch's to the byte.
 
 **The gate:** 5,039 passed, 13 failed, 8 ignored on the first run; 11 of the failures were the pins and the count of holders of the block table, one a list of Cave's files that had one of its two places updated, one the known flaky painting test (`test-flakes.md`). Not run: Linux; the merged game in a window.
+
+## Procedural materials, step 4: materials in planet terrain (2026-11-30, branch `graphics-world-painting`)
+
+The owner approved the change to the wire (protocol 17) and said to leave the development command as it is until the review of everything named dev before the first beta.
+
+Built: `TerrainGenerator::material_slots` and `with_materials`; `voxunami_cave:planet_v2` (four slots, small deposits); `WorldData`'s bookkeeping of which blocks each planet places, with records made at a save, at a ship's parking (private file first) and on placing and breaking; `game_shell::place_planet_materials` when a world is opened to be run; the message `PlanetMaterials`, sent by distance from the player's body; the client's binding and remeshing. The spec's section 10 has the choices and limits.
+
+- **A planet is found in the table of generators, not among the ships:** a loaded world's planet is still in its file when it is opened, so looking for planets among the ships in memory found none after a reload (the first version of this did).
+- **Checked:** the client near a planet makes the same bricks as the server, bit for bit, over 180 bricks of its top, and a far one has no material in it; a player teleported near is told once and a recording of it replays to the same ground; unbound `planet_v2` makes `planet_v1`'s bricks over 640 bricks. With the protocol number put back to 16 and the planet to version 1, every pinned session gave the merge's values.
+- **Seen (headless, release, RTX 3090):** a new world's ground shows its materials as patches with the prototype's textures, sparsely at the surface.
+- **Measured** (release, the owner's machine, 1,536 bricks of each kind): generating a brick takes the same with deposits as without, 5.2 ms at the surface and 2.2 ms deep, to within a percent (the caves already make such bricks voxel by voxel).
+- **Not run:** the window; a second program joining over the network; Linux.

@@ -5,6 +5,7 @@
 //! A generator's identifier is a file format for as long as a world has used it (a world regenerates unedited ground from it). Until the first release
 //! worlds are expendable and these may change; from it, a changed design is a new version.
 
+mod deposits;
 mod great_river;
 mod hills;
 mod planet;
@@ -49,6 +50,12 @@ pub fn planet_family_identifier() -> NamespacedId {
     identifier("voxunami_cave:planet_v1")
 }
 
+/// The family of planets with materials of their own: the parameters and the ground of [`planet_family_identifier`], and slots for the materials of the planet,
+/// which lie in small deposits (`deposits.rs`) once the world says which blocks they are. The planet of a new world is of it.
+pub fn planet_with_materials_family_identifier() -> NamespacedId {
+    identifier("voxunami_cave:planet_v2")
+}
+
 /// How the parameters of the planet family are written in a body file of a data pack (the family's data side; [`planet_family_identifier`] names both).
 pub fn planet_family_data() -> Arc<dyn data_packs::FamilyData> {
     planet_data::PlanetData::shared()
@@ -56,7 +63,13 @@ pub fn planet_family_data() -> Arc<dyn data_packs::FamilyData> {
 
 /// The families of terrain generators Cave has, as a body file may name them.
 pub fn family_data() -> Vec<(NamespacedId, Arc<dyn data_packs::FamilyData>)> {
-    vec![(planet_family_identifier(), planet_family_data())]
+    vec![
+        (planet_family_identifier(), planet_family_data()),
+        (
+            planet_with_materials_family_identifier(),
+            planet_family_data(),
+        ),
+    ]
 }
 
 /// The terrain generator version of space: air everywhere, for a level with nothing in it but what is put there (`terrain::empty`).
@@ -85,10 +98,19 @@ pub fn generator_families(
     ids: &BaseBlockIds,
     block_channel: ChannelIndex,
 ) -> Vec<(NamespacedId, Arc<dyn GeneratorFamily>)> {
-    vec![(
-        planet_family_identifier(),
-        Arc::new(PlanetFamily::new(block_channel, surface_layers(ids))),
-    )]
+    vec![
+        (
+            planet_family_identifier(),
+            Arc::new(PlanetFamily::new(block_channel, surface_layers(ids))),
+        ),
+        (
+            planet_with_materials_family_identifier(),
+            Arc::new(PlanetFamily::with_material_slots(
+                block_channel,
+                surface_layers(ids),
+            )),
+        ),
+    ]
 }
 
 /// The terrain generators Cave provides for a world with this seed, writing blocks into `block_channel` of the world's grid layout.

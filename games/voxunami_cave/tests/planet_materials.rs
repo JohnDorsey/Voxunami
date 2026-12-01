@@ -1,0 +1,354 @@
+//! The materials of Cave's planet (`docs/specs/procedural-materials-spec.md`, sections 2 to 5): made when a world is opened to be run, from its secret; placed in the
+//! ground by the planet's generator; recorded when taken.
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use common::{SEED, Scene, VIEW_RADIUS, say, tick_and_follow};
+use game_shell::files::{
+    PrivateFileUse, open_recording, open_world, open_world_with, record_connection, save_world,
+};
+use game_shell::session::{Mode, Session};
+use game_shell::view::camera_at;
+use game_shell::{GameContent, Identity};
+use namespaced_id::NamespacedId;
+use protocol::{Message, ServerMessage};
+use server::GridView;
+use transport::Connection;
+use voxel_grid::{Brick, ChannelIndex};
+use voxel_space::{BrickCoordinate, GridId, LevelIndex, VoxelCoordinate};
+use voxunami_cave::content::CaveContent;
+use voxunami_cave::game::Cave;
+use voxunami_cave::materials::is_material;
+use voxunami_cave::messages::SetBlock;
+use world_storage::{MaterialOrigin, WorldData, private_file_beside};
+
+fn named(text: &str) -> NamespacedId {
+    text.parse().expect("a valid identifier")
+}
+
+fn planet() -> NamespacedId {
+    named("voxunami_cave:planet")
+}
+
+fn scratch_directory() -> PathBuf {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let directory = std::env::temp_dir().join(format!(
+        "voxunami_cave_planet_materials_{}_{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// The materials the planet of this world places.
+fn materials(world: &WorldData) -> Vec<NamespacedId> {
+    world
+        .planet_materials()
+        .get(&planet())
+        .expect("the planet has materials")
+        .clone()
+}
+
+#[test]
+fn a_world_opened_to_be_run_gives_its_planet_four_materials_of_its_own_made_from_its_secret() {
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+
+    let ids = materials(&world);
+    assert_eq!(ids.len(), 4);
+    assert!(ids.iter().all(is_material), "{ids:?}");
+    let private = world.private_world().expect("a secret was started");
+    for (slot, id) in ids.iter().enumerate() {
+        let origin = MaterialOrigin {
+            planet: planet(),
+            slot: slot as u32,
+        };
+        assert_eq!(private.material(&origin).unwrap().0, *id);
+        // Made, and not taken: no record.
+        assert!(private.record_of(id).is_none());
+        // And there is a block of it, which the package a client is welcomed with defines.
+        let data = content.package_data();
+        let number = data.raw_of(id).expect("a block of the material");
+        assert!(data.blocks[number as usize].1.is_some());
+    }
+
+    // Another world's planet, of the same terrain seed, has other materials.
+    let mut other_content = CaveContent::new();
+    let other = open_world(&mut other_content, None, SEED).unwrap();
+    assert!(materials(&other).iter().all(|id| !ids.contains(id)));
+}
+
+#[test]
+fn the_blocks_of_materials_are_made_in_the_order_of_their_ids_which_says_nothing_of_their_slots() {
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+    let data = content.package_data();
+    let mut by_number: Vec<(u32, NamespacedId)> = materials(&world)
+        .into_iter()
+        .map(|id| (data.raw_of(&id).unwrap(), id))
+        .collect();
+    by_number.sort();
+    assert!(
+        by_number.windows(2).all(|pair| pair[0].1 < pair[1].1),
+        "{by_number:?}"
+    );
+}
+
+#[test]
+fn a_saved_world_keeps_its_materials_and_its_private_file_does_not_name_untaken_ones_twice() {
+    let directory = scratch_directory();
+    let path = directory.join("cave.vox");
+    let mut content = CaveContent::new();
+    let mut world = open_world(&mut content, Some(&path), SEED).unwrap();
+    let ids = materials(&world);
+    save_world(&content, &mut world, &path).unwrap();
+    assert!(private_file_beside(&path).exists());
+
+    let mut later = CaveContent::new();
+    let opened = open_world(&mut later, Some(&path), SEED).unwrap();
+    assert_eq!(materials(&opened), ids);
+    assert!(opened.private_world().unwrap().record_of(&ids[0]).is_none());
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_world_run_without_its_private_file_places_no_materials() {
+    let directory = scratch_directory();
+    let path = directory.join("cave.vox");
+    let mut content = CaveContent::new();
+    let mut world = open_world(&mut content, Some(&path), SEED).unwrap();
+    save_world(&content, &mut world, &path).unwrap();
+
+    let without = open_world_with(
+        &mut CaveContent::new(),
+        Some(&path),
+        SEED,
+        PrivateFileUse::RunWithout,
+    )
+    .unwrap();
+    assert!(without.planet_materials().is_empty());
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A scene over a world whose planet's materials are placed as when it is opened to be run, with the material of slot 2 and its block number.
+fn scene_with_materials() -> (Scene, NamespacedId, u32) {
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+    let material = materials(&world)[2].clone();
+    let number = content.package_data().raw_of(&material).unwrap();
+    (Scene::in_this_world(content, world), material, number)
+}
+
+fn recorded(scene: &Scene, material: &NamespacedId) -> bool {
+    scene
+        .rig
+        .server
+        .world()
+        .private_world()
+        .expect("the world has a secret")
+        .record_of(material)
+        .is_some()
+}
+
+/// Has the player ask for `block` at a voxel of the level they are in, and runs some ticks.
+fn ask_for(scene: &mut Scene, player: &mut common::Player, block: &NamespacedId, at: [i128; 3]) {
+    let message = SetBlock {
+        grid: GridId::root(LevelIndex::MAIN),
+        at: VoxelCoordinate::new(at[0], at[1], at[2]),
+        block: block.clone(),
+        state: 0,
+        against: None,
+    };
+    player.send_game_message(SetBlock::kind(), message.encode());
+    tick_and_follow(scene, player, 3);
+}
+
+#[test]
+fn a_material_of_a_planet_is_recorded_when_a_player_places_a_block_of_it_or_breaks_one() {
+    let (mut scene, material, number) = scene_with_materials();
+    let mut player = scene.rig.join([30.5, 205.0, 30.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+
+    // A block that is no planet's material is placed and nothing is recorded.
+    ask_for(
+        &mut scene,
+        &mut player,
+        &named("base_blocks:stone"),
+        [30, 205, 34],
+    );
+    assert!(!recorded(&scene, &material));
+
+    ask_for(&mut scene, &mut player, &material, [30, 205, 35]);
+    let channel = CaveContent::new().block_channel();
+    let held = scene
+        .rig
+        .server
+        .world()
+        .main()
+        .overrides
+        .get(channel, VoxelCoordinate::new(30, 205, 35));
+    assert_eq!(held, number, "the block was placed");
+    assert!(recorded(&scene, &material));
+}
+
+#[test]
+fn a_material_broken_out_of_the_ground_is_recorded() {
+    let (mut scene, material, number) = scene_with_materials();
+    // A block of the material that nobody placed, as the ground of a planet holds it: written into the terrain by the world.
+    let channel = CaveContent::new().block_channel();
+    scene.run(move |world| {
+        world
+            .grid(GridId::root(LevelIndex::MAIN))
+            .unwrap()
+            .set(channel, VoxelCoordinate::new(30, 205, 34), number)
+            .unwrap();
+    });
+    let mut player = scene.rig.join([30.5, 205.0, 30.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+    assert!(!recorded(&scene, &material));
+
+    ask_for(
+        &mut scene,
+        &mut player,
+        &named("base_blocks:air"),
+        [30, 205, 34],
+    );
+    assert!(recorded(&scene, &material));
+}
+
+/// Where the planet of a scene's world is: the middle of the ship that is its ground.
+fn planet_centre(scene: &Scene) -> [f64; 3] {
+    let data = scene.rig.server.world();
+    let (_, ship) = data
+        .grids()
+        .iter()
+        .find(|(_, ship)| ship.terrain.is_some())
+        .expect("the planet is in memory");
+    ship.pose.position.in_voxels()
+}
+
+/// The bricks round the top of the planet, as the generator named for it in this world makes them.
+fn top_of_the_planet(world: &WorldData) -> Vec<Brick> {
+    let generators = world.main().terrain.generators();
+    let generator = generators
+        .entry(generators.runtime_id(&planet()).unwrap())
+        .unwrap()
+        .content()
+        .unwrap();
+    let layout = world.main().overrides.layout();
+    (0..6)
+        .flat_map(|x| (1988..1993).flat_map(move |y| (0..6).map(move |z| (x, y, z))))
+        .map(|(x, y, z)| generator.generate_brick(layout, BrickCoordinate::new(x, y, z)))
+        .collect()
+}
+
+/// How many voxels of these bricks are of one of these blocks.
+fn voxels_of(bricks: &[Brick], channel: ChannelIndex, blocks: &[u32]) -> usize {
+    bricks
+        .iter()
+        .map(|brick| {
+            brick
+                .channel(channel)
+                .indices_where(|block| blocks.contains(&block))
+                .len()
+        })
+        .sum()
+}
+
+#[test]
+fn a_player_near_the_planet_is_told_its_materials_and_makes_the_ground_the_server_does_and_one_far_off_is_not()
+ {
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+    let numbers: Vec<u32> = materials(&world)
+        .iter()
+        .map(|material| content.package_data().raw_of(material).unwrap())
+        .collect();
+    let channel = content.block_channel();
+    let mut scene = Scene::in_this_world(content, world);
+    let [x, y, z] = planet_centre(&scene);
+
+    // Beside the planet's top, and a long way over it: 200,000 voxels from a planet of 63,710 is farther than the server tells.
+    let mut near = scene.rig.join([x + 90.0, y + 63_950.0, z + 90.0], 0.0, 0.0);
+    let mut far = scene
+        .rig
+        .join([x + 90.0, y + 200_000.0, z + 90.0], 0.0, 0.0);
+    for _ in 0..4 {
+        tick_and_follow(&mut scene, &mut near, 1);
+        far.advance().unwrap();
+    }
+
+    let server = top_of_the_planet(scene.rig.server.world());
+    assert!(
+        voxels_of(&server, channel, &numbers) > 100,
+        "the server's ground holds its materials"
+    );
+    let told = top_of_the_planet(near.client().world().world());
+    assert_eq!(told, server, "bit for bit");
+    let untold = top_of_the_planet(far.client().world().world());
+    assert_eq!(voxels_of(&untold, channel, &numbers), 0);
+}
+
+/// How many times a recording says the materials of a planet.
+fn times_told(recording: &std::path::Path) -> usize {
+    use std::io::Cursor;
+    let bytes = fs::read(recording).unwrap();
+    let mut reader = replay::ReplayReader::new(Cursor::new(bytes)).unwrap();
+    let mut told = 0;
+    while let Some(frame) = reader.next_frame().unwrap() {
+        if matches!(
+            ServerMessage::decode(&frame).unwrap(),
+            ServerMessage::PlanetMaterials { .. }
+        ) {
+            told += 1;
+        }
+    }
+    told
+}
+
+#[test]
+fn materials_are_told_when_the_body_comes_near_once_and_a_recording_of_it_holds_them() {
+    let directory = scratch_directory();
+    let recording = directory.join("arrival.voxreplay");
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+    let mut scene = Scene::in_this_world(content, world);
+    let [x, y, z] = planet_centre(&scene);
+    let connection = record_connection(scene.rig.connector.connect().unwrap(), &recording).unwrap();
+    let mut player = scene
+        .rig
+        .join_with(connection, [x + 90.0, y + 200_000.0, z + 90.0], 0.0, 0.0);
+    tick_and_follow(&mut scene, &mut player, 3);
+
+    say(
+        &mut scene,
+        &mut player,
+        &format!("/tp {} {} {}", x + 90.0, y + 63_950.0, z + 90.0),
+    );
+    tick_and_follow(&mut scene, &mut player, 6);
+    let server = top_of_the_planet(scene.rig.server.world());
+    assert_eq!(top_of_the_planet(player.client().world().world()), server);
+    drop(player);
+    assert_eq!(times_told(&recording), 1);
+
+    // And playing the recording gets there too: a viewer of it has the planet the player had.
+    let connection: Box<dyn Connection> = Box::new(open_recording(&recording).unwrap());
+    let mut viewer = Session::<_, Cave>::connect(
+        connection,
+        &Identity::generate(),
+        Mode::Replaying,
+        VIEW_RADIUS,
+        camera_at([0.0; 3], 0.0, 0.0),
+        || {},
+    )
+    .unwrap();
+    while viewer.advance_one_tick().is_ok_and(|applied| applied) {}
+    assert_eq!(top_of_the_planet(viewer.client().world().world()), server);
+    fs::remove_dir_all(&directory).unwrap();
+}

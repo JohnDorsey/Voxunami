@@ -109,11 +109,13 @@ impl PlanetSettings {
     }
 }
 
-/// The planets: a family whose parameters are the bytes of [`PlanetSettings`], writing the material of a voxel into one channel.
+/// The planets: a family whose parameters are the bytes of [`PlanetSettings`], writing the material of a voxel into one channel. There are two of them with the same
+/// parameters: one makes the ground and no more, and one whose planets have materials of their own too ([`PlanetFamily::with_material_slots`]).
 #[derive(Clone, Debug)]
 pub struct PlanetFamily {
     material_channel: ChannelIndex,
     materials: SurfaceLayers,
+    material_slots: bool,
 }
 
 impl PlanetFamily {
@@ -121,6 +123,15 @@ impl PlanetFamily {
         Self {
             material_channel,
             materials,
+            material_slots: false,
+        }
+    }
+
+    /// The family of planets with materials of their own.
+    pub fn with_material_slots(material_channel: ChannelIndex, materials: SurfaceLayers) -> Self {
+        Self {
+            material_slots: true,
+            ..Self::new(material_channel, materials)
         }
     }
 }
@@ -128,11 +139,12 @@ impl PlanetFamily {
 impl GeneratorFamily for PlanetFamily {
     fn build(&self, parameters: &[u8]) -> Result<Arc<dyn TerrainGenerator>, FamilyError> {
         let settings = PlanetSettings::from_bytes(parameters)?;
-        Ok(Arc::new(planet(
-            settings,
-            self.material_channel,
-            self.materials,
-        )))
+        let planet = planet(settings, self.material_channel, self.materials);
+        Ok(if self.material_slots {
+            Arc::new(planet.with_material_slots(&settings))
+        } else {
+            Arc::new(planet)
+        })
     }
 }
 

@@ -704,6 +704,13 @@ impl ShipFiles for FlakyFiles {
         self.inner.write(name, bytes)
     }
 
+    fn write_private(&mut self, file: &world_storage::PrivateFile) -> io::Result<()> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(io::Error::other("the disk is full"));
+        }
+        self.inner.write_private(file)
+    }
+
     fn remove(&mut self, name: &ShipFileName) -> io::Result<()> {
         self.inner.remove(name)
     }

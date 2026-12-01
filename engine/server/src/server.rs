@@ -19,6 +19,7 @@ use crate::game_logic::GameLogic;
 use crate::grid_replication::{self, EditedBrick, KnownGrids};
 use crate::interest::{Watch, newly_covered};
 use crate::packs::{PackTransfers, ServedPack};
+use crate::planet_materials::planet_materials_near;
 use crate::replication::{KnownEntities, ViewCache, entity_messages};
 use crate::server_world::{Audience, OutgoingGameMessage, ServerWorld};
 use crate::ship_settings::ShipSettings;
@@ -77,6 +78,8 @@ enum Phase {
         known_grids: KnownGrids,
         /// The packs it has asked for and is being sent.
         pack_transfers: PackTransfers,
+        /// The planets whose materials it has been told (it is told each once).
+        told_materials: BTreeSet<NamespacedId>,
     },
 }
 
@@ -705,6 +708,7 @@ impl Server {
             known_entities: KnownEntities::new(),
             known_grids: KnownGrids::new(),
             pack_transfers: PackTransfers::default(),
+            told_materials: BTreeSet::new(),
         };
         self.world.add_client(id, key);
         report.joined.push(id);
@@ -926,6 +930,20 @@ impl Server {
                     });
                 }
             }
+        }
+        // The materials of a planet come before the ship that is its ground, or the nearer ground of one the client knows already, is drawn with them.
+        if let Phase::Joined { told_materials, .. } = &mut self
+            .sessions
+            .get_mut(&id)
+            .expect("the session exists")
+            .phase
+        {
+            messages.extend(planet_materials_near(
+                &self.world,
+                id,
+                self.config.material_set_distance,
+                told_materials,
+            ));
         }
         // Bricks the client has just been sent are in their final state already: the edits are sent for those it had, and that it still has.
         if let (Some(before), Some(now)) = (&previous, &current)

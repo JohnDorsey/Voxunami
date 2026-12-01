@@ -25,6 +25,9 @@ pub struct ServerConfig {
     /// Whether, and how, ships that are not in the region a client watches are told of as far away (no bricks, only nodes of the game's plugins). `None`: they are
     /// not told of.
     pub far_ships: Option<FarShipSettings>,
+    /// How near a client's body has to be to a planet, in voxels above the ground that is solid all round, to be told the planet's materials (`ServerMessage::PlanetMaterials`).
+    /// The server's to say, whatever a client watches or draws; it should be farther than any client draws a planet's ground in bricks.
+    pub material_set_distance: f64,
     /// A client that has connected but not finished logging in (the hello, then the proof of its identity)
     /// within this many ticks is dropped.
     pub handshake_timeout_ticks: u32,
@@ -66,6 +69,7 @@ impl ServerConfig {
             maximum_free_bricks: 2 * 33 * 33 * 33,
             maximum_ship_bricks: 16 * 1024,
             far_ships: None,
+            material_set_distance: 16_384.0,
             handshake_timeout_ticks: 200,
             challenge_seed: None,
             package: Vec::new(),

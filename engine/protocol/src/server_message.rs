@@ -39,6 +39,10 @@ const KIND_GRIDS_DESPAWNED: u8 = 15;
 const KIND_PACKAGE_REPLACED: u8 = 16;
 const KIND_PACKS: u8 = 17;
 const KIND_PACK_CHUNK: u8 = 18;
+const KIND_PLANET_MATERIALS: u8 = 19;
+
+/// The most slots a planet's set of materials may have: a message with more is malformed.
+pub const MAXIMUM_MATERIAL_SLOTS: usize = 256;
 
 /// What follows the pose of a ship that is told of: its bricks (all of them follow), a generator and an extent, or the box of a far ship.
 const CONTENT_BRICKS: u8 = 0;
@@ -154,6 +158,15 @@ pub struct RegistryAdditions {
     pub identifiers: Vec<NamespacedId>,
 }
 
+/// One material of a planet's set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialSlot {
+    /// The material's identifier, which is the name of its block.
+    pub material: NamespacedId,
+    /// Its visible traits and their values, in order of their names, none twice. (None is made yet, so a server sends none.)
+    pub traits: Vec<(NamespacedId, i64)>,
+}
+
 /// Sent from the server to a client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerMessage {
@@ -241,6 +254,16 @@ pub enum ServerMessage {
         root: Hash,
         offset: u64,
         bytes: Vec<u8>,
+    },
+    /// The materials of a planet, told to a client whose body has come near it (how near is the server's to say, not what the client watches), once: the planet by its
+    /// name in the world, which is its terrain generator's in the table; the generator of materials it was given and that generator's version, by which a client draws
+    /// their looks; and the material of each slot in order (at least one, at most [`MAXIMUM_MATERIAL_SLOTS`]). The client's own copy of the planet's generator is then
+    /// to put these blocks in its slots. Their definitions are in the package already. (Protocol version 17.)
+    PlanetMaterials {
+        planet: NamespacedId,
+        generator: NamespacedId,
+        version: [u32; 3],
+        slots: Vec<MaterialSlot>,
     },
 }
 
@@ -426,6 +449,28 @@ impl ServerMessage {
                 writer.write_raw(root.as_bytes());
                 writer.write_varint(*offset);
                 writer.write_bytes(bytes);
+            }
+            Self::PlanetMaterials {
+                planet,
+                generator,
+                version,
+                slots,
+            } => {
+                writer.write_u8(KIND_PLANET_MATERIALS);
+                writer.write_identifier(planet);
+                writer.write_identifier(generator);
+                for &number in version {
+                    writer.write_varint(u64::from(number));
+                }
+                writer.write_varint(slots.len() as u64);
+                for slot in slots {
+                    writer.write_identifier(&slot.material);
+                    writer.write_varint(slot.traits.len() as u64);
+                    for (name, value) in &slot.traits {
+                        writer.write_identifier(name);
+                        writer.write_signed_varint(*value);
+                    }
+                }
             }
         }
         writer.into_bytes()
@@ -719,6 +764,47 @@ impl ServerMessage {
                     bytes: bytes.to_vec(),
                 }
             }
+            KIND_PLANET_MATERIALS => {
+                let planet = reader.read_identifier()?;
+                let generator = reader.read_identifier()?;
+                let mut version = [0; 3];
+                for number in &mut version {
+                    *number = u32::try_from(reader.read_varint()?)
+                        .map_err(|_| DecodeError::Invalid("a version number is too large"))?;
+                }
+                // An identifier is at least four bytes, and the count of traits one.
+                let count = reader.read_count(5)?;
+                if count == 0 || count > MAXIMUM_MATERIAL_SLOTS {
+                    return Err(DecodeError::Invalid(
+                        "a planet's materials have no slot or more than a planet may",
+                    )
+                    .into());
+                }
+                let mut slots = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let material = reader.read_identifier()?;
+                    // An identifier and a number.
+                    let trait_count = reader.read_count(5)?;
+                    let mut traits: Vec<(NamespacedId, i64)> = Vec::with_capacity(trait_count);
+                    for _ in 0..trait_count {
+                        let name = reader.read_identifier()?;
+                        if traits.last().is_some_and(|(last, _)| *last >= name) {
+                            return Err(DecodeError::Invalid(
+                                "visible traits are out of order or repeated",
+                            )
+                            .into());
+                        }
+                        traits.push((name, reader.read_signed_varint()?));
+                    }
+                    slots.push(MaterialSlot { material, traits });
+                }
+                Self::PlanetMaterials {
+                    planet,
+                    generator,
+                    version,
+                    slots,
+                }
+            }
             unknown => return Err(ProtocolError::UnknownMessageKind(unknown)),
         };
         reader.finish()?;
@@ -995,6 +1081,21 @@ mod tests {
                 appended: Vec::new(),
                 package: Vec::new(),
             },
+            ServerMessage::PlanetMaterials {
+                planet: id("a:planet"),
+                generator: id("a:rocks"),
+                version: [0, 1, 200],
+                slots: vec![
+                    MaterialSlot {
+                        material: id("a:m1"),
+                        traits: Vec::new(),
+                    },
+                    MaterialSlot {
+                        material: id("a:m2"),
+                        traits: vec![(id("a:color"), -3), (id("a:shine"), 70_000)],
+                    },
+                ],
+            },
         ]
     }
 
@@ -1052,6 +1153,64 @@ mod tests {
                 1, 0xAD, // the package
             ]
         );
+    }
+
+    #[test]
+    fn a_planets_materials_have_this_layout_and_none_too_many_or_traits_out_of_order_are_refused() {
+        let message = ServerMessage::PlanetMaterials {
+            planet: id("a:p"),
+            generator: id("a:g"),
+            version: [1, 2, 3],
+            slots: vec![MaterialSlot {
+                material: id("a:m"),
+                traits: vec![(id("a:t"), -2)],
+            }],
+        };
+        // The kind, the planet and the generator (each a length and its text), the three numbers of the version, the count of slots, then for each the material,
+        // the count of traits and each trait's name and zigzag value.
+        let mut expected = vec![19, 3];
+        expected.extend_from_slice(b"a:p");
+        expected.push(3);
+        expected.extend_from_slice(b"a:g");
+        expected.extend_from_slice(&[1, 2, 3, 1, 3]);
+        expected.extend_from_slice(b"a:m");
+        expected.extend_from_slice(&[1, 3]);
+        expected.extend_from_slice(b"a:t");
+        expected.push(3);
+        assert_eq!(message.encode(), expected);
+
+        let refused = |slots: Vec<MaterialSlot>| {
+            matches!(
+                ServerMessage::decode(
+                    &ServerMessage::PlanetMaterials {
+                        planet: id("a:p"),
+                        generator: id("a:g"),
+                        version: [0; 3],
+                        slots,
+                    }
+                    .encode()
+                ),
+                Err(ProtocolError::Malformed(DecodeError::Invalid(_)))
+            )
+        };
+        let plain = |number: usize| MaterialSlot {
+            material: id(&format!("a:m{number}")),
+            traits: Vec::new(),
+        };
+        assert!(refused(Vec::new()));
+        assert!(refused(
+            (0..MAXIMUM_MATERIAL_SLOTS + 1).map(plain).collect()
+        ));
+        assert!(!refused((0..MAXIMUM_MATERIAL_SLOTS).map(plain).collect()));
+        for traits in [
+            vec![(id("a:b"), 0), (id("a:a"), 0)],
+            vec![(id("a:a"), 0), (id("a:a"), 1)],
+        ] {
+            assert!(refused(vec![MaterialSlot {
+                material: id("a:m"),
+                traits,
+            }]));
+        }
     }
 
     #[test]

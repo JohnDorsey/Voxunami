@@ -375,6 +375,12 @@ impl ServerWorld {
         std::mem::take(&mut self.reload_requested)
     }
 
+    /// Says that a thing of the block of this number was taken (a block mined or placed): if it is the material of a planet, it is recorded from now on
+    /// (`WorldData::record_material_block`); if not, nothing happens.
+    pub fn record_material_block(&mut self, block: u32) {
+        self.data.record_material_block(block);
+    }
+
     /// Asks whoever runs the server for there to be a block of this name, between this tick and the next: for a block the game makes from its
     /// name (a material that was just discovered), which a rule cannot add from inside a tick. Whether there is one is up to the game's
     /// content. Asking again before it is done asks once.

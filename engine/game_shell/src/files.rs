@@ -42,6 +42,9 @@ pub fn open_world<Content: GameContent>(
 }
 
 /// As [`open_world`], told what to do about the private file.
+///
+/// A world opened this way is opened to be run, so its planets' materials are made and placed (see [`crate::place_planet_materials`]), which starts the world's
+/// secret if it has none.
 pub fn open_world_with<Content: GameContent>(
     content: &mut Content,
     path: Option<&Path>,
@@ -49,9 +52,19 @@ pub fn open_world_with<Content: GameContent>(
     private_file: PrivateFileUse,
 ) -> Result<WorldData, String> {
     let mut world = read_world(content, path, seed)?;
-    let Some(path) = path else {
-        return Ok(world);
-    };
+    if let Some(path) = path {
+        open_private_file(&mut world, path, private_file)?;
+    }
+    crate::place_planet_materials(content, &mut world)?;
+    Ok(world)
+}
+
+/// Opens (or leaves alone, if told to) the private file beside the world file at `path`.
+fn open_private_file(
+    world: &mut WorldData,
+    path: &Path,
+    private_file: PrivateFileUse,
+) -> Result<(), String> {
     match private_file {
         PrivateFileUse::RunWithout => world.run_without_private_file(),
         PrivateFileUse::Open => {
@@ -72,7 +85,7 @@ pub fn open_world_with<Content: GameContent>(
                 .map_err(|error| refused(error.to_string()))?;
         }
     }
-    Ok(world)
+    Ok(())
 }
 
 /// The world file alone.

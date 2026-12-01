@@ -77,7 +77,9 @@ section or any damage. How an id is derived is the documentation of `engine/secr
 **Which private file goes with a world.** The world file's fingerprints are to be the beginning of those of the private file's secrets, so a file
 that knows more (a save that stopped between the two) is taken, and one that is missing, older or another world's is refused, unless the program is
 told `--without-private-file`. A world with no fingerprints takes no private file. A save writes the private file first, readable by its owner alone
-on Linux (on Windows it has its folder's permissions), and never over a file that holds a secret the world does not, or that cannot be read.
+on Linux (on Windows it has its folder's permissions), and never over a file that holds a secret the world does not, or that cannot be read. A ship that is put into its file while the server runs and holds a
+planet's material has the private file written before its ship file (`ShipFiles::write_private`). A planet is known in these files by its name in the world,
+which is its terrain generator's in the world's table of generators.
 **Back the two up together.**
 
 ## Descriptions

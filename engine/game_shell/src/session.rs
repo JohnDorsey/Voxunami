@@ -926,6 +926,9 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 ClientEvent::PackageReplaced { appended, package } => {
                     self.replace_package(&appended, &package)?;
                 }
+                ClientEvent::PlanetMaterials { planet, materials } => {
+                    self.place_planet_materials(&planet, &materials);
+                }
             }
         }
         if players_changed {
@@ -1038,6 +1041,51 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
     /// What the program must do after the package was replaced: draw with the new palette and pictures (`view::configure_renderer`). True once for each replacement.
     pub fn take_package_replaced(&mut self) -> bool {
         std::mem::take(&mut self.package_replaced)
+    }
+
+    /// The server told the materials of a planet: this program's copy of the planet's generator is told which blocks to put in its slots, so that the ground made
+    /// here is the server's, and what was meshed of the planet is dropped to be made again. Materials whose blocks this program does not have, and a planet it
+    /// cannot place them in, are said and left: the ground is drawn without them.
+    fn place_planet_materials(&mut self, planet: &NamespacedId, materials: &[NamespacedId]) {
+        let blocks: Option<Vec<u32>> = self
+            .content
+            .registries()
+            .iter()
+            .find(|(kind, _)| *kind == self.package.block_registry)
+            .and_then(|(_, registry)| {
+                materials
+                    .iter()
+                    .map(|material| registry.raw_id_of(material))
+                    .collect()
+            });
+        let placed =
+            blocks.is_some_and(|blocks| self.client.place_planet_materials(planet, &blocks));
+        if !placed {
+            eprintln!(
+                "warning: the materials of {planet} cannot be placed in this program's copy of it"
+            );
+            return;
+        }
+        // The ground of the planet was made without them, if it was made at all: it is taken down, as a ship that changed tier is, and made again.
+        let world = self.client.world();
+        let generators = world.world().main().terrain.generators();
+        let ground: Vec<GridId> = world
+            .grids()
+            .iter()
+            .filter(|(_, ship)| {
+                ship.terrain.is_some_and(|terrain| {
+                    generators
+                        .entry(terrain.generator)
+                        .is_some_and(|entry| entry.identifier() == planet)
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for grid in ground {
+            if self.planets.remove(&grid).is_some() {
+                self.changed_tier.insert(grid);
+            }
+        }
     }
 
     /// The server replaced the package (`ServerMessage::PackageReplaced`, `docs/specs/package-replacement-spec.md`): the table and the settings that follow the game are made

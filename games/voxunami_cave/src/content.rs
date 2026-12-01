@@ -16,7 +16,7 @@ use namespaced_id::NamespacedId;
 use terrain::GeneratorId;
 use voxel_grid::{ChannelDefinition, ChannelIndex};
 use voxel_space::FaceDirection;
-use world_storage::{GeneratorRecipe, LoadContext, RecipeError, WorldData};
+use world_storage::{GeneratorRecipe, LoadContext, MaterialGenerator, RecipeError, WorldData};
 use world_view::ViewChannels;
 
 use crate::generators::{
@@ -427,6 +427,10 @@ impl GameContent for CaveContent {
         // (Reading the packs again leaves the materials there are without a definition, as blocks nothing makes.)
         self.define_loaded_blocks();
         Ok(warnings)
+    }
+
+    fn material_generator(&self) -> Option<MaterialGenerator> {
+        Some(crate::materials::generator())
     }
 
     /// The blocks Cave makes from their names are materials.
