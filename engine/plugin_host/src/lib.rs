@@ -19,10 +19,13 @@ mod hole;
 mod host;
 mod order;
 mod perm_command;
+mod perm_queries;
+mod perm_words;
 mod permission;
 mod prompt;
 mod registrar;
 mod registry;
+mod rules;
 mod spec;
 
 pub use command::{
@@ -41,7 +44,9 @@ pub use forms::{
 pub use hole::{HoleAnswer, HoleRequest};
 pub use host::{CASCADE_LIMIT, PluginHost};
 pub use line_language::CommandValue;
-pub use permission::{Actor, Decision, ListKeeper, Ops, Roots, Rule, SETUP_CODE_WAIT_TICKS};
+pub use permission::{
+    Actor, Decision, ListKeeper, Ops, Roots, Rule, RuleKeeper, Rules, SETUP_CODE_WAIT_TICKS,
+};
 pub use prompt::{
     MAXIMUM_PROMPT_OPTIONS, MAXIMUM_PROMPT_TEXT, Prompt, PromptAnswer, PromptClosed, PromptError,
     PromptId,

@@ -151,3 +151,64 @@ fn a_server_thread_that_is_told_nothing_of_roots_has_none() {
     drop(player);
     host.stop().unwrap();
 }
+
+#[test]
+fn builders_may_use_every_ship_command_but_push_typed_and_inside_a_line() {
+    let mut rig = Rig::with_roots(Roots::of([key_of(1)]));
+    let mut root = joined(&mut rig);
+    let mut builder = joined(&mut rig);
+    for command in [
+        "/perm group create builders",
+        "/perm group add builders player_2",
+        "/perm deny everyone ship.*",
+        // the same commands for a narrower whom, and all but one of them
+        "/perm grant builders ship.*",
+        "/perm deny builders ship.push",
+    ] {
+        let replies = say(&mut rig, &mut root, command);
+        assert!(replies[0].contains(" now "), "{command}: {replies:?}");
+    }
+    rig.settle(&mut [&mut builder]);
+    builder.take_command_replies();
+    let refused = "you may not use /ship push: a rule denies it to group builders";
+    assert_eq!(say(&mut rig, &mut builder, "/ship push 1 0 0"), [refused]);
+    assert_eq!(
+        say(&mut rig, &mut builder, "/help {/ship push 1 0 0}"),
+        [format!("hole 1 (at character 7): {refused}")]
+    );
+    let unbuckle = say(&mut rig, &mut builder, "/ship unbuckle");
+    assert!(
+        !unbuckle.iter().any(|reply| reply.contains("you may not")),
+        "{unbuckle:?}"
+    );
+    // what the game's other commands propose is as it was
+    assert_eq!(
+        say(&mut rig, &mut builder, "/gamemode"),
+        ["you may not use /gamemode: it is for ops"]
+    );
+    let who = say(&mut rig, &mut root, "/perm who /ship push");
+    assert!(
+        who[0].starts_with("a new player may not use /ship push: everyone may not use"),
+        "{who:?}"
+    );
+}
+
+#[test]
+fn a_deny_of_gamemode_stops_the_command_that_changes_the_mode_too() {
+    let mut rig = Rig::with_roots(Roots::of([key_of(1)]));
+    let mut root = joined(&mut rig);
+    let mut other = joined(&mut rig);
+    say(&mut rig, &mut root, "/perm group add op player_2");
+    rig.settle(&mut [&mut other]);
+    other.take_command_replies();
+    say(&mut rig, &mut root, "/perm deny player_2 gamemode");
+    assert_eq!(
+        say(&mut rig, &mut other, "/gamemode survival"),
+        ["you may not use /gamemode survival: a rule denies it to you"]
+    );
+    // (an op still, so the other op-only commands are theirs)
+    assert_eq!(
+        say(&mut rig, &mut other, "/tp 20.5 120 3.5"),
+        ["teleported to 20.5 120 3.5"]
+    );
+}

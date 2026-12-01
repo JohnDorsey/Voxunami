@@ -10,7 +10,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use plugin_host::{Ops, Plugin, PluginHost, Roots};
+use plugin_host::{Ops, Plugin, PluginHost, Roots, Rules};
 use protocol::PlayerKey;
 use server::{FarShipSettings, Server, ServerConfig, ServerError, ShipSettings};
 use transport::loopback::{LoopbackConnection, LoopbackConnector, loopback_listener};
@@ -20,7 +20,7 @@ use world_storage::file::write_atomically;
 use world_storage::{DirectoryShipFiles, MemoryShipFiles, ShipFiles, WorldData};
 
 use crate::definition::{GameContent, GameDefinition};
-use crate::key_lists::{ops_file, ops_kept_in};
+use crate::permission_files::{ops_file, ops_kept_in, rules_file, rules_kept_in};
 
 /// How far beyond the drawn distance a client watches, so every drawn brick has its neighbours.
 pub const WATCH_MARGIN_BRICKS: i128 = 2;
@@ -64,6 +64,7 @@ struct Reach {
     counted_challenges: bool,
     roots: Roots,
     ops: Ops,
+    rules: Rules,
 }
 
 impl Reach {
@@ -73,6 +74,7 @@ impl Reach {
             counted_challenges: true,
             roots: Roots::everyone(),
             ops: Ops::none(),
+            rules: Rules::none(),
         }
     }
 }
@@ -99,7 +101,9 @@ fn new_server<G: GameDefinition>(
     let logic = PluginHost::new(plugins, &world)
         .unwrap_or_else(|error| panic!("the plugins of {} cannot be registered: {error}", G::id()))
         .with_roots(reach.roots)
-        .with_ops(reach.ops);
+        .with_ops(reach.ops)
+        .with_rules(reach.rules)
+        .with_ticks_per_second(G::ticks_per_second());
     // Every message the plugins declare is tested on its samples before a client can send one.
     if let Err(errors) = logic.check_messages() {
         panic!("a message of {} does not round-trip: {errors:#?}", G::id());
@@ -191,6 +195,7 @@ pub fn build_server_with_roots<G: GameDefinition>(
             counted_challenges: true,
             roots,
             ops: Ops::none(),
+            rules: Rules::none(),
         },
     )?;
     Ok((server, connector))
@@ -267,7 +272,7 @@ pub struct HostSettings {
     /// Where players on other machines connect, if anywhere.
     pub network: Option<Box<dyn Listener>>,
     /// The file the world is kept in, if it is kept in one. The files of its ships are in the folder beside it, and an autosave
-    /// writes there. Said with [`HostSettings::keep_world_and_ops`], so that no world is kept without its ops.
+    /// writes there. Said with [`HostSettings::keep_world_and_lists`], so that no world is kept without its ops and rules.
     world_file: Option<PathBuf>,
     pub autosave: Option<Autosave>,
     /// Print a line when a player joins or leaves.
@@ -277,8 +282,10 @@ pub struct HostSettings {
     pub ships: ShipSettings,
     /// Who is root. Nobody, unless said: a server that others can reach must not make a root of whoever comes.
     pub roots: Roots,
-    /// Who is an op. Nobody, unless said or read from a list ([`HostSettings::keep_world_and_ops`]).
+    /// Who is an op. Nobody, unless said or read from a list ([`HostSettings::keep_world_and_lists`]).
     pub ops: Ops,
+    /// The groups and rules. None, unless said or read from their file ([`HostSettings::keep_world_and_lists`]).
+    pub rules: Rules,
 }
 
 impl HostSettings {
@@ -293,19 +300,25 @@ impl HostSettings {
             ships: ShipSettings::default(),
             roots: Roots::nobody(),
             ops: Ops::none(),
+            rules: Rules::none(),
         }
     }
 
-    /// Keeps the world in `world_file`, if one is named, and reads the ops from their list, where every change to them is
-    /// then written: `ops_list`, or the file beside the world file under its name with `.ops` after it. With neither, the ops
-    /// last as long as the server. The error is why the list could not be read.
-    pub fn keep_world_and_ops(
+    /// Keeps the world in `world_file`, if one is named, and reads the ops and the rules from their files, where every change
+    /// to them is then written: `ops_list` and `rules`, or the files beside the world file under its name with `.ops` and
+    /// `.rules` after it. With neither a world nor a file named, they last as long as the server. The error is why one could
+    /// not be read.
+    pub fn keep_world_and_lists(
         &mut self,
         world_file: Option<PathBuf>,
         ops_list: Option<PathBuf>,
+        rules: Option<PathBuf>,
     ) -> Result<(), String> {
         if let Some(list) = ops_file(world_file.as_deref(), ops_list) {
             self.ops = ops_kept_in(list)?;
+        }
+        if let Some(file) = rules_file(world_file.as_deref(), rules) {
+            self.rules = rules_kept_in(file)?;
         }
         self.world_file = world_file;
         Ok(())
@@ -426,6 +439,7 @@ impl<G: GameDefinition> ServerThread<G> {
                 counted_challenges: false,
                 roots: settings.roots,
                 ops: settings.ops,
+                rules: settings.rules,
             },
         )?;
         let (console, typed) = channel::<ConsoleLine>();

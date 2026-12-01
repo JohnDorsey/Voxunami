@@ -73,6 +73,7 @@ impl DedicatedServer {
             ships: server::ShipSettings::default(),
             roots_file: None,
             ops_file: None,
+            rules_file: None,
             root_keys: Vec::new(),
         };
         let thread = std::thread::spawn(move || serve_until::<Cave>(&options, listener, &stopping));
@@ -502,6 +503,7 @@ fn a_dedicated_server_does_not_start_when_its_packs_have_problems() {
         ships: server::ShipSettings::default(),
         roots_file: None,
         ops_file: None,
+        rules_file: None,
         root_keys: Vec::new(),
     };
     let error = serve_until::<Cave>(&options, listener, &AtomicBool::new(true)).unwrap_err();
@@ -550,6 +552,8 @@ fn a_dedicated_server_makes_root_of_the_keys_it_is_told_of_and_has_a_console() {
     let address = listener.local_address().unwrap();
     let folder = scratch_directory("dedicated_ops");
     let op_list = folder.join("ops");
+    let rule_file = folder.join("who_may_what");
+    std::fs::write(&rule_file, "deny everyone voxunami_cave:fly\n").unwrap();
     let options = ServeOptions {
         listen: address.to_string(),
         seed: SEED,
@@ -560,6 +564,7 @@ fn a_dedicated_server_makes_root_of_the_keys_it_is_told_of_and_has_a_console() {
         ships: server::ShipSettings::default(),
         roots_file: None,
         ops_file: Some(op_list.clone()),
+        rules_file: Some(rule_file.clone()),
         root_keys: vec![owner.player_key()],
     };
     let stop = Arc::new(AtomicBool::new(false));
@@ -604,6 +609,17 @@ fn a_dedicated_server_makes_root_of_the_keys_it_is_told_of_and_has_a_console() {
     // written at once, in the file that was named
     let written = std::fs::read_to_string(&op_list).unwrap();
     assert!(written.contains(&key.to_string()), "{written}");
+    // the rules of the file that was named are the server's, and are written back to it with their log beside it
+    assert_eq!(
+        answer(&mut other, "/fly"),
+        ["you may not use /fly: a rule denies it to everyone"]
+    );
+    let said = console.run("perm revoke everyone fly").unwrap();
+    assert!(said[0].starts_with("taken back from everyone"), "{said:?}");
+    let written = std::fs::read_to_string(&rule_file).unwrap();
+    assert!(!written.contains("voxunami_cave:fly"), "{written}");
+    let log = std::fs::read_to_string(folder.join("who_may_what.log")).unwrap();
+    assert!(log.contains("\tconsole\ttaken back from everyone"), "{log}");
     stop.store(true, Ordering::Relaxed);
     thread.join().unwrap().unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
@@ -645,7 +661,7 @@ fn the_ops_of_a_world_are_in_a_list_beside_its_file_and_are_there_at_the_next_st
     let settings_for = |world_file: PathBuf| {
         let mut settings = HostSettings::of_the_player(VIEW_RADIUS, hosting.player_key());
         settings
-            .keep_world_and_ops(Some(world_file), None)
+            .keep_world_and_lists(Some(world_file), None, None)
             .map(|()| settings)
     };
     let start = |world_file: PathBuf| {
@@ -686,6 +702,71 @@ fn the_ops_of_a_world_are_in_a_list_beside_its_file_and_are_there_at_the_next_st
     // a list that cannot be read whole stops the start
     std::fs::write(folder.join("world.vox.ops"), "not a key\n").unwrap();
     let error = settings_for(folder.join("world.vox")).unwrap_err();
+    assert!(error.contains("line 1"), "{error}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_rules_of_a_world_are_beside_its_file_and_are_there_at_the_next_start() {
+    let folder = scratch_directory("rules_beside");
+    let hosting = Identity::from_secret([207; 32]);
+    let guest = Identity::from_secret([208; 32]);
+    let start = || {
+        let content = CaveContent::new();
+        let world = content.new_overworld_world(SEED);
+        let mut settings = HostSettings::of_the_player(VIEW_RADIUS, hosting.player_key());
+        settings
+            .keep_world_and_lists(Some(folder.join("world.vox")), None, None)
+            .unwrap();
+        ServerThread::<Cave>::start(content, world, settings).unwrap()
+    };
+    let join =
+        |host: &ServerThread<Cave>, who: &Identity| join_as(Box::new(host.connect().unwrap()), who);
+
+    let host = start();
+    let mut at_home = join(&host, &hosting);
+    let visitor = join(&host, &guest);
+    let key = guest.player_key();
+    for command in [
+        "/perm group create builders".to_owned(),
+        format!("/perm group add builders {key}"),
+        "/perm grant builders gamemode for 1h".to_owned(),
+    ] {
+        let replies = answer(&mut at_home, &command);
+        assert!(replies[0].contains(" now "), "{command}: {replies:?}");
+    }
+    drop((at_home, visitor));
+    host.stop().unwrap();
+    let written = std::fs::read_to_string(folder.join("world.vox.rules")).unwrap();
+    assert!(
+        written.contains(&format!("member builders {key}"))
+            && written.contains("allow group builders voxunami_cave:gamemode until "),
+        "{written}"
+    );
+    let log = std::fs::read_to_string(folder.join("world.vox.rules.log")).unwrap();
+    assert_eq!(log.lines().count(), 3, "{log}");
+
+    let host = start();
+    let mut visitor = join(&host, &guest);
+    assert_eq!(
+        answer(&mut visitor, "/gamemode"),
+        ["this world is in creative mode"]
+    );
+    let mut at_home = join(&host, &hosting);
+    let rules = answer(&mut at_home, "/perm rules");
+    assert!(
+        rules[0].starts_with("group builders may use voxunami_cave:gamemode (for another "),
+        "{rules:?}"
+    );
+    drop((at_home, visitor));
+    host.stop().unwrap();
+
+    // rules that cannot be read whole stop the start
+    std::fs::write(folder.join("world.vox.rules"), "allow someone\n").unwrap();
+    let mut settings = HostSettings::local(VIEW_RADIUS);
+    let error = settings
+        .keep_world_and_lists(Some(folder.join("world.vox")), None, None)
+        .unwrap_err();
     assert!(error.contains("line 1"), "{error}");
     std::fs::remove_dir_all(&folder).unwrap();
 }

@@ -14,7 +14,7 @@ use world_storage::{FarFileMaker, SavedShip, Section, ShipFormat, WorldData};
 
 use entities::EntityCatalog;
 
-use crate::command::{Argument, CommandClass, CommandNode, CommandSpec, DefaultAccess};
+use crate::command::{Argument, Asked, CommandClass, CommandNode, CommandSpec};
 use crate::context::{CommandOutcome, Context, Intent, MindContext, Queue, Queued};
 use crate::error::RegistrationError;
 use crate::event::{
@@ -23,7 +23,8 @@ use crate::event::{
 use crate::forms::{UiAction, UiClose, UiResponse};
 use crate::hole::{HoleAnswer, HoleRequest};
 use crate::perm_command::{self, PERM_COMMAND};
-use crate::permission::{Actor, Ops, Permissions, Roots};
+use crate::perm_queries::{A_BAN_WINS, A_DENY_GOES_DOWN, NARROWER_WINS};
+use crate::permission::{Actor, Ops, Permissions, Refusal, Roots, Rules};
 use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
@@ -96,6 +97,20 @@ impl PluginHost {
         self
     }
 
+    /// The same, with these rules. Without them there are none, and what is changed lasts as long as the server.
+    pub fn with_rules(mut self, rules: Rules) -> Self {
+        self.queue.permissions.set_rules(rules);
+        self
+    }
+
+    /// The same, saying how many ticks the server makes a second, which the times of rules are counted in. Without it, 20.
+    pub fn with_ticks_per_second(mut self, ticks_per_second: u32) -> Self {
+        self.queue
+            .permissions
+            .set_ticks_per_second(ticks_per_second);
+        self
+    }
+
     /// How many ticks delivered more than [`CASCADE_LIMIT`] events.
     pub fn cascade_overflows(&self) -> u32 {
         self.queue.overflows
@@ -145,16 +160,7 @@ impl PluginHost {
     /// Every command and subcommand the server has, with the id it has in permissions and the class it was declared with,
     /// in order of command name (the host's own `/help` among them).
     pub fn command_nodes(&self) -> Vec<CommandNode> {
-        let mut nodes = Vec::new();
-        for spec in command_list(&self.registry) {
-            let pack = self
-                .registry
-                .commands
-                .get(spec.name())
-                .map_or(HELP_PACK, |entry| entry.pack.as_str());
-            nodes.extend(spec.nodes(pack));
-        }
-        nodes
+        all_nodes(&self.registry)
     }
 
     /// The scope of each piece of saved plugin state, in the order the sections are written.
@@ -281,23 +287,40 @@ impl Caller<'_> {
         }
     }
 
-    /// Refuses, with words, what is not for the caller. `typed` is what they asked for.
-    fn check(
-        &self,
-        permissions: &Permissions,
-        access: DefaultAccess,
-        typed: &str,
-    ) -> Result<(), String> {
-        let decision = permissions.decide(&self.actor, access);
+    /// Refuses what is not for the caller. The error is why; [`refusal`] puts it into words for them.
+    fn check(&self, permissions: &Permissions, asked: &Asked, now: u64) -> Result<(), String> {
+        let decision = permissions.decide(&self.actor, asked, now);
         if decision.allowed {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(decision.reason_for_the_refused())
         }
-        let whom = match access {
-            DefaultAccess::Nobody => "only root may",
-            _ => "it is for ops",
-        };
-        Err(format!("you may not use {typed}: {whom}"))
     }
+
+    /// Refuses with words, and remembers that a player was refused (`/perm why PLAYER`).
+    fn check_and_remember(
+        &self,
+        permissions: &mut Permissions,
+        asked: &Asked,
+        typed: &str,
+        now: u64,
+    ) -> Result<(), String> {
+        self.check(permissions, asked, now).map_err(|reason| {
+            if let Actor::Player { key, .. } = &self.actor {
+                permissions.refused(Refusal {
+                    key: *key,
+                    when: now,
+                    typed: typed.to_owned(),
+                    reason: reason.clone(),
+                });
+            }
+            refusal(typed, &reason)
+        })
+    }
+}
+
+fn refusal(typed: &str, reason: &str) -> String {
+    format!("you may not use {typed}: {reason}")
 }
 
 /// A command as typed down to the subcommand reached.
@@ -326,13 +349,14 @@ impl HoleRunner for CommandRunner<'_> {
             caller,
         } = self;
         let (registry, tick) = (*registry, *tick);
+        let now = world.world_tick();
         if call.name == HELP_COMMAND && !registry.commands.is_empty() {
             let words: Vec<&str> = call
                 .items
                 .iter()
                 .flat_map(|item| item.text.split_whitespace())
                 .collect();
-            for reply in help(registry, &queue.permissions, caller, &words)? {
+            for reply in help(registry, &queue.permissions, caller, &words, now)? {
                 caller.tell(world, &reply);
             }
             return Ok(CommandValue::None);
@@ -341,16 +365,17 @@ impl HoleRunner for CommandRunner<'_> {
             let spec = perm_command::spec(true);
             let arguments = spec.parse_items(&call.items)?;
             let subcommand = arguments.subcommand();
-            let access = spec.access_of(subcommand);
-            caller.check(&queue.permissions, access, &typed(&spec, subcommand))?;
+            let asked = spec.asked(HELP_PACK, subcommand);
             let permissions = &mut queue.permissions;
-            for reply in perm_command::run(permissions, &caller.actor, &arguments, world)? {
+            caller.check_and_remember(permissions, &asked, &typed(&spec, subcommand), now)?;
+            let nodes = all_nodes(registry);
+            for reply in perm_command::run(permissions, &caller.actor, &arguments, &nodes, world)? {
                 caller.tell(world, &reply);
             }
             return Ok(CommandValue::None);
         }
         let Some(entry) = registry.commands.get(call.name.as_str()) else {
-            let usages: Vec<String> = commands_seen_by(registry, &queue.permissions, caller)
+            let usages: Vec<String> = commands_seen_by(registry, &queue.permissions, caller, now)
                 .iter()
                 .map(|spec| spec.listing())
                 .collect();
@@ -363,7 +388,8 @@ impl HoleRunner for CommandRunner<'_> {
         let arguments = entry.spec.parse_items(&call.items)?;
         let subcommand = arguments.subcommand();
         let asked = typed(&entry.spec, subcommand);
-        caller.check(&queue.permissions, entry.spec.access_of(subcommand), &asked)?;
+        let node = entry.spec.asked(&entry.pack, subcommand);
+        caller.check_and_remember(&mut queue.permissions, &node, &asked, now)?;
         let Some(client) = caller.client else {
             return Err(format!("{asked} needs a player: the console is not one"));
         };
@@ -399,8 +425,24 @@ impl HoleRunner for CommandRunner<'_> {
 /// The name of the command the host provides itself.
 pub(crate) const HELP_COMMAND: &str = "help";
 
-/// The pack of the host's own command: the engine.
+/// The pack of the host's own commands: the engine.
 const HELP_PACK: &str = "engine";
+
+/// The pack of the command of that name.
+fn pack_of<'registry>(registry: &'registry Registry, name: &str) -> &'registry str {
+    registry
+        .commands
+        .get(name)
+        .map_or(HELP_PACK, |entry| entry.pack.as_str())
+}
+
+/// Every command and subcommand there is, the host's own among them.
+fn all_nodes(registry: &Registry) -> Vec<CommandNode> {
+    command_list(registry)
+        .into_iter()
+        .flat_map(|spec| spec.nodes(pack_of(registry, spec.name())))
+        .collect()
+}
 
 /// The commands there are, as the caller sees them: without what they may not use. `/perm` is listed only for one who can do
 /// something with it besides asking what they are.
@@ -408,17 +450,18 @@ fn commands_seen_by(
     registry: &Registry,
     permissions: &Permissions,
     caller: &Caller<'_>,
+    now: u64,
 ) -> Vec<CommandSpec> {
-    let allowed = |access: DefaultAccess| permissions.decide(&caller.actor, access).allowed;
+    let allowed = |asked: &Asked| permissions.decide(&caller.actor, asked, now).allowed;
     command_list(registry)
         .into_iter()
         .filter_map(|spec| {
             if spec.name() == PERM_COMMAND {
                 perm_command::spec(permissions.offers_setup())
-                    .seen_by(&allowed)
+                    .seen_by(HELP_PACK, &allowed)
                     .filter(CommandSpec::has_subcommands)
             } else {
-                spec.seen_by(&allowed)
+                spec.seen_by(pack_of(registry, spec.name()), &allowed)
             }
         })
         .collect()
@@ -450,14 +493,16 @@ fn command_list(registry: &Registry) -> Vec<CommandSpec> {
 }
 
 /// The replies to `/help`: a line for every command the caller may use, or the lines of the one named (or of a subcommand of
-/// it). Asking about what is not there, or what is not for them, fails.
+/// it). Asking about what is not there, or what is not for them, fails. `/help perm` says how rules decide to one who deals in
+/// them.
 fn help(
     registry: &Registry,
     permissions: &Permissions,
     caller: &Caller<'_>,
     words: &[&str],
+    now: u64,
 ) -> Result<Vec<String>, String> {
-    let specs = commands_seen_by(registry, permissions, caller);
+    let specs = commands_seen_by(registry, permissions, caller, now);
     let help_line = || format!("{}: {}", help_spec().usage(), help_spec().summary());
     match words {
         [] => Ok(specs
@@ -468,24 +513,40 @@ fn help(
             let wanted = wanted.strip_prefix('/').unwrap_or(wanted);
             match specs.iter().find(|spec| spec.name() == wanted) {
                 // (more words than the command has subcommands: what `/help` itself says it takes)
-                Some(spec) => spec.describe(path).ok_or_else(help_line),
+                Some(spec) => {
+                    let mut lines = spec.describe(path).ok_or_else(help_line)?;
+                    if spec.name() == PERM_COMMAND
+                        && path.is_empty()
+                        && (spec.has_subcommand("why") || spec.has_subcommand("grant"))
+                    {
+                        lines.extend(
+                            [A_BAN_WINS, NARROWER_WINS, A_DENY_GOES_DOWN].map(str::to_owned),
+                        );
+                    }
+                    Ok(lines)
+                }
                 None if path.is_empty() => match command_list(registry)
                     .iter()
                     .find(|spec| spec.name() == wanted)
                 {
                     // it is there, but it is not in the list of what they may use
                     Some(spec) => {
-                        caller.check(permissions, spec.access_of(&[]), &typed(spec, &[]))?;
+                        let pack = pack_of(registry, spec.name());
+                        caller
+                            .check(permissions, &spec.asked(pack, &[]), now)
+                            .map_err(|reason| refusal(&typed(spec, &[]), &reason))?;
                         // either some of it is theirs (`/perm`, for one who may only ask what they are) or none of it is
                         let spec = if spec.name() == PERM_COMMAND {
                             perm_command::spec(permissions.offers_setup())
                         } else {
                             spec.clone()
                         };
-                        spec.seen_by(&|access| permissions.decide(&caller.actor, access).allowed)
-                            .ok_or_else(|| format!("you may not use any of /{wanted}"))?
-                            .describe(path)
-                            .ok_or_else(help_line)
+                        spec.seen_by(pack, &|asked| {
+                            permissions.decide(&caller.actor, asked, now).allowed
+                        })
+                        .ok_or_else(|| format!("you may not use any of /{wanted}"))?
+                        .describe(path)
+                        .ok_or_else(help_line)
                     }
                     None => Err(format!("there is no command {wanted}; /help lists them")),
                 },

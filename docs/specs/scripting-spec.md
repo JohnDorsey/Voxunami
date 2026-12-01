@@ -195,14 +195,11 @@ Decisions P1 to P7 and P9 are **[decided 2026-11-23]**; the parts the owner did 
 
 The owner approved two layers (P1). **[decided]**
 
-- **Layer 1, everyday rules** (groups, teams, personal grants): the **narrower rule wins**; at equal narrowness **deny wins**. "Alice is the exception" is one added rule.
+- **Layer 1, everyday rules** (groups, teams, personal grants): the **narrower rule wins**. "Alice is the exception" is one added rule.
 - **Layer 2, guardrails**, written only by root: **a deny here always wins** and nothing local undoes it. Bans, quarantine, "nobody may". The weak spot of the one study (a group-wide ban a personal allow defeated) is why safety denies live here.
-- **Narrower** needs a definition, because a rule is narrow in two ways, *who* and *what*. **[proposed, S1; medium confidence, flagged as the part most worth a playtest]**
-  1. Compare **what** first: an exact id beats a subtree beats a pack beats a class.
-  2. If the same, compare **who**: a personal rule beats a group's, a group's beats `everyone`.
-  3. If still the same, deny wins.
-  An admin who names one command meant that command, so what-first is the reading of "the exception is the more specific statement". The playtest fixtures (section 12) include the two-dimension conflict on purpose.
-- **This tie-break is not the one the study's authors proposed**, which refuses when one rule is narrower in who and the other in what (it is what the Windows rule they compared against does there; `permissions-playtest.md`, finding 1 and "Without testers", and two more things the rule as written does that an admin may not expect). No testers can be found for now, so the choice is the owner's.
+- **Narrower** needs a definition, because a rule is narrow in two ways, *who* and *what*. **[decided 2026-11-30: the study's authors' rule]** What: an exact id beats a subtree (a deeper one beats a shallower one) beats a pack beats a class. Who: a personal rule beats a group's, a group's beats `everyone`. A rule beats another only when it is at least as narrow in both and narrower in one. Of the rules that nothing beats, **a deny wins**: so a conflict in both ways (a team's deny of one command against a person's allow of everything) refuses. This replaces the draft's S1 ("what first, then who"), which did not say that it differed from the study's; why and what was looked at: `permissions-playtest.md`, "Without testers".
+- **A deny of a command covers its subcommands; an allow does not.** **[decided 2026-11-30]** A deny of `/gamemode` stops `/gamemode creative` too; it counts there as a deny of everything below `gamemode`. An allow of `/gamemode` allows `/gamemode` alone.
+- **A deny of a class** is the weakest deny there is among everyday rules (any allow of a pack beats it): one that must hold is written as a ban. **[decided 2026-11-30]**
 - **Never join two layers with OR.** A decision is the guardrail answer first, then the everyday answer. (Paper's "level passes OR node passes" can never take power from an op.) **[decided in effect, `permissions-survey.md` open problem 4]**
 - Print the rule in two sentences in `help`, and make every explanation quote the sentence that applied.
 - The `op` group is an allow on the whole tree at the lowest everyday rank, so that an explicit deny on one command can still apply to ops; guardrail denies bind ops too. Root and the console are not bound by the everyday layer, and a root key cannot be denied (7.7). **[proposed]**
@@ -276,6 +273,32 @@ The check is in `engine/plugin_host` (`permission.rs`, and `/perm` in `perm_comm
 - No protocol change.
 - **Not built, with 4b:** grants and the two layers, delegation, expiry, the change log, `why/what/who`, `/perm new`.
 - **Open to the owner:** `/ship distance` changes a setting of the server and is for everyone (it was not in the list of op-only commands); whether reading forms should be open. (4b's groups and grants belong in server files too, for the reason the ops moved.)
+
+### As built (phase 4b, groups and rules, 2026-11-30)
+
+The rule book is `engine/plugin_host/src/rules.rs`, the check `permission.rs`, the commands `perm_command.rs` (with `perm_words.rs` and `perm_queries.rs`), the files `engine/game_shell/src/permission_files.rs`. The rule that decides is 7.3 as the owner changed it. What differs from the text above, or was not said there:
+
+**The check.** The console and root may use everything. Otherwise: a ban refuses; else the everyday rules about the player decide; else an op may use what is proposed for ops; else the command's proposal holds. `/help`, a bare `/perm` and `/perm become_root` are anyone's, banned or not, since they are how one finds out why.
+
+**Ops** are no longer "an allow on the whole tree" (7.3 [proposed]): they have what 4a gave them, which is what is proposed for ops or everyone. The commands that change rules are proposed for nobody, so an op has them only if granted, and `/perm why|what|who|rules|log` are proposed for ops. Rules can name the group `op` like any other.
+
+**Commands** (in addition to 7.9's):
+- `/perm group create|delete|list|members|add|remove`, `/perm group manage|unmanage GROUP WHO` (the management grant of 7.6; there is **no rank**, which the owner accepted dropping).
+- `/perm grant|deny WHO WHAT [for TIME]`, `/perm revoke WHO WHAT` (`*` for all of theirs), `/perm ban WHO [WHAT] [for TIME]`, `/perm unban WHO [WHAT]`. A ban with no target covers every command there is and will be, a fifth target only bans (and `revoke *`) use.
+- `/perm why PLAYER [ACTION]` (no action: what they were refused lately), `/perm what PLAYER`, `/perm who ACTION`, `/perm rules [WHO]` (marks a rule that no command answers to, 7.1's "dangling"), `/perm log [N]`.
+- **WHO** is `everyone`, a group, a connected player's nickname or a key; a word that names a group is the group, and a player of that name is said `player:NAME`. **WHAT** may leave out the pack (`ship.push`, `ship.*`) and may start with `/`. **TIME** is one number and `s`, `m`, `h` or `d`.
+- A new rule must name something there is. `revoke` need not, so a rule about a plugin that is away can be taken back.
+- **A timed rule or ban never takes the place of one that lasts longer** (it would end that one for good when its own time ran out): the command says to take the other back first.
+
+**Delegation.** One who is not root and has been granted `grant`, `deny` or `revoke` may change a rule only if they may use every command it covers, **now and until the rule would end** ("in the scope you hold it" counts time, so a right held for an hour cannot be made lasting). Only root and the console write bans, make or delete groups, and say who manages one; those cannot be granted. `/perm group add|remove` is for root and the group's managers, and no rule gives it (a deny or ban does stop a manager). **A manager can give and take everything the group's rules give and take**, bans on the group included: that is what managing it means. Nobody manages `op` or `everyone`.
+
+**Time** is the world's clock (`ServerWorld::world_tick`), which is saved with the world and stands still while no server runs: "for 1h" is an hour of the server running. The server's tick count restarts at each start and could not be used. Two cases follow from the rules being the server's and the clock the world's: rules taken to a world with an older clock last longer, and a server that stops without saving sets the clock, and so the time left, back to the last save.
+
+**Explaining.** A refusal says what refused (`it is for ops`, `a rule denies it to group red`, `you are banned from it`); `why` names every rule that decided, was against it, or was beaten, and quotes the sentence of 7.3 that applied; `/help perm` says all three sentences to one who deals in rules. The refusals kept are the last 256 of all players, in memory.
+
+**Files.** `<world>.rules` (or `serve --rules FILE`): groups, members, managers, rules, bans, one a line, written whole at each change; a line that cannot be read stops the start; comments added by hand are lost. `<the rules file>.log`: one line a change, only appended; the last 200 are at hand for `/perm log`. As the ops are, none of it is part of the world. `serve` refuses options that would make two of these, the world, the roots or the ops one file.
+
+**Not built:** `/perm new` and "packs start closed" (7.5) wait until there are packs an administrator installs; so does the switch that ignores pack proposals. No `export`/`import` (later), no undo (later), no tags. Permissions still cover commands only: placing and breaking blocks are not asked about.
 
 ## 8. Commands become richer
 
@@ -390,7 +413,7 @@ Tests first in each phase, the safest piece next, verify, continue (the project'
 | **2 line language** *(built 2026-11-24, see "As built" after 4.7)* | scanner and evaluator for `/` and `.` holes (no Monty yet), escapes, typed slots, return values, errors that name the hole | scanner property tests; golden table of section 4.7; "results are never rescanned" test; client `{.}` escaping test |
 | **3 subcommands** *(built 2026-11-29 with S11 and S12, see "As built" after 8.1; the result classes of S14 wait for phase 5)* | the tree in `CommandSpec`, ids, classes, usage and `help` from the tree, the self-check | every existing command parses the same text as before; usage lines unchanged except the new ones (the owner unpinned them on 2026-11-29) |
 | **4a actors and ops** *(built 2026-11-29, see "As built" after 7.9)* | `Actor`, the `op` group, op-only defaults, `/perm become_root`, the root list, console as root | `/gamemode`, `light`, `tp` refused for a non-op with words; the first-start flow; empty list means nobody |
-| **4b groups and grants** | groups, grants, the two layers, delegation, expiry in ticks, change log, `why/what/who`, `/perm new`, packs' proposed defaults | decision-record golden tests; the two-dimension conflict fixtures; a ban in the guardrail layer beats a personal allow; expiry is by tick (a clock-free test); a rename keeps grants |
+| **4b groups and grants** *(built 2026-11-30, see "As built (phase 4b)" after 7.9; `/perm new` and packs' closed start are not)* | groups, grants, the two layers, delegation, expiry in ticks, change log, `why/what/who`, `/perm new`, packs' proposed defaults | decision-record golden tests; the two-dimension conflict fixtures; a ban in the guardrail layer beats a personal allow; expiry is by tick (a clock-free test); a rename keeps grants |
 | **P playtest** | the protocol in `docs/history/permissions-survey/notes-5-models-and-method.md` (five testers, three rounds, success criteria first) on tasks T3, T8, T11, T13 first; planned in `permissions-playtest.md` | **no later than the first prototype of 4b's two layers** (P10) |
 | **data review** | a document: what Monty sees, and its Python names, for the owner's yes | owner's review; no code |
 | **5 scripts** | the Monty host, `>` and `{>}`, budget and limits, `server.players.by_nickname`, `re` denied | budget cut-off at the same step every run; `{>1+1}` prints `2`; a runaway loop is stopped; a script cannot reach what the actor may not |
@@ -402,7 +425,7 @@ Tests first in each phase, the safest piece next, verify, continue (the project'
 
 **The owner answered yes to S1 to S9 on 2026-11-24** (and renamed the setup command, 7.8). S10 came from the spike and was answered the same day (4.2). None blocks phase 1 or 2.
 
-- **S1. Which narrower?** What first, then who (7.3). *Recommend yes; confidence medium; playtest it.*
+- **S1. Which narrower?** What first, then who (7.3). *Recommend yes; confidence medium; playtest it.* **Replaced 2026-11-30:** no testers could be found, and the owner took the study's rule instead (7.3).
 - **S2. Who may type `>` on a server?** Ops only by default, a permission any admin may grant. *Recommend yes.*
 - **S3. Do chat lines hold holes?** `hello {>1+1}` run as the sender, so a player can write their position into a message. *Recommend yes, same permission as `>`; without it a hole in chat is plain text.*
 - **S4. Multi-line code?** A continuation prompt, no editor yet (9.2). *Recommend yes.*

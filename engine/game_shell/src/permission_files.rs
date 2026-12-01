@@ -1,13 +1,17 @@
-//! The lists of keys a server is run with (scripting-spec.md 7.8): who is root and who is an op. Each is a text file of one
-//! public key a line, kept apart from the world, since it says who may do what with the server and not what the world is. Lines
-//! that are blank or start with `#` are not read; a line that is neither those nor a key stops the server from starting, since
-//! a list that is half read would say less than its owner meant. A list is read when the server starts and written when the
-//! server changes it.
+//! The files a server is run with that say who may do what with it (scripting-spec.md 7): who is root, who is an op, the rules,
+//! and the log of changes. All are kept apart from the world, since they say who may do what with the server and not what the
+//! world is.
+//!
+//! The lists of roots and of ops are text files of one public key a line. The rules are a text file of one group, member or rule
+//! a line (the server writes it at each change, so comments added by hand are not kept). Blank lines and lines that start with
+//! `#` are not read; a line that cannot be read stops the server from starting, since a file that is half read would say less
+//! than its owner meant. The log of changes only ever grows, a line at a time, and decides nothing.
 
 use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use plugin_host::{ListKeeper, Ops, Roots};
+use plugin_host::{ListKeeper, Ops, Roots, RuleKeeper, Rules};
 use protocol::PlayerKey;
 use world_storage::file::write_atomically;
 
@@ -16,6 +20,8 @@ use crate::options::ServeOptions;
 const ROOTS_HEADING: &str =
     "# The public keys of those who may use everything on this server, one a line.\n";
 const OPS_HEADING: &str = "# The public keys of the ops of this server, one a line.\n";
+const RULES_HEADING: &str =
+    "# Who may use what on this server. Written by the server at each change: see /perm.\n";
 
 /// The file beside the world file under its name with `suffix` after it.
 fn beside(world_file: &Path, suffix: &str) -> Option<PathBuf> {
@@ -37,14 +43,29 @@ pub(crate) fn ops_file(world_file: Option<&Path>, named: Option<PathBuf>) -> Opt
     named.or_else(|| beside(world_file?, ".ops"))
 }
 
+/// Where the rules are kept: the file that was named, else beside the world file, else nowhere.
+pub(crate) fn rules_file(world_file: Option<&Path>, named: Option<PathBuf>) -> Option<PathBuf> {
+    named.or_else(|| beside(world_file?, ".rules"))
+}
+
+/// Where the changes of the rules kept in `rules` are logged: beside them.
+fn log_file(rules: &Path) -> Option<PathBuf> {
+    beside(rules, ".log")
+}
+
+/// The text of the file; nothing if there is no file.
+fn read_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
 /// The keys in the file; none if there is no file.
 fn read(path: &Path) -> Result<BTreeSet<PlayerKey>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
-    };
-    text.lines()
+    read_text(path)?
+        .lines()
         .enumerate()
         .map(|(number, line)| (number, line.trim()))
         .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
@@ -88,6 +109,69 @@ impl ListKeeper for FileKeeper {
     }
 }
 
+/// Keeps the rules in their file and adds the changes to the log beside it.
+struct RuleFiles {
+    rules: PathBuf,
+    log: PathBuf,
+}
+
+impl RuleKeeper for RuleFiles {
+    fn keep(&mut self, rules: &str) -> Result<(), String> {
+        let text = format!("{RULES_HEADING}{rules}");
+        write_atomically(&self.rules, text.as_bytes())
+            .map_err(|error| format!("cannot write {}: {error}", self.rules.display()))
+    }
+
+    fn record(&mut self, line: &str) -> Result<(), String> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .and_then(|mut file| writeln!(file, "{line}"))
+            .map_err(|error| format!("cannot write {}: {error}", self.log.display()))
+    }
+
+    fn note(&mut self, line: &str) {
+        println!("{line}");
+    }
+}
+
+/// The rules in this file and the log beside it (none if they are not there), written back as they change.
+pub(crate) fn rules_kept_in(path: PathBuf) -> Result<Rules, String> {
+    let log = log_file(&path).ok_or_else(|| format!("{} is not a file's name", path.display()))?;
+    // (the log decides nothing, so what is damaged in it is passed over and not an error)
+    let changes = match std::fs::read(&log) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("cannot read {}: {error}", log.display())),
+    };
+    let rules = Rules::read(&read_text(&path)?, &changes)
+        .map_err(|error| format!("{} of {}", error, path.display()))?;
+    Ok(rules.kept_by(Box::new(RuleFiles { rules: path, log })))
+}
+
+/// Refuses options that would have one file be two things: a list of ops that was also the list of roots would make every op
+/// root at the next start, and rules written over the world would lose it.
+fn check_the_files_differ(options: &ServeOptions) -> Result<(), String> {
+    let world = options.world_file.as_deref();
+    let rules = rules_file(world, options.rules_file.clone());
+    let files = [
+        ("the world", options.world_file.clone()),
+        ("the list of roots", roots_file(options)),
+        ("the list of ops", ops_file(world, options.ops_file.clone())),
+        ("the rules", rules.clone()),
+        ("the log of changes", rules.as_deref().and_then(log_file)),
+    ];
+    for (index, (first, path)) in files.iter().enumerate() {
+        for (second, other) in &files[index + 1..] {
+            if path.is_some() && path == other {
+                return Err(format!("{first} and {second} cannot be the same file"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The ops listed in this file (none if it is not there), who are written back to it when they change.
 pub(crate) fn ops_kept_in(path: PathBuf) -> Result<Ops, String> {
     let keys = read(&path)?;
@@ -99,11 +183,8 @@ pub(crate) fn ops_kept_in(path: PathBuf) -> Result<Ops, String> {
 
 /// What a dedicated server that was asked for `options` says of who is root, and the lines to print for whoever runs it.
 pub(crate) fn roots_for_serving(options: &ServeOptions) -> Result<(Roots, Vec<String>), String> {
+    check_the_files_differ(options)?;
     let path = roots_file(options);
-    // (an op list that was also the root list would make every op root at the next start)
-    if path.is_some() && path == ops_file(options.world_file.as_deref(), options.ops_file.clone()) {
-        return Err("the list of roots and the list of ops cannot be the same file".to_owned());
-    }
     let mut keys = match &path {
         Some(path) => read(path)?,
         None => BTreeSet::new(),
@@ -177,6 +258,14 @@ mod tests {
             ops_file(Some(world), None),
             Some(PathBuf::from("saves/home.vox.ops"))
         );
+        assert_eq!(
+            rules_file(Some(world), None),
+            Some(PathBuf::from("saves/home.vox.rules"))
+        );
+        assert_eq!(
+            log_file(Path::new("saves/home.vox.rules")),
+            Some(PathBuf::from("saves/home.vox.rules.log"))
+        );
         let named = options(&words(&["--world", "saves/home.vox", "--roots", "who"]));
         assert_eq!(roots_file(&named), Some(PathBuf::from("who")));
         assert_eq!(
@@ -185,6 +274,7 @@ mod tests {
         );
         assert_eq!(roots_file(&options(&[])), None);
         assert_eq!(ops_file(None, None), None);
+        assert_eq!(rules_file(None, None), None);
     }
 
     #[test]
@@ -202,6 +292,42 @@ mod tests {
         let error = read(&path).unwrap_err();
         assert!(error.contains("line 2"), "{error}");
         assert!(ops_kept_in(path).is_err());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_rules_and_their_log_are_written_and_read_back_and_a_bad_line_stops_the_start() {
+        let folder = scratch("rules");
+        let path = folder.join("home.rules");
+        let log = folder.join("home.rules.log");
+        let mut files = RuleFiles {
+            rules: path.clone(),
+            log: log.clone(),
+        };
+        assert!(rules_kept_in(path.clone()).is_ok(), "no files are no rules");
+        files.keep("group red\n").unwrap();
+        files.record("1\tconsole\tfirst").unwrap();
+        files.record("2\tconsole\tsecond").unwrap();
+        files.keep("group blue\n").unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.starts_with('#'), "{written}");
+        assert!(written.ends_with("group blue\n"), "{written}");
+        assert!(!written.contains("group red"), "the whole is written anew");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "1\tconsole\tfirst\n2\tconsole\tsecond\n",
+            "the log only grows"
+        );
+        assert!(rules_kept_in(path.clone()).is_ok());
+        // the log decides nothing: a damaged one does not stop the start
+        std::fs::write(&log, [0xff, 0xfe, b'\n']).unwrap();
+        assert!(rules_kept_in(path.clone()).is_ok());
+        std::fs::write(&path, "group blue\nnot a rule\n").unwrap();
+        let error = rules_kept_in(path).unwrap_err();
+        assert!(
+            error.contains("line 2") && error.contains("home.rules"),
+            "{error}"
+        );
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -231,11 +357,15 @@ mod tests {
     }
 
     #[test]
-    fn one_file_cannot_be_both_lists() {
+    fn one_file_cannot_be_two_things() {
         for arguments in [
             &["--roots", "who", "--ops", "who"][..],
             &["--world", "home.vox", "--roots", "home.vox.ops"],
             &["--world", "home.vox", "--ops", "home.vox.roots"],
+            &["--rules", "who", "--ops", "who"],
+            &["--world", "home.vox", "--rules", "home.vox"],
+            &["--world", "home.vox", "--rules", "home.vox.roots"],
+            &["--rules", "who", "--roots", "who.log"],
         ] {
             let error = roots_for_serving(&options(&words(arguments))).unwrap_err();
             assert!(error.contains("the same file"), "{arguments:?}: {error}");

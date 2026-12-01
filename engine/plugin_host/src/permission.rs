@@ -1,26 +1,31 @@
-//! Who may use which command (scripting-spec.md sections 6 and 7): an actor, the root keys, the group of ops, and the check.
+//! Who may use which command (scripting-spec.md sections 6 and 7): an actor, the root keys, the group of ops, the rules an
+//! administrator has written ([`crate::rules`]), and the check that puts them together.
 //!
-//! A command says whom it is for until an administrator says otherwise ([`crate::CommandSpec::default_access`]): everyone
-//! (the default), the ops, or nobody. Root may use everything, as the console may. Which keys are root and which are ops is for
-//! the program that runs the server to say ([`Roots`], [`Ops`]) and to keep ([`ListKeeper`]). Neither is part of the world: a
-//! world that someone else made says nothing of who may do what with the server that runs it.
+//! The console and root may use everything. For anyone else a ban refuses; else the everyday rules about them decide; else an
+//! op may use what is for ops or everyone; else what the command proposes holds ([`crate::CommandSpec::default_access`]):
+//! everyone (the default), the ops, or nobody. A few of the host's own commands answer to more than the rules (`/help` is
+//! anyone's, a ban is only ever root's, and so on: [`Permissions::judge`]).
 //!
-//! Groups, grants and the two layers of rules are not here yet (phase 4b).
+//! Which keys are root and which are ops, and the rules, are for the program that runs the server to say ([`Roots`], [`Ops`],
+//! [`Rules`]) and to keep ([`ListKeeper`], [`RuleKeeper`]). None of it is part of the world: a world that someone else made says
+//! nothing of who may do what with the server that runs it. The times at which rules end are times of the world
+//! (`ServerWorld::world_tick`), which goes on across a restart and stands still while no server runs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 
 use protocol::{Nickname, PlayerKey, Tick};
 
-use crate::command::DefaultAccess;
+use crate::command::{Asked, DefaultAccess};
+use crate::rules::{Cited, Judgement, OPS, RuleBook, Subject, Who};
 
 /// How long after a wrong setup code anyone has to wait before the next attempt counts, in ticks.
 pub const SETUP_CODE_WAIT_TICKS: u64 = 100;
 
-/// The one group of phase 4a that can be changed.
-pub(crate) const OPS: &str = "op";
-/// The group every player is in.
-pub(crate) const EVERYONE: &str = "everyone";
+/// How many changes are kept at hand (a file keeps them all).
+const LOG_KEPT: usize = 200;
+/// How many refusals are kept, of all players together.
+const REFUSALS_KEPT: usize = 256;
 
 /// Who is doing something.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +57,14 @@ pub enum Rule {
     Console,
     /// The player's key is a root key.
     Root,
+    /// A ban covers the command.
+    Banned,
+    /// Everyday rules allow it.
+    Granted,
+    /// Everyday rules deny it.
+    Denied,
+    /// The player may say who is in a group.
+    Manages,
     /// The command is for everyone.
     Everyone,
     /// The command is for ops and the player is one.
@@ -63,10 +76,80 @@ pub enum Rule {
 }
 
 /// The answer of a check: never a bare yes or no.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub allowed: bool,
     pub rule: Rule,
+    /// The bans that cover it, or the everyday rules that nothing beats and that say what came out.
+    pub(crate) deciding: Vec<Cited>,
+    /// Allows that lost to a deny that is not narrower than they are.
+    pub(crate) conflicting: Vec<Cited>,
+    /// Rules that a narrower one beats.
+    pub(crate) outweighed: Vec<Cited>,
+}
+
+impl Decision {
+    fn of(allowed: bool, rule: Rule) -> Self {
+        Self {
+            allowed,
+            rule,
+            deciding: Vec::new(),
+            conflicting: Vec::new(),
+            outweighed: Vec::new(),
+        }
+    }
+
+    /// What one who was refused is told.
+    pub(crate) fn reason_for_the_refused(&self) -> String {
+        let about = self.deciding.first().map(|cited| &cited.subject);
+        match (self.rule, about) {
+            (Rule::Banned, Some(Subject::Group(group))) => {
+                format!("group {group} is banned from it")
+            }
+            (Rule::Banned, Some(Subject::Everyone)) => "it is banned for everyone".to_owned(),
+            (Rule::Banned, _) => "you are banned from it".to_owned(),
+            (Rule::Denied, Some(Subject::Group(group))) => {
+                format!("a rule denies it to group {group}")
+            }
+            (Rule::Denied, Some(Subject::Everyone)) => "a rule denies it to everyone".to_owned(),
+            (Rule::Denied, _) => "a rule denies it to you".to_owned(),
+            (Rule::NeedsOp, _) => "it is for ops".to_owned(),
+            _ => "only root may".to_owned(),
+        }
+    }
+}
+
+/// How one of the host's own commands is checked, beyond the rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Special {
+    /// Anyone may, banned or not: how a player finds out what they may do, and becomes root.
+    Anyone,
+    /// Only root, whatever the rules say: the bans, and the groups and who manages them.
+    RootOnly,
+    /// Root, and one who manages a group (which one is checked when it is named). A ban or an everyday deny still refuses.
+    Managers,
+    /// The rules, and one who manages a group too.
+    RulesOrManagers,
+}
+
+fn special(asked: &Asked) -> Option<Special> {
+    if asked.id.pack() != "engine" {
+        return None;
+    }
+    let path: Vec<&str> = asked.id.path().iter().map(String::as_str).collect();
+    match path.as_slice() {
+        ["help"] | ["perm"] | ["perm", "become_root"] => Some(Special::Anyone),
+        ["perm", "ban" | "unban"]
+        | ["perm", "group", "create" | "delete" | "manage" | "unmanage"] => Some(Special::RootOnly),
+        ["perm", "group", "add" | "remove"] => Some(Special::Managers),
+        ["perm", "group", "members"] => Some(Special::RulesOrManagers),
+        _ => None,
+    }
+}
+
+/// Whether a command is only ever root's, so that granting it would give nothing.
+pub(crate) fn only_ever_root(asked: &Asked) -> bool {
+    special(asked) == Some(Special::RootOnly)
 }
 
 /// Where one of the server's lists of keys is kept, and who is told what an administrator should know.
@@ -75,6 +158,18 @@ pub trait ListKeeper: Send {
     fn keep(&mut self, keys: &BTreeSet<PlayerKey>) -> Result<(), String>;
 
     /// Something for the server's console, such as a wrong setup code. Never the code itself.
+    fn note(&mut self, line: &str);
+}
+
+/// Where the server's rules and the log of changes are kept.
+pub trait RuleKeeper: Send {
+    /// The rules changed; this is the whole text of them. The error is why they could not be kept.
+    fn keep(&mut self, rules: &str) -> Result<(), String>;
+
+    /// One more line of the log, which only ever grows.
+    fn record(&mut self, line: &str) -> Result<(), String>;
+
+    /// Something for the server's console.
     fn note(&mut self, line: &str);
 }
 
@@ -177,13 +272,94 @@ impl Ops {
     }
 }
 
-/// The roots, the ops and the state of the setup code of one running server.
+/// One change of who may do what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LogEntry {
+    /// The time of the world.
+    pub when: u64,
+    pub actor: String,
+    pub change: String,
+}
+
+impl LogEntry {
+    fn written(&self) -> String {
+        format!("{}\t{}\t{}", self.when, self.actor, self.change)
+    }
+
+    fn read(line: &str) -> Option<Self> {
+        let mut parts = line.splitn(3, '\t');
+        Some(Self {
+            when: parts.next()?.parse().ok()?,
+            actor: parts.next()?.to_owned(),
+            change: parts.next()?.to_owned(),
+        })
+    }
+}
+
+/// The rules of a server: what is written when it starts, the changes made before, and where both are kept. A server told
+/// nothing has no rules.
+#[derive(Default)]
+pub struct Rules {
+    book: RuleBook,
+    log: VecDeque<LogEntry>,
+    keeper: Option<Box<dyn RuleKeeper>>,
+}
+
+impl fmt::Debug for Rules {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Rules")
+            .field("book", &self.book)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Rules {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// The rules of the text a [`RuleKeeper`] was given, and the lines of its log. A line of the rules that cannot be read is
+    /// an error that names it; a line of the log that cannot be read decides nothing and is passed over.
+    pub fn read(rules: &str, log: &str) -> Result<Self, String> {
+        let mut entries: VecDeque<LogEntry> = log.lines().filter_map(LogEntry::read).collect();
+        while entries.len() > LOG_KEPT {
+            entries.pop_front();
+        }
+        Ok(Self {
+            book: RuleBook::read(rules)?,
+            log: entries,
+            keeper: None,
+        })
+    }
+
+    /// With somewhere to keep them. Without one, a change lasts as long as the server.
+    pub fn kept_by(mut self, keeper: Box<dyn RuleKeeper>) -> Self {
+        self.keeper = Some(keeper);
+        self
+    }
+}
+
+/// One command a player was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub key: PlayerKey,
+    pub when: u64,
+    /// What they asked for: `/ship push`.
+    pub typed: String,
+    pub reason: String,
+}
+
+/// Who may do what on one running server, and the state of the setup code.
 #[derive(Debug, Default)]
 pub(crate) struct Permissions {
     roots: Roots,
     ops: Ops,
+    rules: Rules,
+    refusals: VecDeque<Refusal>,
     wrong_codes: u32,
     next_attempt: Tick,
+    ticks_per_second: Option<u32>,
 }
 
 impl Permissions {
@@ -195,11 +371,37 @@ impl Permissions {
         self.ops = ops;
     }
 
+    pub fn set_rules(&mut self, rules: Rules) {
+        self.rules = rules;
+    }
+
+    pub fn set_ticks_per_second(&mut self, ticks_per_second: u32) {
+        self.ticks_per_second = Some(ticks_per_second.max(1));
+    }
+
+    /// How many ticks of the world's clock a second of a running server is.
+    pub fn ticks_per_second(&self) -> u64 {
+        u64::from(self.ticks_per_second.unwrap_or(20))
+    }
+
+    pub fn book(&self) -> &RuleBook {
+        &self.rules.book
+    }
+
     pub fn is_root(&self, actor: &Actor) -> bool {
         match actor {
             Actor::Console => true,
-            Actor::Player { key, .. } => self.roots.everyone || self.roots.keys.contains(key),
+            Actor::Player { key, .. } => self.is_root_key(key),
         }
+    }
+
+    pub fn is_root_key(&self, key: &PlayerKey) -> bool {
+        self.roots.everyone || self.roots.keys.contains(key)
+    }
+
+    /// The root keys, and whether every player is root.
+    pub fn roots(&self) -> (bool, impl Iterator<Item = &PlayerKey>) {
+        (self.roots.everyone, self.roots.keys.iter())
     }
 
     pub fn is_op(&self, key: &PlayerKey) -> bool {
@@ -210,28 +412,92 @@ impl Permissions {
         self.ops.keys.iter()
     }
 
-    /// Whether `actor` may use something that is for `access`.
-    pub fn decide(&self, actor: &Actor, access: DefaultAccess) -> Decision {
-        let allowed = |rule| Decision {
-            allowed: true,
-            rule,
-        };
-        let refused = |rule| Decision {
-            allowed: false,
-            rule,
-        };
-        let key = match actor {
-            Actor::Console => return allowed(Rule::Console),
-            Actor::Player { key, .. } => key,
-        };
-        if self.is_root(actor) {
-            return allowed(Rule::Root);
+    /// Every group that can be changed or written of: the ops, then those made here.
+    pub fn groups(&self) -> Vec<String> {
+        std::iter::once(OPS.to_owned())
+            .chain(self.rules.book.groups().cloned())
+            .collect()
+    }
+
+    /// The player of `key` and the groups they are in, as the rules see them.
+    pub fn who(&self, key: &PlayerKey) -> Who {
+        let mut groups = self.rules.book.groups_of(key);
+        if self.is_op(key) {
+            groups.insert(OPS.to_owned());
         }
-        match access {
-            DefaultAccess::Everyone => allowed(Rule::Everyone),
-            DefaultAccess::Ops if self.is_op(key) => allowed(Rule::Op),
-            DefaultAccess::Ops => refused(Rule::NeedsOp),
-            DefaultAccess::Nobody => refused(Rule::NeedsRoot),
+        Who {
+            key: Some(*key),
+            groups,
+        }
+    }
+
+    /// Whether `actor` may use what is asked about, at the time `now` of the world.
+    pub fn decide(&self, actor: &Actor, asked: &Asked, now: u64) -> Decision {
+        match actor {
+            Actor::Console => Decision::of(true, Rule::Console),
+            Actor::Player { key, .. } if self.is_root_key(key) => Decision::of(true, Rule::Root),
+            Actor::Player { key, .. } => self.judge(&self.who(key), asked, now),
+        }
+    }
+
+    /// The same for one who is not root: `who` may be a player, or stand for any member of a group (no key).
+    pub fn judge(&self, who: &Who, asked: &Asked, now: u64) -> Decision {
+        let special = special(asked);
+        match special {
+            Some(Special::Anyone) => return Decision::of(true, Rule::Everyone),
+            Some(Special::RootOnly) => return Decision::of(false, Rule::NeedsRoot),
+            _ => {}
+        }
+        let manages = || {
+            self.rules
+                .book
+                .groups()
+                .any(|group| self.rules.book.manages(who, group))
+        };
+        match self.rules.book.judge(who, &asked.id, asked.class, now) {
+            Judgement::Banned(bans) => Decision {
+                deciding: bans,
+                ..Decision::of(false, Rule::Banned)
+            },
+            Judgement::Ruled {
+                allowed,
+                deciding,
+                conflicting,
+                outweighed,
+            } if !(allowed && special == Some(Special::Managers)) => Decision {
+                allowed,
+                rule: if allowed { Rule::Granted } else { Rule::Denied },
+                deciding,
+                conflicting,
+                outweighed,
+            },
+            // an allow alone does not let one say who is in a group: that is what managing it is
+            _ if special == Some(Special::Managers) => {
+                if manages() {
+                    Decision::of(true, Rule::Manages)
+                } else {
+                    Decision::of(false, Rule::NeedsRoot)
+                }
+            }
+            _ if special == Some(Special::RulesOrManagers) && manages() => {
+                Decision::of(true, Rule::Manages)
+            }
+            _ => match asked.access {
+                DefaultAccess::Everyone => Decision::of(true, Rule::Everyone),
+                DefaultAccess::Ops if who.groups.contains(OPS) => Decision::of(true, Rule::Op),
+                DefaultAccess::Ops => Decision::of(false, Rule::NeedsOp),
+                DefaultAccess::Nobody => Decision::of(false, Rule::NeedsRoot),
+            },
+        }
+    }
+
+    /// Whether `actor` may say who is in the group.
+    pub fn manages(&self, actor: &Actor, group: &str) -> bool {
+        match actor {
+            Actor::Console => true,
+            Actor::Player { key, .. } => {
+                self.is_root_key(key) || self.rules.book.manages(&self.who(key), group)
+            }
         }
     }
 
@@ -251,6 +517,74 @@ impl Permissions {
             return Err(error);
         }
         Ok(changed)
+    }
+
+    /// Makes a change to the rules, drops what has ended, and has the rules kept and the change recorded. The change stands
+    /// whatever fails. The error is how to end the sentence that says what was done: what could not be written, and, for the
+    /// rules, that the change is therefore only until the server stops.
+    pub fn change_rules(
+        &mut self,
+        now: u64,
+        actor: &Actor,
+        change: &str,
+        edit: impl FnOnce(&mut RuleBook),
+    ) -> Result<(), String> {
+        edit(&mut self.rules.book);
+        self.rules.book.forget_what_ended(now);
+        let kept = match &mut self.rules.keeper {
+            Some(keeper) => {
+                let kept = keeper.keep(&self.rules.book.to_text());
+                if let Err(error) = &kept {
+                    keeper.note(&format!("the rules could not be written: {error}"));
+                }
+                kept.map_err(|error| {
+                    format!(" until the server stops, but the rules could not be written: {error}")
+                })
+            }
+            None => Ok(()),
+        };
+        let recorded = self.record(now, actor, change);
+        kept.and(recorded)
+    }
+
+    /// Adds a change to the log. The error is how to end the sentence that says what was done.
+    pub fn record(&mut self, now: u64, actor: &Actor, change: &str) -> Result<(), String> {
+        let entry = LogEntry {
+            when: now,
+            actor: actor.to_string(),
+            change: change.to_owned(),
+        };
+        let line = entry.written();
+        self.rules.log.push_back(entry);
+        if self.rules.log.len() > LOG_KEPT {
+            self.rules.log.pop_front();
+        }
+        let Some(keeper) = &mut self.rules.keeper else {
+            return Ok(());
+        };
+        keeper.record(&line).map_err(|error| {
+            keeper.note(&format!("the log of changes could not be written: {error}"));
+            format!(", but the log of changes could not be written: {error}")
+        })
+    }
+
+    /// The changes at hand, the oldest first.
+    pub fn log(&self) -> impl DoubleEndedIterator<Item = &LogEntry> + ExactSizeIterator {
+        self.rules.log.iter()
+    }
+
+    pub fn refused(&mut self, refusal: Refusal) {
+        self.refusals.push_back(refusal);
+        if self.refusals.len() > REFUSALS_KEPT {
+            self.refusals.pop_front();
+        }
+    }
+
+    /// What this player was refused lately, the oldest first.
+    pub fn refusals_of<'a>(&'a self, key: &'a PlayerKey) -> impl Iterator<Item = &'a Refusal> {
+        self.refusals
+            .iter()
+            .filter(move |refusal| refusal.key == *key)
     }
 
     /// Whether there is a setup code that a player could give.
@@ -304,6 +638,7 @@ impl Permissions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::{CommandClass, CommandId};
 
     fn player(byte: u8) -> Actor {
         Actor::Player {
@@ -312,12 +647,41 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_actor_gets_the_rule_that_decided_for_each_kind_of_command() {
+    /// A command of the pack `cave` that is for `access`.
+    fn asked(access: DefaultAccess) -> Asked {
+        Asked {
+            id: CommandId::new("cave", &["tp"]),
+            class: CommandClass::Change,
+            access,
+        }
+    }
+
+    /// One of the host's own, which proposes nobody.
+    fn host(path: &[&str]) -> Asked {
+        Asked {
+            id: CommandId::new("engine", path),
+            class: CommandClass::Permission,
+            access: DefaultAccess::Nobody,
+        }
+    }
+
+    fn permissions(rules: &str) -> Permissions {
         let mut permissions = Permissions::default();
         permissions.set_roots(Roots::of([PlayerKey::new([1; 32])]));
         assert_eq!(permissions.set_op(PlayerKey::new([2; 32]), true), Ok(true));
         assert_eq!(permissions.set_op(PlayerKey::new([2; 32]), true), Ok(false));
+        permissions.set_rules(Rules::read(rules, "").unwrap());
+        permissions
+    }
+
+    fn check(permissions: &Permissions, actor: &Actor, asked: &Asked) -> (bool, Rule) {
+        let decision = permissions.decide(actor, asked, 0);
+        (decision.allowed, decision.rule)
+    }
+
+    #[test]
+    fn each_actor_gets_the_rule_that_decided_for_each_kind_of_command() {
+        let permissions = permissions("");
         use DefaultAccess::{Everyone, Nobody, Ops};
         for (actor, access, allowed, rule) in [
             (Actor::Console, Nobody, true, Rule::Console),
@@ -331,10 +695,91 @@ mod tests {
             (player(3), Everyone, true, Rule::Everyone),
         ] {
             assert_eq!(
-                permissions.decide(&actor, access),
-                Decision { allowed, rule },
+                check(&permissions, &actor, &asked(access)),
+                (allowed, rule),
                 "{actor} {access:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_rule_stands_above_what_a_command_proposes_and_above_being_an_op_and_binds_no_root() {
+        // for ops by proposal, and an op: an explicit deny still stops them
+        let denied = permissions("deny group op cave:tp\n");
+        assert_eq!(
+            check(&denied, &player(2), &asked(DefaultAccess::Ops)),
+            (false, Rule::Denied)
+        );
+        assert_eq!(
+            check(&denied, &player(1), &asked(DefaultAccess::Ops)),
+            (true, Rule::Root)
+        );
+        let granted = permissions("allow everyone cave:tp\n");
+        assert_eq!(
+            check(&granted, &player(3), &asked(DefaultAccess::Nobody)),
+            (true, Rule::Granted)
+        );
+        let banned = permissions("ban everyone *\nallow everyone cave:tp\n");
+        assert_eq!(
+            check(&banned, &player(2), &asked(DefaultAccess::Everyone)),
+            (false, Rule::Banned)
+        );
+        assert_eq!(
+            check(&banned, &Actor::Console, &asked(DefaultAccess::Everyone)),
+            (true, Rule::Console)
+        );
+    }
+
+    #[test]
+    fn the_hosts_own_commands_answer_to_more_than_the_rules() {
+        let key = PlayerKey::new([3; 32]);
+        let everything = permissions(&format!(
+            "allow everyone engine:*\nban player {key} engine:help\nban player {key} engine:perm\n"
+        ));
+        // help and what one is: anyone's, banned or not
+        for path in [&["help"][..], &["perm"], &["perm", "become_root"]] {
+            // (a ban of `perm` covers what is below it, which are not these)
+            assert_eq!(
+                check(&everything, &player(3), &host(path)),
+                (true, Rule::Everyone),
+                "{path:?}"
+            );
+        }
+        // never by rules
+        for path in [
+            &["perm", "ban"][..],
+            &["perm", "unban"],
+            &["perm", "group", "create"],
+            &["perm", "group", "manage"],
+        ] {
+            assert_eq!(
+                check(&everything, &player(4), &host(path)),
+                (false, Rule::NeedsRoot),
+                "{path:?}"
+            );
+        }
+        let add = host(&["perm", "group", "add"]);
+        let members = host(&["perm", "group", "members"]);
+        // an allow does not make a manager
+        assert_eq!(
+            check(&everything, &player(4), &add),
+            (false, Rule::NeedsRoot)
+        );
+        assert_eq!(
+            check(&everything, &player(4), &members),
+            (true, Rule::Granted)
+        );
+        let managed = format!("group red\nmanager red player {key}\n");
+        let manager = permissions(&managed);
+        assert_eq!(check(&manager, &player(3), &add), (true, Rule::Manages));
+        assert_eq!(check(&manager, &player(3), &members), (true, Rule::Manages));
+        assert!(manager.manages(&player(3), "red"));
+        assert!(!manager.manages(&player(3), "blue"));
+        assert!(!manager.manages(&player(4), "red"));
+        // and a deny or a ban stops a manager
+        for stop in ["deny", "ban"] {
+            let stopped = permissions(&format!("{managed}{stop} player {key} engine:perm.group\n"));
+            assert!(!stopped.decide(&player(3), &add, 0).allowed, "{stop}");
         }
     }
 
@@ -342,5 +787,20 @@ mod tests {
     fn an_actor_is_written_with_the_start_of_the_key() {
         assert_eq!(player(0xab).to_string(), "Alex (abababab)");
         assert_eq!(Actor::Console.to_string(), "console");
+    }
+
+    #[test]
+    fn a_log_is_read_back_and_a_damaged_line_of_it_is_passed_over() {
+        let rules =
+            Rules::read("", "7\tconsole\tmade group red\nnonsense\n9\ta (b)\tx\ty\n").unwrap();
+        let entries: Vec<_> = rules
+            .log
+            .iter()
+            .map(|entry| (entry.when, entry.actor.as_str(), entry.change.as_str()))
+            .collect();
+        assert_eq!(
+            entries,
+            [(7, "console", "made group red"), (9, "a (b)", "x\ty")]
+        );
     }
 }

@@ -21,12 +21,12 @@ pub mod following;
 mod foreground;
 mod headless;
 pub mod host;
-mod key_lists;
 pub mod options;
 mod orthographic_cut;
 pub mod package;
 mod package_data;
 mod packs;
+mod permission_files;
 #[cfg(test)]
 mod planet_view_tests;
 mod player_identity;

@@ -122,6 +122,13 @@ pub enum CommandClass {
 }
 
 impl CommandClass {
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Read, Self::Change, Self::Permission, Self::Automation];
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|class| class.name() == name)
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -184,6 +191,32 @@ pub struct CommandNode {
     pub class: Option<CommandClass>,
     /// A node that has subcommands runs only when it was declared with [`CommandSpec::runs_alone`].
     pub runs: bool,
+    /// Whom it is for until an administrator says otherwise.
+    pub access: DefaultAccess,
+}
+
+/// What a check of permissions is asked about: one command or subcommand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub id: CommandId,
+    pub class: CommandClass,
+    pub access: DefaultAccess,
+}
+
+impl CommandNode {
+    /// The node as a check asks about it. (Every command the server runs has a class; the host does not start without.)
+    pub(crate) fn asked(&self) -> Asked {
+        Asked {
+            id: self.id.clone(),
+            class: self.class.unwrap_or(CommandClass::Read),
+            access: self.access,
+        }
+    }
+
+    /// The node as a player types it: `/ship push`.
+    pub(crate) fn typed(&self) -> String {
+        format!("/{}", self.id.path().join(" "))
+    }
 }
 
 /// A command whose name is made of letters, digits and `_`, starting with a letter, so that it can be named in code.
@@ -241,47 +274,83 @@ impl CommandSpec {
         self
     }
 
-    /// Whom the node the words name is for: this command if there are none (the words are those of
-    /// [`Arguments::subcommand`]).
-    pub(crate) fn access_of(&self, words: &[&str]) -> DefaultAccess {
+    /// The node the words name, as a check asks about it: this command if there are none (the words are those of
+    /// [`Arguments::subcommand`]). `pack` is that of the plugin that has the command.
+    pub(crate) fn asked(&self, pack: &str, words: &[&str]) -> Asked {
         let mut node = self;
+        let mut path = vec![self.name];
+        let mut class = self.class;
         let mut access = self.default_access.unwrap_or_default();
         for word in words {
             let Some(child) = node.subcommands.iter().find(|child| child.name == *word) else {
                 break;
             };
             node = child;
+            path.push(child.name);
+            class = child.class.or(class);
             access = child.default_access.unwrap_or(access);
         }
-        access
+        Asked {
+            id: CommandId::new(pack, &path),
+            class: class.unwrap_or(CommandClass::Read),
+            access,
+        }
     }
 
     /// The command as someone who may use only what `allowed` says sees it: without the subcommands that are not for them,
     /// and without being typed alone if that is not. `None` if nothing of it is left.
-    pub(crate) fn seen_by(&self, allowed: &dyn Fn(DefaultAccess) -> bool) -> Option<CommandSpec> {
-        self.seen_under(DefaultAccess::Everyone, allowed)
+    pub(crate) fn seen_by(
+        &self,
+        pack: &str,
+        allowed: &dyn Fn(&Asked) -> bool,
+    ) -> Option<CommandSpec> {
+        self.seen_under(
+            pack,
+            &mut Vec::new(),
+            None,
+            DefaultAccess::Everyone,
+            allowed,
+        )
     }
 
     fn seen_under(
         &self,
-        inherited: DefaultAccess,
-        allowed: &dyn Fn(DefaultAccess) -> bool,
+        pack: &str,
+        path: &mut Vec<&'static str>,
+        inherited_class: Option<CommandClass>,
+        inherited_access: DefaultAccess,
+        allowed: &dyn Fn(&Asked) -> bool,
     ) -> Option<CommandSpec> {
-        let access = self.default_access.unwrap_or(inherited);
-        if self.subcommands.is_empty() {
-            return allowed(access).then(|| self.clone());
-        }
-        let subcommands: Vec<CommandSpec> = self
-            .subcommands
-            .iter()
-            .filter_map(|child| child.seen_under(access, allowed))
-            .collect();
-        let runs_alone = self.runs_alone && allowed(access);
-        (runs_alone || !subcommands.is_empty()).then(|| CommandSpec {
-            subcommands,
-            runs_alone,
-            ..self.clone()
-        })
+        path.push(self.name);
+        let class = self.class.or(inherited_class);
+        let access = self.default_access.unwrap_or(inherited_access);
+        let asked = Asked {
+            id: CommandId::new(pack, path),
+            class: class.unwrap_or(CommandClass::Read),
+            access,
+        };
+        let seen = if self.subcommands.is_empty() {
+            allowed(&asked).then(|| self.clone())
+        } else {
+            let subcommands: Vec<CommandSpec> = self
+                .subcommands
+                .iter()
+                .filter_map(|child| child.seen_under(pack, path, class, access, allowed))
+                .collect();
+            let runs_alone = self.runs_alone && allowed(&asked);
+            (runs_alone || !subcommands.is_empty()).then(|| CommandSpec {
+                subcommands,
+                runs_alone,
+                ..self.clone()
+            })
+        };
+        path.pop();
+        seen
+    }
+
+    /// Whether the command has a subcommand of that name.
+    pub(crate) fn has_subcommand(&self, name: &str) -> bool {
+        self.subcommands.iter().any(|child| child.name == name)
     }
 
     /// Whether the command has any subcommand.
@@ -348,7 +417,8 @@ impl CommandSpec {
     /// has in permissions.
     pub fn nodes(&self, pack: &str) -> Vec<CommandNode> {
         let mut nodes = Vec::new();
-        self.collect_nodes(pack, &mut vec![self.name], None, &mut nodes);
+        let access = DefaultAccess::Everyone;
+        self.collect_nodes(pack, &mut vec![self.name], None, access, &mut nodes);
         nodes
     }
 
@@ -357,17 +427,20 @@ impl CommandSpec {
         pack: &str,
         path: &mut Vec<&'static str>,
         inherited: Option<CommandClass>,
+        inherited_access: DefaultAccess,
         nodes: &mut Vec<CommandNode>,
     ) {
         let class = self.class.or(inherited);
+        let access = self.default_access.unwrap_or(inherited_access);
         nodes.push(CommandNode {
             id: CommandId::new(pack, path),
             class,
             runs: self.subcommands.is_empty() || self.runs_alone,
+            access,
         });
         for child in &self.subcommands {
             path.push(child.name);
-            child.collect_nodes(pack, path, class, nodes);
+            child.collect_nodes(pack, path, class, access, nodes);
             path.pop();
         }
     }

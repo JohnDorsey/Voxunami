@@ -4,6 +4,8 @@ A plan for the test that `scripting-spec.md` puts beside phase 4b (written 2026-
 
 Decided by the owner (P10, 2026-11-23): five testers, three rounds, success criteria written first, as soon as the first commands exist and no later than the first prototype of the two layers; tasks T3, T8, T11 and T13 first. Everything else here is a proposal. The session itself (60 minutes, think aloud, the hint ladder, not leading the tester, what to record, how to score) is the protocol in `history/permissions-survey/notes-5-models-and-method.md` section 7; this document says what is different for Voxunami.
 
+**4b was built on 2026-11-30** (`specs/scripting-spec.md`, "As built (phase 4b)"). What this plan says is missing from the game was written before it.
+
 ## What was found while planning
 
 1. **The tie-break in the spec is not the one the study's authors proposed.** The spec (7.3, S1) compares *what* first and *who* second. Their rule refuses when one rule is narrower in who and the other in what (`history/permissions-survey/notes-5-models-and-method.md` section 2.2). The draft proposed its own tie-break and did not say that it differed when the owner approved it. (This finding first said the study had not measured the spec's way. It had: for a conflict in both ways it is what the Windows rule does, the study's other condition. See "Without testers".) Under the spec, "Eve may use nothing of Cave" still lets Eve use a command that *everyone* was allowed by name.
@@ -162,21 +164,19 @@ A throwaway model took every set of one to four rules about one player and one c
 
 ### What this suggests
 
-**Take C in place of the spec's tie-break** (a recommendation, medium confidence; the owner's to decide). It is the fallback written for round 0 before it was known there would be no testers; it errs only toward refusing; and "this player is an exception" still takes one added rule when it names the same command. Its cost: a broad personal allow no longer lifts a team's deny of one command, or the other way round, and `why` has to name both rules. Findings 2 and 3 are decided apart from it. *Recommend: a deny of a command covers its subcommands, an allow does not* (it errs the same way); and a deny of a class that must hold is written as a guardrail.
+**Take C in place of the spec's tie-break** (a recommendation, medium confidence). It is the fallback written for round 0 before it was known there would be no testers; it errs only toward refusing; and "this player is an exception" still takes one added rule when it names the same command. Its cost: a broad personal allow no longer lifts a team's deny of one command, or the other way round, and `why` has to name both rules. Findings 2 and 3 are decided apart from it. *Recommend: a deny of a command covers its subcommands, an allow does not* (it errs the same way); and a deny of a class that must hold is written as a guardrail.
+
+**The owner accepted these on 2026-11-30** (the spec's 7.3 is changed to match); the answers under A and B above are kept, since they say what was rejected. 4b is built to them.
 
 Still open to anyone alone: the owner can work the task cards once 4b exists, which finds missing feedback and awkward commands, not whether a newcomer understands the rule.
 
 
 ## The order
 
-1. The owner reads the sheet and the answers and finds testers.
-2. Round 0; the tie-break and the targets are settled, and the spec is changed to match.
-3. Finding 5 is settled, 4b is built with what the prototype needs, and the check by behaviour is written with it.
-4. Rounds 1 to 3, with fixes between them. T2, T6, T7 and T12 join as they become possible, two at a time.
-5. T11 before phase 8 is built.
+1. 4b is built (the rule and finding 5 settled without testers).
+2. If testers are found: round 0 on the sheet, then rounds 1 to 3 on 4b, with fixes between them. T2, T6, T7 and T12 join as they become possible, two at a time. What round 0 finds against the rule taken is brought to the owner.
+3. T11 before phase 8 is built.
 
 ## Open to the owner
 
-- The tie-break, with no testers to settle it (see "What this suggests"), and findings 2 and 3 with it. The order below waits for testers from step 2 on; 4b need not.
-- Management grants or ranks for delegation (finding 5)? *Recommend management grants alone, and no rank until something needs it.*
-- T11 waits for its own round before phase 8? *Recommend yes.*
+- Nothing until testers can be found. Taken as accepted with the rest, and easy to change: management grants and no rank (finding 5); T11 waits for its own round before phase 8.

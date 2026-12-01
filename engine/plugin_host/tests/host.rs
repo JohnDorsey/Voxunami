@@ -1578,7 +1578,23 @@ fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcomm
             ("engine:perm.group".to_owned(), permission, false),
             ("engine:perm.group.add".to_owned(), permission, true),
             ("engine:perm.group.remove".to_owned(), permission, true),
-            ("engine:perm.group.members".to_owned(), permission, true),
+            ("engine:perm.group.members".to_owned(), read, true),
+            ("engine:perm.group.list".to_owned(), read, true),
+            ("engine:perm.group.create".to_owned(), permission, true),
+            ("engine:perm.group.delete".to_owned(), permission, true),
+            ("engine:perm.group.manage".to_owned(), permission, true),
+            ("engine:perm.group.unmanage".to_owned(), permission, true),
+            ("engine:perm.grant".to_owned(), permission, true),
+            ("engine:perm.deny".to_owned(), permission, true),
+            ("engine:perm.revoke".to_owned(), permission, true),
+            ("engine:perm.ban".to_owned(), permission, true),
+            ("engine:perm.unban".to_owned(), permission, true),
+            // the questions only read
+            ("engine:perm.why".to_owned(), read, true),
+            ("engine:perm.what".to_owned(), read, true),
+            ("engine:perm.who".to_owned(), read, true),
+            ("engine:perm.rules".to_owned(), read, true),
+            ("engine:perm.log".to_owned(), read, true),
             //`/zone` runs alone and reads; `list` takes that; `go` and `mark` change; `add` takes that and `remove` grants
             ("test:zone".to_owned(), read, true),
             ("test:zone.list".to_owned(), read, true),
@@ -2637,6 +2653,10 @@ fn a_value_no_hole_could_take_is_answered_as_a_failure_and_a_bad_request_is_coun
 
 // ---- who may use which command (scripting-spec.md 6 and 7) ----
 
+// groups, rules, bans and the questions about them
+#[path = "host_parts/rules.rs"]
+mod rules;
+
 /// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]
 struct Kept {
@@ -2835,7 +2855,7 @@ fn the_list_of_commands_and_help_show_each_player_what_they_may_use() {
     assert_eq!(
         say(&mut rig, &mut root, "/nonsense"),
         [
-            "unknown command; try /build, /help [COMMAND], /perm [group], /rule tides, /word [WORDS...]"
+            "unknown command; try /build, /help [COMMAND], /perm [group|grant|deny|revoke|ban|unban|why|what|who|rules|log], /rule tides, /word [WORDS...]"
         ]
     );
     assert_eq!(say(&mut rig, &mut other, "/help").len(), 3);

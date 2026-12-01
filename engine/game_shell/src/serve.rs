@@ -9,8 +9,8 @@ use transport::tcp::TcpServerListener;
 use crate::definition::GameDefinition;
 use crate::files::{open_world, save_world};
 use crate::host::{Autosave, HostSettings, ServerConsole, ServerThread, listen_on};
-use crate::key_lists::roots_for_serving;
 use crate::options::ServeOptions;
+use crate::permission_files::roots_for_serving;
 
 /// Runs a server until it is told to stop (Ctrl-C), then saves the world if a file was named. What is typed at its console is
 /// run as commands of the console.
@@ -64,7 +64,11 @@ pub fn serve_with_console<G: GameDefinition>(
     settings.network = Some(Box::new(listener));
     settings.announce_players = true;
     settings.roots = roots;
-    settings.keep_world_and_ops(options.world_file.clone(), options.ops_file.clone())?;
+    settings.keep_world_and_lists(
+        options.world_file.clone(),
+        options.ops_file.clone(),
+        options.rules_file.clone(),
+    )?;
     if options.world_file.is_some() {
         settings.autosave = Some(Autosave {
             interval: Duration::from_secs_f32(options.autosave_seconds),
@@ -116,6 +120,7 @@ mod tests {
             ships: server::ShipSettings::default(),
             roots_file: None,
             ops_file: None,
+            rules_file: None,
             root_keys: Vec::new(),
         };
         let listener = listen_on(&options.listen).unwrap();

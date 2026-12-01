@@ -2346,6 +2346,7 @@ dependencies = [
  "entities",
  "line_language",
  "namespaced_id",
+ "proptest",
  "protocol",
  "server",
  "thiserror 2.0.21",

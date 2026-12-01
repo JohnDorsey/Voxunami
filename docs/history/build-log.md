@@ -2875,3 +2875,15 @@ Measured without a window (Ryzen 5 7600X, RTX 3090, 1280x720, release, view radi
 | late frames of 600, flying fast | 202 | 39 |
 
 Not run: Linux, and the integrated adapter (its driver has been resetting since 2026-11-28). A trap in measuring this: a planet has views of its own, so a program that watches only the terrain mesher's jobs calls a teleport on a planet over while it is still being drawn.
+
+## Scripting phase 4b: groups, rules, bans and their explanations (2026-11-30, branch `scripting-integration`)
+
+Built after a playtest that could not be run (no testers): the owner took the study's conflict rule in place of the draft's tie-break (`permissions-playtest.md`, "Without testers"; `specs/scripting-spec.md` 7.3, and "As built (phase 4b)" for the whole of what differs).
+
+- **Where:** `engine/plugin_host`: `rules.rs` (the book, how matching rules decide, its file text), `permission.rs` (the check, ops, root, log, recent refusals), `perm_command.rs`, `perm_words.rs`, `perm_queries.rs`. `engine/game_shell/src/permission_files.rs` (was `key_lists.rs`): `<world>.rules` and `<world>.rules.log`, `serve --rules`. No protocol change.
+- **The clock:** a rule's end is a time of `ServerWorld::world_tick`, not of the server's tick count, which starts at 0 with every server.
+- **Found while building, each with a test:** a timed rule took the place of a permanent one, so `grant ... for 1s` over a deny lifted it for good (the same for a short ban over a lasting one); a log that could not be written was reported as if the rules had not been; a damaged byte in the log stopped the server's start.
+- **The pinned stream** grew by 51 bytes, 7,223,007 to 7,223,058: the ten new names under `/perm` in the reply to an unknown command, predicted, and the old hashes came back with those 51 taken out.
+- **Deliberate breakages:** 41; 39 caught at once, and the two survivors (ended rules left in the file; a dedicated server ignoring `--rules`) have tests that catch them now.
+- **Tried:** a real dedicated server, commands at its console, stopped and started again: rules and log were there. Killed before it had saved its world, it started with the clock back, and a grant of one hour showed more than an hour left.
+- **Not tried:** anything in the game's window (long answers such as `/perm what` have not been seen there); a player of a real client against that server beyond what the network tests do; Linux.
