@@ -118,6 +118,7 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     let updates = session
         .settle(&mut step_server)
         .map_err(|error| error.to_string())?;
+    follow_the_package(&mut renderer, &mut session, &options.view)?;
     apply_updates(&mut renderer, updates);
     apply_occupancy(&mut renderer, &mut session);
     if let Some(report) = session.take_pack_check_report() {
@@ -136,6 +137,7 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     }
     if let Some(map) = &options.view.map {
         start_the_map(&mut renderer, &mut session, map, &mut step_server)?;
+        follow_the_package(&mut renderer, &mut session, &options.view)?;
     }
 
     render_outputs(
@@ -228,6 +230,7 @@ pub fn replay<G: GameDefinition>(options: &ReplayOptions) -> Result<(), String> 
     session.set_viewport_height(view.height);
     session.set_viewport_width(view.width);
     let updates = session.settle(|| {}).map_err(|error| error.to_string())?;
+    follow_the_package(&mut renderer, &mut session, view)?;
     apply_updates(&mut renderer, updates);
     if let Some(report) = session.take_pack_check_report() {
         eprintln!("warning: {report}");
@@ -235,8 +238,28 @@ pub fn replay<G: GameDefinition>(options: &ReplayOptions) -> Result<(), String> 
     apply_occupancy(&mut renderer, &mut session);
     if let Some(map) = &view.map {
         start_the_map(&mut renderer, &mut session, map, &mut || {})?;
+        follow_the_package(&mut renderer, &mut session, view)?;
     }
     render_outputs(&mut renderer, &mut session, view, false, &mut || {})
+}
+
+/// Gives the renderer the package again if the session has replaced it or drawn it again since it was last given it: blocks made while the world ran, a reload,
+/// or materials told how they look. (A window does this every frame.)
+fn follow_the_package<C: Connection, G: GameDefinition>(
+    renderer: &mut VoxelRenderer,
+    session: &mut Session<C, G>,
+    view: &crate::options::ViewOptions,
+) -> Result<(), String> {
+    if session.take_package_replaced() {
+        configure_renderer(
+            renderer,
+            session.block_table(),
+            session.package(),
+            session.fog_radius_bricks(),
+        );
+        start_with_texture_pack(renderer, session.package(), view)?;
+    }
+    Ok(())
 }
 
 /// Draws the map where the options say, and lets what it needs be made.
@@ -431,6 +454,7 @@ fn map_benchmark<C: Connection, G: GameDefinition>(
             step_server();
             session.advance().map_err(|error| error.to_string())?;
         }
+        follow_the_package(renderer, session, view)?;
         let updates = session.update_view();
         most_updates_in_a_frame = most_updates_in_a_frame.max(updates.len());
         apply_updates(renderer, updates);

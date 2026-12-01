@@ -219,6 +219,8 @@ pub struct ServerWorld {
     pub(crate) edits: BTreeMap<(GridId, BrickCoordinate), BrickEdits>,
     pub(crate) outgoing: Vec<OutgoingGameMessage>,
     pub(crate) replies: Vec<(ClientId, String)>,
+    /// The materials that plugins showed clients this tick in messages of their own (see [`ServerWorld::show_blocks`]).
+    pub(crate) shown: BTreeSet<(ClientId, u32)>,
     /// The channels whose changes are logged for whoever asks (see [`ServerWorld::take_changes`]).
     watched: BTreeSet<ChannelIndex>,
     changes: Vec<ChannelChange>,
@@ -318,6 +320,7 @@ impl ServerWorld {
             edits: BTreeMap::new(),
             outgoing: Vec::new(),
             replies: Vec::new(),
+            shown: BTreeSet::new(),
             watched: BTreeSet::new(),
             changes: Vec::new(),
             grid_forces: Vec::new(),
@@ -2169,6 +2172,25 @@ impl ServerWorld {
             kind,
             payload,
         });
+    }
+
+    /// Says that `client` is being shown blocks of these numbers in a message of a plugin's own (a picture of the world from far off), so that it is told the traits
+    /// of any material among them that it does not have, at the end of this tick. (What the engine's own messages show is looked for without this.)
+    pub fn show_blocks(&mut self, client: ClientId, blocks: impl IntoIterator<Item = u32>) {
+        let data = &self.data;
+        self.shown.extend(
+            blocks
+                .into_iter()
+                .filter(|&block| data.described_material(block).is_some())
+                .map(|block| (client, block)),
+        );
+    }
+
+    /// The materials a plugin showed `client` this tick.
+    pub(crate) fn blocks_shown_to(&self, client: ClientId) -> impl Iterator<Item = u32> + '_ {
+        self.shown
+            .range((client, 0)..=(client, u32::MAX))
+            .map(|&(_, block)| block)
     }
 
     /// Queues text for one client as the answer to a command, delivered at the end of this tick.

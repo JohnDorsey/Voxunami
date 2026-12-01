@@ -40,6 +40,7 @@ const KIND_PACKAGE_REPLACED: u8 = 16;
 const KIND_PACKS: u8 = 17;
 const KIND_PACK_CHUNK: u8 = 18;
 const KIND_PLANET_MATERIALS: u8 = 19;
+const KIND_MATERIALS_MET: u8 = 20;
 
 /// The most slots a planet's set of materials may have: a message with more is malformed.
 pub const MAXIMUM_MATERIAL_SLOTS: usize = 256;
@@ -158,12 +159,12 @@ pub struct RegistryAdditions {
     pub identifiers: Vec<NamespacedId>,
 }
 
-/// One material of a planet's set.
+/// One material as a client is told of it: of a planet's set, or met somewhere else.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MaterialSlot {
+pub struct ShownMaterial {
     /// The material's identifier, which is the name of its block.
     pub material: NamespacedId,
-    /// Its visible traits and their values, in order of their names, none twice. (None is made yet, so a server sends none.)
+    /// Its visible traits and their values, in order of their names, none twice. (What the names and values mean is the generator's of materials.)
     pub traits: Vec<(NamespacedId, i64)>,
 }
 
@@ -263,7 +264,15 @@ pub enum ServerMessage {
         planet: NamespacedId,
         generator: NamespacedId,
         version: [u32; 3],
-        slots: Vec<MaterialSlot>,
+        slots: Vec<ShownMaterial>,
+    },
+    /// Materials a client is shown away from what would have told it of them (a block of one in a brick, a dropped one, a distant picture), told the first time: the
+    /// generator of materials that made them and its version, by which a client draws their looks, and each material with its visible traits (at least one, at most
+    /// [`MAXIMUM_MATERIAL_SLOTS`]). **No planet is named**: holding a block of a material must not lead to where it came from. (Protocol version 18.)
+    MaterialsMet {
+        generator: NamespacedId,
+        version: [u32; 3],
+        materials: Vec<ShownMaterial>,
     },
 }
 
@@ -458,19 +467,15 @@ impl ServerMessage {
             } => {
                 writer.write_u8(KIND_PLANET_MATERIALS);
                 writer.write_identifier(planet);
-                writer.write_identifier(generator);
-                for &number in version {
-                    writer.write_varint(u64::from(number));
-                }
-                writer.write_varint(slots.len() as u64);
-                for slot in slots {
-                    writer.write_identifier(&slot.material);
-                    writer.write_varint(slot.traits.len() as u64);
-                    for (name, value) in &slot.traits {
-                        writer.write_identifier(name);
-                        writer.write_signed_varint(*value);
-                    }
-                }
+                write_shown_materials(&mut writer, generator, *version, slots);
+            }
+            Self::MaterialsMet {
+                generator,
+                version,
+                materials,
+            } => {
+                writer.write_u8(KIND_MATERIALS_MET);
+                write_shown_materials(&mut writer, generator, *version, materials);
             }
         }
         writer.into_bytes()
@@ -766,38 +771,7 @@ impl ServerMessage {
             }
             KIND_PLANET_MATERIALS => {
                 let planet = reader.read_identifier()?;
-                let generator = reader.read_identifier()?;
-                let mut version = [0; 3];
-                for number in &mut version {
-                    *number = u32::try_from(reader.read_varint()?)
-                        .map_err(|_| DecodeError::Invalid("a version number is too large"))?;
-                }
-                // An identifier is at least four bytes, and the count of traits one.
-                let count = reader.read_count(5)?;
-                if count == 0 || count > MAXIMUM_MATERIAL_SLOTS {
-                    return Err(DecodeError::Invalid(
-                        "a planet's materials have no slot or more than a planet may",
-                    )
-                    .into());
-                }
-                let mut slots = Vec::with_capacity(count);
-                for _ in 0..count {
-                    let material = reader.read_identifier()?;
-                    // An identifier and a number.
-                    let trait_count = reader.read_count(5)?;
-                    let mut traits: Vec<(NamespacedId, i64)> = Vec::with_capacity(trait_count);
-                    for _ in 0..trait_count {
-                        let name = reader.read_identifier()?;
-                        if traits.last().is_some_and(|(last, _)| *last >= name) {
-                            return Err(DecodeError::Invalid(
-                                "visible traits are out of order or repeated",
-                            )
-                            .into());
-                        }
-                        traits.push((name, reader.read_signed_varint()?));
-                    }
-                    slots.push(MaterialSlot { material, traits });
-                }
+                let (generator, version, slots) = read_shown_materials(&mut reader)?;
                 Self::PlanetMaterials {
                     planet,
                     generator,
@@ -805,11 +779,77 @@ impl ServerMessage {
                     slots,
                 }
             }
+            KIND_MATERIALS_MET => {
+                let (generator, version, materials) = read_shown_materials(&mut reader)?;
+                Self::MaterialsMet {
+                    generator,
+                    version,
+                    materials,
+                }
+            }
             unknown => return Err(ProtocolError::UnknownMessageKind(unknown)),
         };
         reader.finish()?;
         Ok(message)
     }
+}
+
+/// What `PlanetMaterials` and `MaterialsMet` say of materials: the generator that made them, its version, and each with its visible traits.
+fn write_shown_materials(
+    writer: &mut ByteWriter,
+    generator: &NamespacedId,
+    version: [u32; 3],
+    materials: &[ShownMaterial],
+) {
+    writer.write_identifier(generator);
+    for number in version {
+        writer.write_varint(u64::from(number));
+    }
+    writer.write_varint(materials.len() as u64);
+    for shown in materials {
+        writer.write_identifier(&shown.material);
+        writer.write_varint(shown.traits.len() as u64);
+        for (name, value) in &shown.traits {
+            writer.write_identifier(name);
+            writer.write_signed_varint(*value);
+        }
+    }
+}
+
+type ShownMaterials = (NamespacedId, [u32; 3], Vec<ShownMaterial>);
+
+fn read_shown_materials(reader: &mut ByteReader<'_>) -> Result<ShownMaterials, DecodeError> {
+    let generator = reader.read_identifier()?;
+    let mut version = [0; 3];
+    for number in &mut version {
+        *number = u32::try_from(reader.read_varint()?)
+            .map_err(|_| DecodeError::Invalid("a version number is too large"))?;
+    }
+    // An identifier is at least four bytes, and the count of traits one.
+    let count = reader.read_count(5)?;
+    if count == 0 || count > MAXIMUM_MATERIAL_SLOTS {
+        return Err(DecodeError::Invalid(
+            "no material is shown, or more than may be at once",
+        ));
+    }
+    let mut materials = Vec::with_capacity(count);
+    for _ in 0..count {
+        let material = reader.read_identifier()?;
+        // An identifier and a number.
+        let trait_count = reader.read_count(5)?;
+        let mut traits: Vec<(NamespacedId, i64)> = Vec::with_capacity(trait_count);
+        for _ in 0..trait_count {
+            let name = reader.read_identifier()?;
+            if traits.last().is_some_and(|(last, _)| *last >= name) {
+                return Err(DecodeError::Invalid(
+                    "visible traits are out of order or repeated",
+                ));
+            }
+            traits.push((name, reader.read_signed_varint()?));
+        }
+        materials.push(ShownMaterial { material, traits });
+    }
+    Ok((generator, version, materials))
 }
 
 /// The id of a ship: a root grid is a level, which a client knows from the world description and is never told of.
@@ -1086,15 +1126,23 @@ mod tests {
                 generator: id("a:rocks"),
                 version: [0, 1, 200],
                 slots: vec![
-                    MaterialSlot {
+                    ShownMaterial {
                         material: id("a:m1"),
                         traits: Vec::new(),
                     },
-                    MaterialSlot {
+                    ShownMaterial {
                         material: id("a:m2"),
                         traits: vec![(id("a:color"), -3), (id("a:shine"), 70_000)],
                     },
                 ],
+            },
+            ServerMessage::MaterialsMet {
+                generator: id("a:rocks"),
+                version: [3, 0, 1],
+                materials: vec![ShownMaterial {
+                    material: id("a:m3"),
+                    traits: vec![(id("a:color"), 255)],
+                }],
             },
         ]
     }
@@ -1156,12 +1204,41 @@ mod tests {
     }
 
     #[test]
+    fn materials_met_have_this_layout_with_no_planet_and_none_or_too_many_are_refused() {
+        let shown = |number: usize| ShownMaterial {
+            material: id(&format!("a:m{number}")),
+            traits: vec![(id("a:t"), 5)],
+        };
+        let met = |materials: Vec<ShownMaterial>| ServerMessage::MaterialsMet {
+            generator: id("a:g"),
+            version: [1, 2, 3],
+            materials,
+        };
+        // The kind, the generator, the three numbers of the version, the count, then for each the material, the count of traits and each name and zigzag value.
+        let mut expected = vec![20, 3];
+        expected.extend_from_slice(b"a:g");
+        expected.extend_from_slice(&[1, 2, 3, 1, 4]);
+        expected.extend_from_slice(b"a:m0");
+        expected.extend_from_slice(&[1, 3]);
+        expected.extend_from_slice(b"a:t");
+        expected.push(10);
+        assert_eq!(met(vec![shown(0)]).encode(), expected);
+
+        let accepted = |materials| ServerMessage::decode(&met(materials).encode()).is_ok();
+        assert!(!accepted(Vec::new()));
+        assert!(accepted((0..MAXIMUM_MATERIAL_SLOTS).map(shown).collect()));
+        assert!(!accepted(
+            (0..MAXIMUM_MATERIAL_SLOTS + 1).map(shown).collect()
+        ));
+    }
+
+    #[test]
     fn a_planets_materials_have_this_layout_and_none_too_many_or_traits_out_of_order_are_refused() {
         let message = ServerMessage::PlanetMaterials {
             planet: id("a:p"),
             generator: id("a:g"),
             version: [1, 2, 3],
-            slots: vec![MaterialSlot {
+            slots: vec![ShownMaterial {
                 material: id("a:m"),
                 traits: vec![(id("a:t"), -2)],
             }],
@@ -1179,7 +1256,7 @@ mod tests {
         expected.push(3);
         assert_eq!(message.encode(), expected);
 
-        let refused = |slots: Vec<MaterialSlot>| {
+        let refused = |slots: Vec<ShownMaterial>| {
             matches!(
                 ServerMessage::decode(
                     &ServerMessage::PlanetMaterials {
@@ -1193,7 +1270,7 @@ mod tests {
                 Err(ProtocolError::Malformed(DecodeError::Invalid(_)))
             )
         };
-        let plain = |number: usize| MaterialSlot {
+        let plain = |number: usize| ShownMaterial {
             material: id(&format!("a:m{number}")),
             traits: Vec::new(),
         };
@@ -1206,7 +1283,7 @@ mod tests {
             vec![(id("a:b"), 0), (id("a:a"), 0)],
             vec![(id("a:a"), 0), (id("a:a"), 1)],
         ] {
-            assert!(refused(vec![MaterialSlot {
+            assert!(refused(vec![ShownMaterial {
                 material: id("a:m"),
                 traits,
             }]));

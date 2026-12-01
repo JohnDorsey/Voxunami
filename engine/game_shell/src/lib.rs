@@ -61,7 +61,7 @@ mod windowed;
 
 pub use data_packs::{BodySupport, GameTexture, PackErrors, RawFile, RawPack, RawTexture};
 pub use definition::{
-    CameraStart, CoarseDetail, GameContent, GameDefinition, unpaired_client_plugins,
+    CameraStart, CoarseDetail, GameContent, GameDefinition, MaterialTraits, unpaired_client_plugins,
 };
 pub use foreground::in_the_foreground;
 pub use identity::Identity;

@@ -4,6 +4,7 @@ use namespaced_id::NamespacedId;
 use proptest::prelude::*;
 
 use super::*;
+use crate::materials::traits::ColorFamily;
 
 /// Material ids that differ in their digits only.
 fn material(number: u32) -> NamespacedId {
@@ -131,6 +132,179 @@ fn the_pictures_of_three_materials_are_pinned() {
     assert_eq!(
         hashes,
         ["ef2fa34f87bf649c", "fa403ab5d0e13653", "f84cb16a12e10b9c"]
+    );
+}
+
+fn traits(family: u8, metal: bool, roughness: u8) -> VisibleTraits {
+    VisibleTraits {
+        color_family: ColorFamily(family),
+        metal,
+        roughness,
+    }
+}
+
+/// The hue, saturation and lightness (each 0 to 1) of the color the engine gives a block from far off.
+fn average_of(tile: &Tile) -> (f64, f64, f64) {
+    let [red, green, blue] = data_packs::average_color(&[(tile, 1)])
+        .expect("opaque")
+        .map(f64::from);
+    let (greatest, least) = (red.max(green).max(blue), red.min(green).min(blue));
+    let (chroma, sum) = (greatest - least, greatest + least);
+    let saturation = chroma / (1.0 - (sum - 1.0).abs());
+    let sixths = if greatest == red {
+        ((green - blue) / chroma).rem_euclid(6.0)
+    } else if greatest == green {
+        (blue - red) / chroma + 2.0
+    } else {
+        (red - green) / chroma + 4.0
+    };
+    (sixths / 6.0, saturation, sum / 2.0)
+}
+
+/// What of a picture's average color is outside a family, if anything.
+fn outside(family: ColorFamily, tile: &Tile) -> Option<String> {
+    let (hue, saturation, lightness) = average_of(tile);
+    let quarter = |value: f64, which: u8| {
+        let low = f64::from(which) * 0.25;
+        (low..=low + 0.25).contains(&value)
+    };
+    let from_middle = hue - f64::from(family.hue()) / 16.0;
+    let from_middle = from_middle - libm::round(from_middle);
+    let right = from_middle.abs() <= 1.0 / 32.0
+        && quarter(saturation, family.saturation())
+        && quarter(lightness, family.lightness());
+    (!right).then(|| {
+        format!("{family:?}: hue off by {from_middle:.4}, saturation {saturation:.4}, lightness {lightness:.4}")
+    })
+}
+
+#[test]
+fn the_average_color_of_a_material_is_in_its_color_family_whatever_family_and_material() {
+    let mut wrong = Vec::new();
+    for byte in 0..=u8::MAX {
+        let family = ColorFamily(byte);
+        for n in 0..24 {
+            let look = Look::of(&material(u32::from(byte) * 100 + n));
+            let tile = look.picture_with(&traits(byte, false, 0));
+            wrong.extend(outside(family, &tile));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} outside: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+proptest! {
+    #[test]
+    fn the_average_color_of_any_material_of_any_id_is_in_its_family(
+        id in any::<u128>(),
+        byte in any::<u8>(),
+    ) {
+        let look = Look::of(&format!("voxunami_cave:m{id:032x}").parse().unwrap());
+        let tile = look.picture_with(&traits(byte, false, 0));
+        prop_assert_eq!(outside(ColorFamily(byte), &tile), None);
+    }
+}
+
+#[test]
+fn a_material_brought_into_a_family_still_shows_its_own_pattern() {
+    // In the families of middle lightness and some saturation, where a pattern has room to show.
+    let (mut patterned, mut following, mut all) = (0, 0, 0);
+    for n in 0..300 {
+        let look = Look::of(&material(n));
+        let family = ColorFamily::new(1 + (n % 2) as u8, 2, (n % 16) as u8);
+        let before = look.picture();
+        let after = look.picture_with(&traits(family.0, false, 0));
+        let light = |tile: &Tile| -> Vec<f64> {
+            tile.rgba()
+                .chunks(4)
+                .map(|p| {
+                    f64::from(*p[..3].iter().max().unwrap())
+                        + f64::from(*p[..3].iter().min().unwrap())
+                })
+                .collect()
+        };
+        let (was, is) = (light(&before), light(&after));
+        let spread = |values: &[f64]| {
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            let variance = values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>();
+            (mean, libm::sqrt(variance / values.len() as f64))
+        };
+        let (mean_was, spread_was) = spread(&was);
+        let (mean_is, spread_is) = spread(&is);
+        // (Of materials with a pattern of lightness to begin with.)
+        if spread_was < 20.0 {
+            continue;
+        }
+        all += 1;
+        patterned += usize::from(spread_is > 8.0);
+        let together = was
+            .iter()
+            .zip(&is)
+            .map(|(a, b)| (a - mean_was) * (b - mean_is))
+            .sum::<f64>()
+            / was.len() as f64;
+        following += usize::from(together / (spread_was * spread_is) > 0.7);
+    }
+    assert!(all > 100, "{all}");
+    assert!(
+        patterned * 10 >= all * 9,
+        "{patterned} of {all} keep a pattern"
+    );
+    assert!(
+        following * 10 >= all * 8,
+        "{following} of {all} keep their own"
+    );
+}
+
+#[test]
+fn the_traits_of_roughness_and_metal_are_in_the_specular_picture_all_over() {
+    let look = Look::of(&material(5));
+    let (plain, metal, rough) = (
+        look.picture_with(&traits(100, false, 0)),
+        look.picture_with(&traits(100, true, 0)),
+        look.picture_with(&traits(100, false, 255)),
+    );
+    // Neither changes the colors.
+    assert_eq!(plain.rgba(), metal.rgba());
+    assert_eq!(plain.rgba(), rough.rgba());
+    let every = |tile: &Tile, pixel: [u8; 4]| {
+        let specular = tile.specular().expect("a specular picture");
+        assert_eq!(specular.len(), (SIZE * SIZE * 4) as usize);
+        assert!(
+            specular.chunks(4).all(|found| found == pixel),
+            "{:?}",
+            &specular[..4]
+        );
+    };
+    // Smoothness, reflectance (230 and up is a metal), nothing, and 255 which is no light of its own.
+    every(&plain, [255, 10, 0, 255]);
+    every(&metal, [255, 255, 0, 255]);
+    every(&rough, [0, 10, 0, 255]);
+    every(
+        &look.picture_with(&traits(100, true, 100)),
+        [155, 255, 0, 255],
+    );
+    assert!(plain.rgba().chunks(4).all(|pixel| pixel[3] == 255));
+    assert_eq!(plain.normal(), None);
+}
+
+#[test]
+fn the_pictures_of_three_materials_with_traits_are_pinned() {
+    // Whole numbers all the way, so the same on every machine.
+    let hashes: Vec<String> = [(0, 0x55), (1, 0x9a), (0xdead_beef, 0xf3)]
+        .iter()
+        .map(|&(n, family)| {
+            let tile = Look::of(&material(n)).picture_with(&traits(family, true, 40));
+            blake3::hash(tile.rgba()).to_hex().as_str()[..16].to_owned()
+        })
+        .collect();
+    assert_eq!(
+        hashes,
+        ["0dd03ffd33060f92", "bce17bd99262b99f", "1bcc3f94f5c9bf58"]
     );
 }
 

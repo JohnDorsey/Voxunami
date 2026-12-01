@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use common::{SEED, Scene, VIEW_RADIUS, say, tick_and_follow};
+use common::{SEED, Scene, VIEW_RADIUS, say, tick_and_follow, tick_until};
 use game_shell::files::{
     PrivateFileUse, open_recording, open_world, open_world_with, record_connection, save_world,
 };
@@ -23,6 +23,8 @@ use voxel_space::{BrickCoordinate, GridId, LevelIndex, VoxelCoordinate};
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
 use voxunami_cave::materials::is_material;
+use voxunami_cave::materials::look::Look;
+use voxunami_cave::materials::traits::VisibleTraits;
 use voxunami_cave::messages::SetBlock;
 use world_storage::{MaterialOrigin, WorldData, private_file_beside};
 
@@ -351,4 +353,292 @@ fn materials_are_told_when_the_body_comes_near_once_and_a_recording_of_it_holds_
     while viewer.advance_one_tick().is_ok_and(|applied| applied) {}
     assert_eq!(top_of_the_planet(viewer.client().world().world()), server);
     fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The visible traits this world's secret gives the material of a slot of the planet.
+fn traits_of_slot(world: &WorldData, slot: u32) -> VisibleTraits {
+    let origin = MaterialOrigin {
+        planet: planet(),
+        slot,
+    };
+    let (_, draws) = world
+        .private_world()
+        .expect("the world has a secret")
+        .material(&origin)
+        .expect("the planet has a generator");
+    VisibleTraits::drawn(&draws)
+}
+
+/// The flat colour and the picture a player's program has for a material.
+fn drawn_for<'a>(
+    player: &'a common::Player,
+    material: &NamespacedId,
+) -> ([f32; 3], &'a data_packs::Tile) {
+    let package = player.package();
+    let number = package.raw_of(material).expect("it is listed") as usize;
+    let block = package.blocks[number].1.as_ref().expect("it is defined");
+    let place = block.pictures().expect("it is drawn").top;
+    (
+        block.color,
+        &package.tile_classes[place.class()][place.layer()],
+    )
+}
+
+/// The materials of one telling, each with its traits.
+type Told = Vec<(NamespacedId, Vec<(NamespacedId, i64)>)>;
+
+/// The messages a recording holds that tell materials, in order: whether each is a planet's set, and the materials of it.
+fn tellings(recording: &std::path::Path) -> Vec<(bool, Told)> {
+    use std::io::Cursor;
+    let bytes = fs::read(recording).unwrap();
+    let mut reader = replay::ReplayReader::new(Cursor::new(bytes)).unwrap();
+    let mut found = Vec::new();
+    while let Some(frame) = reader.next_frame().unwrap() {
+        let (planets, materials) = match ServerMessage::decode(&frame).unwrap() {
+            ServerMessage::PlanetMaterials { slots, .. } => (true, slots),
+            ServerMessage::MaterialsMet { materials, .. } => (false, materials),
+            _ => continue,
+        };
+        let materials = materials
+            .into_iter()
+            .map(|shown| (shown.material, shown.traits))
+            .collect();
+        found.push((planets, materials));
+    }
+    found
+}
+
+#[test]
+fn a_player_near_the_planet_is_told_each_materials_visible_traits_and_draws_it_with_them() {
+    let directory = scratch_directory();
+    let recording = directory.join("near.voxreplay");
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+    let ids = materials(&world);
+    let number = content.package_data().raw_of(&ids[0]).unwrap();
+    let channel = content.block_channel();
+    let traits: Vec<VisibleTraits> = (0..4).map(|slot| traits_of_slot(&world, slot)).collect();
+    let mut scene = Scene::in_this_world(content, world);
+    let [x, y, z] = planet_centre(&scene);
+    let connection = record_connection(scene.rig.connector.connect().unwrap(), &recording).unwrap();
+    let mut near = scene
+        .rig
+        .join_with(connection, [x + 90.0, y + 63_950.0, z + 90.0], 0.0, 0.0);
+    tick_and_follow(&mut scene, &mut near, 4);
+    scene.rig.settle(&mut [&mut near]);
+    // A block of one of them put beside the player, after the set was told.
+    let beside = VoxelCoordinate::new(
+        (x + 94.0) as i128,
+        (y + 63_950.0) as i128,
+        (z + 90.0) as i128,
+    );
+    scene.run(move |world| {
+        world
+            .grid(GridId::root(LevelIndex::MAIN))
+            .unwrap()
+            .set(channel, beside, number)
+            .unwrap();
+    });
+    tick_and_follow(&mut scene, &mut near, 3);
+    let seen = near
+        .client()
+        .world()
+        .world()
+        .main()
+        .overrides
+        .get(channel, beside);
+    assert_eq!(seen, number, "the player was sent the block");
+
+    for (material, traits) in ids.iter().zip(&traits) {
+        let (color, tile) = drawn_for(&near, material);
+        assert_eq!(*tile, Look::of(material).picture_with(traits), "{material}");
+        assert_eq!(Some(color), data_packs::average_color(&[(tile, 1)]));
+    }
+    drop(near);
+    // Told as the planet's set, and not again one by one.
+    let told = tellings(&recording);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let (planets, shown) = &told[0];
+    assert!(planets);
+    let expected: Vec<_> = ids
+        .iter()
+        .cloned()
+        .zip(traits.iter().map(|traits| traits.to_message()))
+        .collect();
+    assert_eq!(*shown, expected);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_player_far_from_the_planet_is_told_a_materials_traits_when_first_shown_a_block_of_it() {
+    let directory = scratch_directory();
+    let recording = directory.join("far.voxreplay");
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+    let ids = materials(&world);
+    let numbers: Vec<u32> = ids
+        .iter()
+        .map(|material| content.package_data().raw_of(material).unwrap())
+        .collect();
+    let channel = content.block_channel();
+    let traits = traits_of_slot(&world, 1);
+    let mut scene = Scene::in_this_world(content, world);
+    let [x, y, z] = planet_centre(&scene);
+    let place = [x + 90.0, y + 200_000.0, z + 90.0];
+    let connection = record_connection(scene.rig.connector.connect().unwrap(), &recording).unwrap();
+    let mut far = scene.rig.join_with(connection, place, 0.0, 0.0);
+    tick_and_follow(&mut scene, &mut far, 4);
+    // (It has asked what to watch, and been answered.)
+    scene.rig.settle(&mut [&mut far]);
+
+    // Nothing told yet: every material is drawn from its id alone.
+    for material in &ids {
+        assert_eq!(*drawn_for(&far, material).1, Look::of(material).picture());
+    }
+
+    // A block of one of them is put where the player is, as if brought there.
+    let voxel = |along: i128| {
+        VoxelCoordinate::new(
+            place[0] as i128 + 4 + along,
+            place[1] as i128,
+            place[2] as i128,
+        )
+    };
+    let number = numbers[1];
+    for along in 0..2 {
+        let at = voxel(along);
+        scene.run(move |world| {
+            world
+                .grid(GridId::root(LevelIndex::MAIN))
+                .unwrap()
+                .set(channel, at, number)
+                .unwrap();
+        });
+        tick_and_follow(&mut scene, &mut far, 3);
+    }
+
+    let (color, tile) = drawn_for(&far, &ids[1]);
+    assert_eq!(*tile, Look::of(&ids[1]).picture_with(&traits));
+    assert_eq!(Some(color), data_packs::average_color(&[(tile, 1)]));
+    // The others it has still not been shown.
+    assert_eq!(*drawn_for(&far, &ids[0]).1, Look::of(&ids[0]).picture());
+    drop(far);
+    // Once, for the one block shown, and no planet's set.
+    assert_eq!(
+        tellings(&recording),
+        [(false, vec![(ids[1].clone(), traits.to_message())])]
+    );
+
+    // A viewer of the recording draws it the same.
+    let connection: Box<dyn Connection> = Box::new(open_recording(&recording).unwrap());
+    let mut viewer = Session::<_, Cave>::connect(
+        connection,
+        &Identity::generate(),
+        Mode::Replaying,
+        VIEW_RADIUS,
+        camera_at([0.0; 3], 0.0, 0.0),
+        || {},
+    )
+    .unwrap();
+    while viewer.advance_one_tick().is_ok_and(|applied| applied) {}
+    let package = viewer.package();
+    let block = package.blocks[number as usize].1.as_ref().unwrap();
+    let tile = Look::of(&ids[1]).picture_with(&traits);
+    assert_eq!(Some(block.color), data_packs::average_color(&[(&tile, 1)]));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_materials_traits_are_the_same_when_the_world_is_opened_again() {
+    let directory = scratch_directory();
+    let path = directory.join("cave.vox");
+    let mut content = CaveContent::new();
+    let mut world = open_world(&mut content, Some(&path), SEED).unwrap();
+    let described = |content: &CaveContent, world: &WorldData| -> Vec<_> {
+        materials(world)
+            .iter()
+            .map(|material| {
+                let number = content.package_data().raw_of(material).unwrap();
+                let described = world.described_material(number).expect("it has traits");
+                assert_eq!(described.material, *material);
+                assert_eq!(described.generator, voxunami_cave::materials::generator());
+                described.traits.clone()
+            })
+            .collect()
+    };
+    let first = described(&content, &world);
+    let expected: Vec<_> = (0..4)
+        .map(|slot| traits_of_slot(&world, slot).to_message())
+        .collect();
+    assert_eq!(first, expected);
+    save_world(&content, &mut world, &path).unwrap();
+
+    let mut later = CaveContent::new();
+    let opened = open_world(&mut later, Some(&path), SEED).unwrap();
+    assert_eq!(described(&later, &opened), first);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_material_seen_only_in_a_distant_picture_of_the_world_is_told_too() {
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, None, SEED).unwrap();
+    let ids = materials(&world);
+    let number = content.package_data().raw_of(&ids[2]).unwrap();
+    let channel = content.block_channel();
+    let traits = traits_of_slot(&world, 2);
+    let mut scene = Scene::in_this_world(content, world);
+    let [x, y, z] = planet_centre(&scene);
+    let place = [x + 90.0, y + 200_000.0, z + 90.0];
+    let mut far = scene.rig.join(place, 0.0, 0.0);
+    far.enable_level_detail();
+    scene.rig.settle(&mut [&mut far]);
+
+    // A solid brick of it, far past the bricks this player is sent (3 bricks each way) and well inside what they draw from far off.
+    let corner = [
+        (place[0] as i128).div_euclid(32) + 20,
+        (place[1] as i128).div_euclid(32),
+        (place[2] as i128).div_euclid(32),
+    ]
+    .map(|brick| brick * 32);
+    scene.run(move |world| {
+        let mut grid = world.grid(GridId::root(LevelIndex::MAIN)).unwrap();
+        for x in 0..32 {
+            for y in 0..32 {
+                for z in 0..32 {
+                    let at = VoxelCoordinate::new(corner[0] + x, corner[1] + y, corner[2] + z);
+                    grid.set(channel, at, number).unwrap();
+                }
+            }
+        }
+    });
+
+    // The nodes of it are made on other threads and then sent.
+    let told = Look::of(&ids[2]).picture_with(&traits);
+    let color = data_packs::average_color(&[(&told, 1)]).unwrap();
+    let player = std::cell::RefCell::new(far);
+    tick_until(
+        &mut scene,
+        "the material of a distant picture to be told",
+        |scene| {
+            let mut player = player.borrow_mut();
+            scene.rig.step();
+            player.advance().unwrap();
+            player.update_view();
+        },
+        |_| drawn_for(&player.borrow(), &ids[2]).0 == color,
+    );
+    // No brick of it was sent: the distant picture alone showed it.
+    let brick = BrickCoordinate::new(corner[0] / 32, corner[1] / 32, corner[2] / 32);
+    assert!(
+        player
+            .borrow()
+            .client()
+            .world()
+            .world()
+            .main()
+            .overrides
+            .brick(brick)
+            .is_none()
+    );
 }

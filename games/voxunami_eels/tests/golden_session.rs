@@ -239,4 +239,6 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // `main` merged into the materials branch (2026-11-30; protocol 16): the length and the saved world are main's, and the stream's hash changed for the version in the welcome. Checked: with the version put back to 13, main's pins passed.
 // A planet's materials told to a client (2026-11-30; protocol 17): only the stream's hash changed, for the version in the welcome; with the version put back to 16 the
 // old values passed. This session has no planet, so it is told none.
-const PINNED: (u64, usize, u64) = (2_645_248_426_468_597_684, 89_388, 9_505_268_344_403_703_823);
+// Materials met away from their planet (2026-12-01; protocol 18): only the stream's hash changed, for the version in the welcome; with the version put back to 17 the
+// old values passed. This session has no materials, so it is told none.
+const PINNED: (u64, usize, u64) = (5_224_853_032_372_701_154, 89_388, 9_505_268_344_403_703_823);

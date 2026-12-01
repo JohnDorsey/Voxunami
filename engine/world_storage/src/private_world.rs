@@ -196,6 +196,11 @@ impl PrivateWorld {
         self.materials.get(material)
     }
 
+    /// Every material that has a record, by id.
+    pub fn records(&self) -> impl Iterator<Item = (&NamespacedId, &MaterialRecord)> {
+        self.materials.iter()
+    }
+
     /// What a recorded material is drawn from, by the secret that made it.
     pub fn draws_of(&self, material: &NamespacedId) -> Option<MaterialDraws> {
         let record = self.materials.get(material)?;

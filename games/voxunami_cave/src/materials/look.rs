@@ -23,10 +23,24 @@
 //! then of saturation, then of brightness, in the order of the table, the first two of a channel being two draws of which the lesser is the
 //! minimum), then for each channel a gradient (one byte) for each corner of the low noise and of the high.
 //!
+//! A material that has **visible traits** ([`VisibleTraits`]) is drawn from the same picture ([`Look::picture_with`]): adjusted so that its average color is in the
+//! material's color family (the `family` module; three more numbers of two bytes each from the id, after the rest, say where in the family), and with a specular
+//! picture (LabPBR `_s`) that makes it as rough as the trait says all over, and a metal or not. Without them (a material nobody has been told the traits of, and one
+//! made by the development command, which has none) the picture is the one the id alone gives.
+//!
 //! This is a prototype: no generator version is released, so any of this may change, and every material with it.
 
 use data_packs::Tile;
 use namespaced_id::NamespacedId;
+
+use crate::materials::traits::VisibleTraits;
+
+mod family;
+
+/// The green of the specular picture of a metal, which is what the renderer reads as one (230 and up).
+const METAL_REFLECTANCE: u8 = 255;
+/// The green of the specular picture of anything else: the reflectance of an ordinary solid, about 4 in 100.
+const PLAIN_REFLECTANCE: u8 = 10;
 
 /// The number one, with 16 bits after the point.
 pub const ONE: u32 = 1 << 16;
@@ -41,8 +55,8 @@ pub const HIGH_CELLS: u32 = 8;
 const CONTEXT: &str = "voxunami 2026-11-30 prototype material look";
 /// The bytes of the gradients of one channel.
 const GRADIENTS_OF_A_CHANNEL: usize = (LOW_CELLS * LOW_CELLS + HIGH_CELLS * HIGH_CELLS) as usize;
-/// All the bytes an id gives.
-const DRAWN_BYTES: usize = 15 * 2 + 3 * GRADIENTS_OF_A_CHANNEL;
+/// All the bytes an id gives: the fifteen numbers, the gradients, and three numbers for where in a color family the average is put.
+const DRAWN_BYTES: usize = 15 * 2 + 3 * GRADIENTS_OF_A_CHANNEL + 3 * 2;
 
 /// Eight vectors of length one, evenly round the circle: the gradients of the noise.
 const DIRECTIONS: [(i64, i64); 8] = [
@@ -111,6 +125,8 @@ pub struct Look {
     pub parameters: Parameters,
     /// For each channel, the gradients of its low noise and then of its high.
     gradients: [[u8; GRADIENTS_OF_A_CHANNEL]; 3],
+    /// Where in a color family the average color goes, if the material has one: hue, saturation and lightness, each 0 to 1.
+    place_in_family: [u32; 3],
 }
 
 impl Look {
@@ -148,6 +164,11 @@ impl Look {
             gradients: std::array::from_fn(|which| {
                 std::array::from_fn(|corner| rest[which * GRADIENTS_OF_A_CHANNEL + corner])
             }),
+            place_in_family: std::array::from_fn(|which| {
+                let at = 3 * GRADIENTS_OF_A_CHANNEL + 2 * which;
+                let drawn = u16::from_le_bytes([rest[at], rest[at + 1]]);
+                (u32::from(drawn) * ONE + 32_767) / 65_535
+            }),
         }
     }
 
@@ -176,21 +197,45 @@ impl Look {
             .collect()
     }
 
-    /// The picture: [`SIZE`] by [`SIZE`] opaque pixels that repeat without a seam, with no companion pictures (so no light of its own).
-    pub fn picture(&self) -> Tile {
+    /// The picture's colors, pixel after pixel, row after row.
+    fn colors(&self) -> Vec<[u8; 3]> {
         let [hues, saturations, brightnesses] =
             std::array::from_fn(|which| self.channel_values(which));
-        let pixels = hues
-            .into_iter()
+        hues.into_iter()
             .zip(saturations)
             .zip(brightnesses)
-            .flat_map(|((hue, saturation), brightness)| {
-                let [red, green, blue] = colour(hue, saturation, brightness);
-                [red, green, blue, 255]
-            })
-            .collect();
-        Tile::from_rgba(SIZE, pixels)
+            .map(|((hue, saturation), brightness)| colour(hue, saturation, brightness))
+            .collect()
     }
+
+    /// The picture from the id alone: [`SIZE`] by [`SIZE`] opaque pixels that repeat without a seam, with no companion pictures (so no light of its own).
+    pub fn picture(&self) -> Tile {
+        tile(&self.colors())
+    }
+
+    /// The picture of a material with visible traits: its average color in the color family, and a specular picture that says how rough it is and whether a metal
+    /// (which has no light of its own either).
+    pub fn picture_with(&self, traits: &VisibleTraits) -> Tile {
+        let aim = family::aim_in(traits.color_family, self.place_in_family);
+        let colors = family::brought_to(&self.colors(), aim);
+        let reflectance = if traits.metal {
+            METAL_REFLECTANCE
+        } else {
+            PLAIN_REFLECTANCE
+        };
+        // Smoothness, reflectance, no porosity or scattering, and an alpha of 255, which in this format is no light of its own.
+        let specular = [255 - traits.roughness, reflectance, 0, 255].repeat(colors.len());
+        tile(&colors).with_specular(specular)
+    }
+}
+
+/// Opaque pixels of these colors.
+fn tile(colors: &[[u8; 3]]) -> Tile {
+    let pixels = colors
+        .iter()
+        .flat_map(|&[red, green, blue]| [red, green, blue, 255])
+        .collect();
+    Tile::from_rgba(SIZE, pixels)
 }
 
 /// Gradient noise (Perlin's) at a place given in cells, which repeats every `cells` of them each way; `gradients` has one for each of the

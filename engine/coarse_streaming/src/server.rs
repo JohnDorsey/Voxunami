@@ -1089,9 +1089,10 @@ impl State {
     }
 
     /// Sends what the client has credit for.
-    fn send(&mut self, config: &CoarseConfig, client: ClientId) -> Vec<Vec<u8>> {
+    /// The messages of this tick for `client`, and the blocks their nodes show it.
+    fn send(&mut self, config: &CoarseConfig, client: ClientId) -> (Vec<Vec<u8>>, BTreeSet<u32>) {
         let Some(state) = self.clients.get_mut(&client) else {
-            return Vec::new();
+            return (Vec::new(), BTreeSet::new());
         };
         state.credit = refilled(
             state.credit,
@@ -1127,7 +1128,12 @@ impl State {
             }
             updates.push(update);
         }
-        in_messages(updates)
+        let shown = updates
+            .iter()
+            .filter_map(|update| update.node.as_ref())
+            .flat_map(|node| node.cells().map(|cell| cell.block))
+            .collect();
+        (in_messages(updates), shown)
     }
 }
 
@@ -1515,14 +1521,20 @@ impl Plugin for CoarseServerPlugin {
                 state.work(&config, context.world().data());
                 let clients: Vec<ClientId> = state.clients.keys().copied().collect();
                 let mut outgoing: Vec<(ClientId, Vec<u8>)> = Vec::new();
+                let mut shown = Vec::new();
                 for client in clients {
                     let far: Vec<GridId> = context.world().far_ships_of(client).collect();
                     state.plan(&config, context.world().data(), client, &far);
-                    for payload in state.send(&config, client) {
+                    let (payloads, blocks) = state.send(&config, client);
+                    for payload in payloads {
                         outgoing.push((client, payload));
                     }
+                    shown.push((client, blocks));
                 }
                 drop(state);
+                for (client, blocks) in shown {
+                    context.world().show_blocks(client, blocks);
+                }
                 for (client, payload) in outgoing {
                     context.send(Audience::Client(client), CoarseNodes::kind(), payload);
                 }
@@ -3218,7 +3230,9 @@ mod tests {
         let gone = key(8, 3);
         let kept = key(0, 2);
         let mut state = State::default();
-        state.overrides.insert(kept, stored(5));
+        let mut sent_node = stored(5);
+        sent_node.node = Arc::new(CoarseNode::uniform(CoarseCell::empty(9, 0)));
+        state.overrides.insert(kept, sent_node);
         let client = ClientId::new(1);
         state.clients.insert(
             client,
@@ -3227,7 +3241,9 @@ mod tests {
                 vec![(gone, 3)],
             ),
         );
-        let messages = state.send(&config, client);
+        let (messages, shown) = state.send(&config, client);
+        // What the nodes it sends show, for whoever has to tell a client about a block: the one that has a node, and nothing for the one taken back.
+        assert_eq!(shown, BTreeSet::from([9]));
         let [message] = &messages[..] else {
             panic!("{} messages", messages.len());
         };
@@ -3258,7 +3274,7 @@ mod tests {
         slow.detail.bytes_per_second = 20;
         slow.credit = -1000.0;
         state.clients.insert(client, slow);
-        assert!(state.send(&config, client).is_empty());
+        assert_eq!(state.send(&config, client), (Vec::new(), BTreeSet::new()));
         assert_eq!(state.clients[&client].pending.len(), 1, "it waits");
         assert_eq!(state.clients[&client].credit, -999.0);
     }

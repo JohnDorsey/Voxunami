@@ -2929,3 +2929,15 @@ Built: `TerrainGenerator::material_slots` and `with_materials`; `voxunami_cave:p
 - **Seen (headless, release, RTX 3090):** a new world's ground shows its materials as patches with the prototype's textures, sparsely at the surface.
 - **Measured** (release, the owner's machine, 1,536 bricks of each kind): generating a brick takes the same with deposits as without, 5.2 ms at the surface and 2.2 ms deep, to within a percent (the caves already make such bricks voxel by voxel).
 - **Not run:** the window; a second program joining over the network; Linux.
+
+## Procedural materials, step 5: visible traits (2026-12-01, branch `graphics-world-painting`)
+
+A favoured colour in one byte, one roughness, metal or not (the spec, sections 2 and 10); the owner approved the new message (protocol 18).
+
+Built: `materials::traits` (the names, the byte, the drawing from the secret, the message form); `materials/look/family.rs` (the adjustment into a family, in whole numbers) and `Look::picture_with` (and the specular picture); `GameContent::visible_traits` and traits passed to `draw_pictures`; `WorldData::describe_material`; the traits in `PlanetMaterials`; `MaterialsMet` and the server's looking through each client's messages for materials (`ServerWorld::show_blocks` for a plugin's own, used by the distant pictures); the client keeping what it is told and drawing again.
+
+- **The average is exact because the last step is in linear light.** Turning hues and moving saturation and lightness leaves the average near the aim and not on it; red, green and blue are then each drawn toward none or full until the mean is the aim's, and the rounding to bytes carries what it leaves out.
+- **Checked:** every one of the 256 families with 24 materials each, and random ids and families, have their average colour (the engine's) in the family; a material without traits is drawn as before (the pinned pictures did not move); a player near, a player far shown a block, a player seeing one only in a distant picture, and a viewer of a recording draw the same.
+- **A bug found by looking at a picture:** a picture taken without a window never gave the renderer a package that had been drawn again, so a screenshot showed materials as their ids alone give them while its hotbar showed their traits. Fixed (`headless.rs`, `follow_the_package`), with a test that takes a screenshot and fails without the fix (`tests/material_screenshot.rs`). The window was not affected (it does this every frame; read in the code, not run).
+- **Seen (headless, release, RTX 3090):** sample sheets of every family (the darkest and the lightest quarter of brightness are close to black and to white, where hue is hard to see); the ground's deposits in their families; with every material forced to one picture, rough metal, rough plain and smooth metal give different pictures only on the deposits (3,685 pixels, at most 11 levels of 255).
+- **Deliberate breakages:** 12, all caught.

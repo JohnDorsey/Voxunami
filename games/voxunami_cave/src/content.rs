@@ -9,10 +9,11 @@ use base_blocks::{
 use block_models::{BlockDefinition, Shape, ShapeBox};
 use content_registry::{IdentifierRegistry, Registry};
 use game_shell::{
-    BodySupport, ContentPackage, GameContent, GameDefinition, PackErrors, PackageData, PackageSpec,
-    RawPack,
+    BodySupport, ContentPackage, GameContent, GameDefinition, MaterialTraits, PackErrors,
+    PackageData, PackageSpec, RawPack,
 };
 use namespaced_id::NamespacedId;
+use secret_derivation::MaterialDraws;
 use terrain::GeneratorId;
 use voxel_grid::{ChannelDefinition, ChannelIndex};
 use voxel_space::FaceDirection;
@@ -443,8 +444,12 @@ impl GameContent for CaveContent {
         self.package.define_blocks(&materials)
     }
 
-    fn draw_pictures(&self, package: &mut PackageData) {
-        crate::materials::draw_pictures(package);
+    fn visible_traits(&self, draws: &MaterialDraws) -> Vec<(NamespacedId, i64)> {
+        crate::materials::traits::VisibleTraits::drawn(draws).to_message()
+    }
+
+    fn draw_pictures(&self, package: &mut PackageData, traits: &MaterialTraits) {
+        crate::materials::draw_pictures(package, traits);
     }
 
     fn body_support(&self) -> BodySupport {
