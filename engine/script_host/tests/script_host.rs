@@ -1,0 +1,682 @@
+//! What the script host promises, against a stand-in game with two players: Alex (key `key1`) and Blake (key `key2`).
+
+use script_host::{
+    ErrorKind, FailureKind, ObjectId, RunOutcome, RunSettings, ScriptCall, ScriptClass,
+    ScriptEngine, ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue, ScriptWorld,
+};
+
+const SERVER: u128 = 10;
+const PLAYERS: u128 = 11;
+const PLAYER_BASE: u128 = 100;
+const POSITION_BASE: u128 = 200;
+
+fn class(name: &str, id: u128) -> ScriptClass {
+    ScriptClass::new(name, id)
+}
+
+fn object(
+    class_name: &str,
+    class_id: u128,
+    id: u128,
+    fixed: Vec<(&str, ScriptValue)>,
+) -> ScriptValue {
+    ScriptValue::Object(ScriptObject {
+        class: class(class_name, class_id),
+        id: ObjectId(id),
+        fixed: fixed
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    })
+}
+
+fn player(number: u128) -> ScriptValue {
+    object(
+        "Player",
+        3,
+        PLAYER_BASE + number,
+        vec![("key", ScriptValue::Text(format!("key{number}")))],
+    )
+}
+
+fn position(number: u128) -> ScriptValue {
+    let x = number as f64;
+    object(
+        "Position",
+        4,
+        POSITION_BASE + number,
+        vec![
+            ("x", ScriptValue::Float(x)),
+            ("y", ScriptValue::Float(64.0)),
+            ("z", ScriptValue::Float(-3.0)),
+        ],
+    )
+}
+
+fn nickname(number: u128) -> &'static str {
+    ["", "Alex", "Blake"][number as usize]
+}
+
+/// The stand-in game. It records every question, so a test can see what the script put to it.
+#[derive(Default)]
+struct StandInWorld {
+    asked: Vec<String>,
+    /// Whether a player may read another's inventory.
+    may_observe_others: bool,
+}
+
+impl ScriptWorld for StandInWorld {
+    fn global(&mut self, name: &str) -> Result<Option<ScriptValue>, ScriptError> {
+        self.asked.push(format!("global {name}"));
+        Ok(match name {
+            "server" => Some(object("Server", 1, SERVER, vec![])),
+            "me" => Some(player(1)),
+            _ => None,
+        })
+    }
+
+    fn attribute(
+        &mut self,
+        object_id: ObjectId,
+        name: &str,
+    ) -> Result<Option<ScriptValue>, ScriptError> {
+        self.asked.push(format!("attribute {name}"));
+        let number = object_id.0.wrapping_sub(PLAYER_BASE);
+        Ok(match (object_id.0, name) {
+            (SERVER, "players") => Some(object("Players", 2, PLAYERS, vec![])),
+            (SERVER, "ticks") => Some(ScriptValue::Integer(1200)),
+            (id, "nickname") if id > PLAYER_BASE && id < POSITION_BASE => {
+                Some(ScriptValue::text(nickname(number)))
+            }
+            (id, "position") if id > PLAYER_BASE && id < POSITION_BASE => Some(position(number)),
+            (id, "inventory") if id > PLAYER_BASE && id < POSITION_BASE => {
+                if number != 1 && !self.may_observe_others {
+                    return Err(ScriptError::new(
+                        ErrorKind::Permission,
+                        "you may not read what other players carry (engine:script.observe_other_players)",
+                    ));
+                }
+                Some(ScriptValue::List(vec![ScriptValue::Tuple(vec![
+                    ScriptValue::text("voxunami_cave:iron"),
+                    ScriptValue::Integer(3),
+                ])]))
+            }
+            _ => None,
+        })
+    }
+
+    fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
+        self.asked.push(format!("call {}", call.function));
+        match (
+            call.receiver,
+            call.function.as_str(),
+            call.arguments.as_slice(),
+        ) {
+            (Some(ObjectId(PLAYERS)), "by_nickname", [ScriptValue::Text(wanted)]) => [1, 2]
+                .into_iter()
+                .find(|number| nickname(*number).eq_ignore_ascii_case(wanted))
+                .map(player)
+                .ok_or_else(|| {
+                    ScriptError::new(
+                        ErrorKind::Missing,
+                        format!("no player is called '{wanted}'"),
+                    )
+                }),
+            (Some(ObjectId(PLAYERS)), "all", []) => {
+                Ok(ScriptValue::List(vec![player(1), player(2)]))
+            }
+            (Some(ObjectId(PLAYERS)), "count_with", [ScriptValue::List(items)]) => Ok(
+                ScriptValue::Integer(i64::try_from(items.len()).unwrap_or(i64::MAX)),
+            ),
+            _ => Err(ScriptError::new(
+                ErrorKind::Runtime,
+                format!("no function {}", call.function),
+            )),
+        }
+    }
+}
+
+struct Fixture {
+    engine: ScriptEngine,
+    session: ScriptSession,
+    world: StandInWorld,
+    settings: RunSettings,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_limits(ScriptLimits::default())
+    }
+
+    fn with_limits(limits: ScriptLimits) -> Self {
+        Self {
+            engine: ScriptEngine::new(),
+            session: ScriptSession::new(limits),
+            world: StandInWorld::default(),
+            settings: RunSettings {
+                random_seed: b"secret|key1|7".to_vec(),
+            },
+        }
+    }
+
+    fn run(&mut self, code: &str) -> RunOutcome {
+        self.engine
+            .run(&mut self.session, code, &self.settings, &mut self.world)
+    }
+
+    /// The repr of what the line gave, panicking with the error if it failed.
+    fn value(&mut self, code: &str) -> String {
+        match self.run(code).result {
+            Ok(returned) => returned.repr,
+            Err(failure) => panic!("{code}: {failure:?}"),
+        }
+    }
+
+    /// The failure of a line that must fail.
+    fn failure(&mut self, code: &str) -> (FailureKind, String) {
+        match self.run(code).result {
+            Ok(returned) => panic!("{code} gave {}", returned.repr),
+            Err(failure) => (failure.kind, failure.message),
+        }
+    }
+}
+
+// === running a line ===
+
+#[test]
+fn a_sum_gives_its_value_in_both_spellings() {
+    let mut fixture = Fixture::new();
+    let outcome = fixture.run("1 + 1");
+    let returned = outcome.result.unwrap();
+    assert_eq!(
+        (
+            returned.repr.as_str(),
+            returned.text.as_str(),
+            returned.is_none
+        ),
+        ("2", "2", false)
+    );
+    assert!(outcome.steps > 0);
+}
+
+#[test]
+fn a_text_is_shown_with_quotes_by_repr_and_without_by_text() {
+    let mut fixture = Fixture::new();
+    let returned = fixture.run("'ab'").result.unwrap();
+    assert_eq!(
+        (returned.repr.as_str(), returned.text.as_str()),
+        ("'ab'", "ab")
+    );
+}
+
+#[test]
+fn a_statement_gives_none() {
+    let mut fixture = Fixture::new();
+    assert!(fixture.run("x = 5").result.unwrap().is_none);
+}
+
+#[test]
+fn what_is_printed_is_collected() {
+    let mut fixture = Fixture::new();
+    let outcome = fixture.run("print('hello', 3)\nprint('again')");
+    assert_eq!(outcome.printed, "hello 3\nagain\n");
+}
+
+#[test]
+fn variables_and_functions_stay_in_the_session() {
+    let mut fixture = Fixture::new();
+    fixture.run("total = 40");
+    fixture.run("def add_two(n): return n + 2");
+    assert_eq!(fixture.value("add_two(total)"), "42");
+}
+
+#[test]
+fn a_syntax_error_is_named_as_one_and_the_session_goes_on() {
+    let mut fixture = Fixture::new();
+    fixture.run("kept = 1");
+    let (kind, message) = fixture.failure("1 +");
+    assert_eq!(kind, FailureKind::Syntax, "{message}");
+    assert_eq!(fixture.value("kept"), "1");
+}
+
+#[test]
+fn an_exception_is_reported_with_its_last_line() {
+    let mut fixture = Fixture::new();
+    let (kind, message) = fixture.failure("1 / 0");
+    assert_eq!(
+        (kind, message.as_str()),
+        (FailureKind::Raised, "ZeroDivisionError: division by zero")
+    );
+}
+
+#[test]
+fn an_unknown_name_is_asked_of_the_game_and_is_a_name_error() {
+    let mut fixture = Fixture::new();
+    let (kind, message) = fixture.failure("nothing_here");
+    assert_eq!(kind, FailureKind::Raised);
+    assert!(message.starts_with("NameError"), "{message}");
+    assert_eq!(fixture.world.asked, ["global nothing_here"]);
+}
+
+// === the budget ===
+
+#[test]
+fn a_runaway_loop_is_stopped_by_the_step_budget() {
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        steps_per_run: 50_000,
+        ..ScriptLimits::default()
+    });
+    let outcome = fixture.run("while True:\n    pass");
+    let failure = outcome.result.unwrap_err();
+    assert_eq!(failure.kind, FailureKind::OutOfSteps, "{}", failure.message);
+    assert!(outcome.steps >= 50_000, "{}", outcome.steps);
+    // The session is still there.
+    assert_eq!(fixture.value("1 + 1"), "2");
+}
+
+#[test]
+fn the_budget_cuts_off_at_the_same_step_in_every_engine() {
+    let code = "n = 0\nwhile True:\n    n += 3";
+    let mut counts = Vec::new();
+    for _ in 0..3 {
+        let mut fixture = Fixture::with_limits(ScriptLimits {
+            steps_per_run: 20_000,
+            ..ScriptLimits::default()
+        });
+        let outcome = fixture.run(code);
+        assert_eq!(outcome.result.unwrap_err().kind, FailureKind::OutOfSteps);
+        counts.push((outcome.steps, fixture.value("n")));
+    }
+    assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+}
+
+#[test]
+fn the_budget_is_for_each_run_not_for_the_session() {
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        steps_per_run: 5_000,
+        ..ScriptLimits::default()
+    });
+    for _ in 0..10 {
+        let outcome = fixture.run("t = 0\nfor i in range(300):\n    t += i");
+        assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    }
+}
+
+#[test]
+fn a_session_that_grows_too_big_is_stopped_and_still_works() {
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        memory_bytes: 1024 * 1024,
+        steps_per_run: 100_000_000,
+        ..ScriptLimits::default()
+    });
+    let (kind, message) =
+        fixture.failure("blocks = []\nwhile True:\n    blocks.append([0] * 1000)");
+    assert_eq!(kind, FailureKind::OutOfMemory, "{message}");
+    fixture.run("blocks = None");
+    assert_eq!(fixture.value("2 + 2"), "4");
+}
+
+#[test]
+fn runaway_recursion_is_an_error_the_script_can_see() {
+    let mut fixture = Fixture::new();
+    fixture.run("def deeper(n): return deeper(n + 1)");
+    let (kind, message) = fixture.failure("deeper(0)");
+    assert_eq!(kind, FailureKind::Raised);
+    assert!(message.starts_with("RecursionError"), "{message}");
+}
+
+#[test]
+fn printing_too_much_stops_the_run() {
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        printed_bytes: 100,
+        ..ScriptLimits::default()
+    });
+    let (kind, message) = fixture.failure("for i in range(1000):\n    print('xxxxxxxxxx')");
+    assert_eq!(kind, FailureKind::OutOfMemory, "{message}");
+}
+
+#[test]
+fn asking_the_game_too_often_is_stopped_and_named() {
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        game_requests_per_run: 5,
+        ..ScriptLimits::default()
+    });
+    let outcome = fixture.run("t = 0\nfor i in range(100):\n    t += server.ticks");
+    let failure = outcome.result.unwrap_err();
+    assert_eq!(
+        failure.kind,
+        FailureKind::TooManyGameRequests,
+        "{}",
+        failure.message
+    );
+    assert_eq!(outcome.game_requests, 5);
+}
+
+const NEST: &str = "
+a = {}
+b = {}
+for i in range(DEPTH):
+    a = {'k': a}
+    b = {'k': b}
+";
+
+#[test]
+fn a_nested_comparison_within_the_limit_works() {
+    let mut fixture = Fixture::new();
+    let code = format!(
+        "{}
+a == b",
+        NEST.replace("DEPTH", "900")
+    );
+    assert_eq!(fixture.value(&code), "True");
+}
+
+#[test]
+fn a_value_nested_past_the_limit_is_stopped_or_shortened_not_a_crash() {
+    // Equality, repr and returning a value recurse natively inside the interpreter; the recursion limit stops them.
+    // Without it a script of a few lines overflows the thread's stack and aborts the whole process.
+    let mut fixture = Fixture::new();
+    let (kind, message) = fixture.failure(&format!(
+        "{}
+a == b",
+        NEST.replace("DEPTH", "5000")
+    ));
+    assert_eq!(kind, FailureKind::Raised);
+    assert!(message.starts_with("RecursionError"), "{message}");
+    for tail in ["repr(a)", "a", "str(a)"] {
+        let outcome = fixture.run(&format!(
+            "{}
+{tail}",
+            NEST.replace("DEPTH", "5000")
+        ));
+        match outcome.result {
+            Ok(returned) => assert!(
+                returned.repr.contains("{...}") || returned.repr.len() < 100_000,
+                "{tail}"
+            ),
+            Err(failure) => assert!(
+                failure.message.starts_with("RecursionError"),
+                "{tail}: {}",
+                failure.message
+            ),
+        }
+    }
+    assert_eq!(fixture.value("1 + 1"), "2");
+}
+
+#[test]
+fn the_recursion_limit_cannot_be_raised_past_what_the_stack_holds() {
+    // Measured: with the limit at 100,000 a 20,000-deep value overflows even the 16 MiB stack.
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        recursion_depth: 100_000,
+        steps_per_run: 100_000_000,
+        ..ScriptLimits::default()
+    });
+    let (_, message) = fixture.failure(&format!(
+        "{}
+a == b",
+        NEST.replace("DEPTH", "20000")
+    ));
+    assert!(message.starts_with("RecursionError"), "{message}");
+}
+
+// === what a script cannot do ===
+
+#[test]
+fn eight_modules_are_not_there() {
+    let mut fixture = Fixture::new();
+    for module in [
+        "re", "os", "pathlib", "asyncio", "csv", "tomllib", "time", "datetime",
+    ] {
+        let (kind, message) = fixture.failure(&format!("import {module}"));
+        assert_eq!(kind, FailureKind::Raised);
+        assert_eq!(
+            message,
+            format!("ModuleNotFoundError: No module named '{module}'")
+        );
+    }
+}
+
+#[test]
+fn the_nineteen_kept_modules_import() {
+    let mut fixture = Fixture::new();
+    for module in [
+        "math",
+        "random",
+        "itertools",
+        "functools",
+        "collections",
+        "dataclasses",
+        "json",
+        "statistics",
+        "copy",
+        "bisect",
+        "fnmatch",
+        "decimal",
+        "hashlib",
+        "base64",
+        "binascii",
+        "unicodedata",
+        "typing",
+        "annotationlib",
+        "sys",
+    ] {
+        let outcome = fixture.run(&format!("import {module}"));
+        assert!(outcome.result.is_ok(), "{module}: {:?}", outcome.result);
+    }
+}
+
+#[test]
+fn assigning_to_a_game_object_is_refused_and_changes_nothing() {
+    let mut fixture = Fixture::new();
+    let (kind, message) = fixture.failure("me.flying = True");
+    assert_eq!(kind, FailureKind::Raised);
+    assert_eq!(
+        message,
+        "AttributeError: cannot assign to attribute 'flying' of 'Player': host objects are read-only"
+    );
+    let (_, message) = fixture.failure("server.ticks = 0");
+    assert!(message.contains("read-only"), "{message}");
+}
+
+#[test]
+fn the_operating_system_is_out_of_reach() {
+    let mut fixture = Fixture::new();
+    let (_, message) = fixture.failure("open('somefile')");
+    assert!(message.contains("Error"), "{message}");
+}
+
+// === reading the game ===
+
+#[test]
+fn a_player_is_found_by_nickname_and_read_live() {
+    let mut fixture = Fixture::new();
+    assert_eq!(
+        fixture.value("server.players.by_nickname('Alex').nickname"),
+        "'Alex'"
+    );
+    assert_eq!(
+        fixture.value("server.players.by_nickname('blake').key"),
+        "'key2'"
+    );
+    assert_eq!(fixture.value("me.nickname"), "'Alex'");
+}
+
+#[test]
+fn a_nickname_nobody_has_is_an_error_that_says_so() {
+    let mut fixture = Fixture::new();
+    let (kind, message) = fixture.failure("server.players.by_nickname('Nobody')");
+    assert_eq!(
+        (kind, message.as_str()),
+        (
+            FailureKind::Raised,
+            "LookupError: no player is called 'Nobody'"
+        )
+    );
+}
+
+#[test]
+fn a_script_can_catch_what_the_game_refuses() {
+    let mut fixture = Fixture::new();
+    let code = "
+try:
+    server.players.by_nickname('Nobody')
+    found = True
+except LookupError:
+    found = False
+found
+";
+    assert_eq!(fixture.value(code), "False");
+}
+
+#[test]
+fn two_players_are_equal_only_when_they_are_the_same_player() {
+    let mut fixture = Fixture::new();
+    assert_eq!(
+        fixture.value("server.players.by_nickname('Alex') == me"),
+        "True"
+    );
+    assert_eq!(
+        fixture.value("server.players.by_nickname('Blake') == me"),
+        "False"
+    );
+    assert_eq!(fixture.value("me in server.players.all()"), "True");
+}
+
+#[test]
+fn a_game_object_is_not_hashable_not_iterable_and_has_no_length() {
+    let mut fixture = Fixture::new();
+    for code in [
+        "{me: 1}",
+        "{me}",
+        "[p for p in server.players]",
+        "len(server.players)",
+        "server.players['Alex']",
+    ] {
+        let (kind, message) = fixture.failure(code);
+        assert_eq!(kind, FailureKind::Raised, "{code}");
+        assert!(message.starts_with("TypeError"), "{code}: {message}");
+    }
+}
+
+#[test]
+fn a_player_prints_with_its_identity() {
+    let mut fixture = Fixture::new();
+    assert_eq!(fixture.value("repr(me)"), "\"Player(key='key1')\"");
+    assert_eq!(
+        fixture.value("[p for p in server.players.all()]"),
+        "[Player(key='key1'), Player(key='key2')]"
+    );
+}
+
+#[test]
+fn a_position_has_numbers_and_no_arithmetic() {
+    let mut fixture = Fixture::new();
+    assert_eq!(fixture.value("me.position.x + 5"), "6.0");
+    assert_eq!(fixture.value("me.position.y"), "64.0");
+    for code in [
+        "me.position + 1",
+        "me.position + (0, 0, 5)",
+        "me.position - me.position",
+        "me.position * 2",
+        "x, y, z = me.position",
+        "me.position[0]",
+    ] {
+        let (kind, message) = fixture.failure(code);
+        assert_eq!(kind, FailureKind::Raised, "{code}");
+        assert!(message.starts_with("TypeError"), "{code}: {message}");
+    }
+}
+
+#[test]
+fn two_positions_are_equal_when_their_three_numbers_are() {
+    let mut fixture = Fixture::new();
+    assert_eq!(fixture.value("me.position == me.position"), "True");
+    assert_eq!(
+        fixture.value("me.position == server.players.by_nickname('Blake').position"),
+        "False"
+    );
+}
+
+#[test]
+fn what_the_game_refuses_to_show_this_actor_is_a_permission_error() {
+    let mut fixture = Fixture::new();
+    assert_eq!(fixture.value("me.inventory"), "[('voxunami_cave:iron', 3)]");
+    let (kind, message) = fixture.failure("server.players.by_nickname('Blake').inventory");
+    assert_eq!(kind, FailureKind::Raised);
+    assert_eq!(
+        message,
+        "PermissionError: you may not read what other players carry (engine:script.observe_other_players)"
+    );
+    fixture.world.may_observe_others = true;
+    assert_eq!(
+        fixture.value("len(server.players.by_nickname('Blake').inventory)"),
+        "1"
+    );
+}
+
+#[test]
+fn only_plain_data_goes_back_to_the_game() {
+    let mut fixture = Fixture::new();
+    assert_eq!(
+        fixture.value("server.players.count_with([1, (2, 3), 'a', None, 1.5, True])"),
+        "6"
+    );
+    for code in [
+        "server.players.count_with([{'a': 1}])",
+        "server.players.count_with([lambda: 1])",
+    ] {
+        let (kind, message) = fixture.failure(code);
+        assert_eq!(kind, FailureKind::Raised, "{code}");
+        assert!(message.starts_with("TypeError"), "{code}: {message}");
+    }
+}
+
+#[test]
+fn a_value_nested_too_deeply_does_not_go_to_the_game() {
+    let mut fixture = Fixture::new();
+    let (_, message) =
+        fixture.failure("x = []\nfor i in range(40):\n    x = [x]\nserver.players.count_with(x)");
+    assert!(
+        message.starts_with("TypeError") && message.contains("nests"),
+        "{message}"
+    );
+}
+
+// === randomness ===
+
+#[test]
+fn the_random_stream_comes_from_the_games_seed_and_nothing_else() {
+    let draw = |seed: &[u8]| {
+        let mut fixture = Fixture::new();
+        fixture.settings.random_seed = seed.to_vec();
+        fixture.value("import random\n[random.random() for i in range(3)]")
+    };
+    assert_eq!(draw(b"one"), draw(b"one"));
+    assert_ne!(draw(b"one"), draw(b"two"));
+}
+
+// === the interpreter's thread ===
+
+#[test]
+fn one_engine_serves_many_sessions() {
+    let mut engine = ScriptEngine::new();
+    let mut world = StandInWorld::default();
+    let settings = RunSettings::default();
+    let mut first = ScriptSession::new(ScriptLimits::default());
+    let mut second = ScriptSession::new(ScriptLimits::default());
+    engine.run(&mut first, "owner = 'first'", &settings, &mut world);
+    engine.run(&mut second, "owner = 'second'", &settings, &mut world);
+    let first_owner = engine.run(&mut first, "owner", &settings, &mut world);
+    let second_owner = engine.run(&mut second, "owner", &settings, &mut world);
+    assert_eq!(first_owner.result.unwrap().repr, "'first'");
+    assert_eq!(second_owner.result.unwrap().repr, "'second'");
+}
+
+#[test]
+fn a_session_reports_what_it_holds() {
+    let mut fixture = Fixture::new();
+    let empty = fixture.session.memory_bytes().unwrap();
+    fixture.run("big = list(range(5000))");
+    assert!(fixture.session.memory_bytes().unwrap() > empty + 10_000);
+}

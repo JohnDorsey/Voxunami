@@ -32,6 +32,7 @@ protocol = { path = "engine/protocol" }
 region_octree = { path = "engine/region_octree" }
 replay = { path = "engine/replay" }
 renderer = { path = "engine/renderer" }
+script_host = { path = "engine/script_host" }
 server = { path = "engine/server" }
 terrain = { path = "engine/terrain" }
 transport = { path = "engine/transport" }

@@ -2887,3 +2887,13 @@ Built after a playtest that could not be run (no testers): the owner took the st
 - **Deliberate breakages:** 41; 39 caught at once, and the two survivors (ended rules left in the file; a dedicated server ignoring `--rules`) have tests that catch them now.
 - **Tried:** a real dedicated server, commands at its console, stopped and started again: rules and log were there. Killed before it had saved its world, it started with the clock back, and a grant of one hour showed more than an hour left.
 - **Not tried:** anything in the game's window (long answers such as `/perm what` have not been seen there); a player of a real client against that server beyond what the network tests do; Linux.
+
+## Scripting phase 5, first piece: the Monty host (2026-12-01, branch `scripting-integration`)
+
+The owner answered the data review (`docs/specs/scripting-data-review.md`): all recommendations, but the permission to see other players is `engine:script.observe_other_players`, and positions have no arithmetic at all (a small object with `.x .y .z`; `+`, `-`, `*`, unpacking and indexing are `TypeError`s, tested).
+
+**The fork** (`C:\Users\Argh\Documents\ai\forks\monty`, `30463edc`, pushed): `OsPolicy.denied_modules` and `OsPolicy.host_objects_read_only`, both defaulting off and `#[serde(default)]` (the dump-compatibility tests failed on the first try because `OsPolicy` is inside a dump; the default fixed it and they pass). 13 tests in `crates/monty/tests/sandbox_policy.rs`; disabling the two checks makes 8 of them fail. The readable-printing change of D6 turned out unnecessary: a handle that carries its `key` shows `Player(key='...')` already.
+
+**The crate** `engine/script_host` (36 tests with a stand-in game of two players): sessions, one interpreter thread with 16 MiB, the budget, the pinned policy, handles, errors the script can catch (`PermissionError`, `LookupError`, ...). **Mutation experiments:** removing the denied modules, making objects writable, a constant seed, ignoring the request allowance and removing the recursion cap each make tests fail (the cap by overflowing the stack and killing the test binary). **A 2 MiB stack passes everything** in this profile, a survivor I could not kill (see the spec's "As built (phase 5)"). **A finding:** the other session's figure that 16 MiB covers everything holds only with the recursion limit at 1,000; the stack does not stop a deeply nested value, the limit does.
+
+Not run: Linux, a debug (opt-level 0) build, real timings of a step or of a question to the game, anything through the server.

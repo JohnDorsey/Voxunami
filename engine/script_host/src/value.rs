@@ -1,0 +1,150 @@
+//! The values that cross between a script and the game: plain data, and handles to things in the game.
+
+use monty_types::{MontyObject, MontyUuid};
+
+/// How many levels of list and tuple a value may nest, going either way. Deeper than this is refused rather than walked,
+/// so a script cannot make the game recurse.
+pub const MAXIMUM_VALUE_DEPTH: usize = 16;
+
+/// Which thing in the game an object stands for. The game makes it from the thing's identity (a player's key, a ship's
+/// number), never from a counter, so an object a script kept still names the same thing later, even after a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ObjectId(pub u128);
+
+/// A kind of game object, such as `Player`. The name is what a script sees as its type; the id tells two classes apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptClass {
+    pub name: String,
+    pub id: u128,
+}
+
+impl ScriptClass {
+    pub fn new(name: &str, id: u128) -> Self {
+        Self {
+            name: name.to_owned(),
+            id,
+        }
+    }
+}
+
+/// A handle to a thing in the game. A script asks it for attributes and the game answers at that moment, so nothing a handle
+/// shows is ever out of date, and a script cannot change the game through one (assignment is refused).
+///
+/// `fixed` is what the handle shows without asking, and it is what a script compares: two handles are equal when their class
+/// and every fixed attribute are equal. **So a handle must carry its identity (a player's `key`) and nothing that can
+/// change**, or two different players compare equal (measured on the interpreter, `scripting-data-review.md` section 1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptObject {
+    pub class: ScriptClass,
+    pub id: ObjectId,
+    pub fixed: Vec<(String, ScriptValue)>,
+}
+
+/// A value a script and the game hand to each other. Only plain data and handles: no function, no class, no mapping.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScriptValue {
+    None,
+    Boolean(bool),
+    Integer(i64),
+    Float(f64),
+    Text(String),
+    List(Vec<ScriptValue>),
+    Tuple(Vec<ScriptValue>),
+    Object(ScriptObject),
+}
+
+impl ScriptValue {
+    pub fn text(text: &str) -> Self {
+        Self::Text(text.to_owned())
+    }
+
+    pub(crate) fn to_monty(&self) -> MontyObject {
+        match self {
+            Self::None => MontyObject::none(),
+            Self::Boolean(value) => MontyObject::bool(*value),
+            Self::Integer(value) => MontyObject::int(*value),
+            Self::Float(value) => MontyObject::float(*value),
+            Self::Text(value) => MontyObject::string(value.as_str()),
+            Self::List(items) => MontyObject::list(items.iter().map(Self::to_monty)),
+            Self::Tuple(items) => MontyObject::tuple(items.iter().map(Self::to_monty)),
+            Self::Object(object) => {
+                let class_type = MontyObject::class_type(
+                    object.class.name.as_str(),
+                    uuid_of(object.class.id),
+                    true,
+                    false,
+                    [],
+                );
+                MontyObject::class_instance(
+                    class_type,
+                    uuid_of(object.id.0),
+                    object.fixed.iter().map(|(name, value)| {
+                        (MontyObject::string(name.as_str()), value.to_monty())
+                    }),
+                )
+            }
+        }
+    }
+}
+
+/// The interpreter's name for an id the game made. The bytes are the number, big end first, so the two directions agree.
+pub(crate) fn uuid_of(id: u128) -> MontyUuid {
+    MontyUuid::from_bytes(id.to_be_bytes())
+}
+
+/// The id the game made, from the interpreter's name for it.
+pub(crate) fn id_of(uuid: MontyUuid) -> ObjectId {
+    ObjectId(u128::from_be_bytes(*uuid.as_bytes()))
+}
+
+/// Why a value from a script could not be taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The value has a type the game does not accept (a function, a dictionary, ...).
+    Type(String),
+    /// Lists nest deeper than [`MAXIMUM_VALUE_DEPTH`].
+    TooDeep,
+}
+
+impl Refusal {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Type(name) => format!("a value of type '{name}' cannot be given to the game"),
+            Self::TooDeep => format!("a value nests more than {MAXIMUM_VALUE_DEPTH} levels deep"),
+        }
+    }
+}
+
+pub(crate) fn from_monty(
+    value: monty_types::ObjectRef<'_>,
+    depth: usize,
+) -> Result<ScriptValue, Refusal> {
+    if depth > MAXIMUM_VALUE_DEPTH {
+        return Err(Refusal::TooDeep);
+    }
+    match value.type_name() {
+        "NoneType" => Ok(ScriptValue::None),
+        "bool" => Ok(ScriptValue::Boolean(value.as_bool().unwrap_or(false))),
+        "int" => value
+            .as_int()
+            .map(ScriptValue::Integer)
+            .ok_or_else(|| Refusal::Type("int too large".to_owned())),
+        "float" => Ok(ScriptValue::Float(value.as_float().unwrap_or(f64::NAN))),
+        "str" => Ok(ScriptValue::Text(
+            value.as_str().unwrap_or_default().to_owned(),
+        )),
+        "list" | "tuple" => {
+            let items = value.items().unwrap_or_default();
+            let mut converted = Vec::with_capacity(items.len());
+            for item in items {
+                converted.push(from_monty(item, depth + 1)?);
+            }
+            Ok(if value.type_name() == "list" {
+                ScriptValue::List(converted)
+            } else {
+                ScriptValue::Tuple(converted)
+            })
+        }
+        other => Err(Refusal::Type(other.to_owned())),
+    }
+}
