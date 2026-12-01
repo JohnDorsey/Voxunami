@@ -21,13 +21,13 @@ pub const ROUGHNESS: &str = "voxunami_cave:roughness";
 const METAL_OF_256: u8 = 64;
 
 /// A favoured colour in one byte (the owner, 2026-12-01): 1 of 4 lightnesses (the two highest bits; what the owner calls brightness, the L of hue, saturation and
-/// lightness), 1 of 4 saturations (the next two) and 1 of 16 hues (the four lowest). A lightness or saturation is a quarter of its range, counted from the dark or the
-/// grey end. A hue is a sixteenth of the circle with its middle at that many sixteenths from red, so that red is not split in two.
+/// lightness), 1 of 4 saturations (the next two) and 1 of 16 hues (the four lowest). A saturation is a quarter of its range, counted from the grey end; a lightness is a
+/// fifth, counted from a tenth, so that none is nearly black or white. A hue is a sixteenth of the circle with its middle at that many sixteenths from red, so that red is not split in two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorFamily(pub u8);
 
 impl ColorFamily {
-    /// The family of a quarter of lightness, a quarter of saturation (0 to 3 each) and a sixteenth of the circle of hue (0 to 15).
+    /// The family of a level of lightness, a quarter of saturation (0 to 3 each) and a sixteenth of the circle of hue (0 to 15).
     pub fn new(lightness: u8, saturation: u8, hue: u8) -> Self {
         assert!(
             lightness < 4 && saturation < 4 && hue < 16,

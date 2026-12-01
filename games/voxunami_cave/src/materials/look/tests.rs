@@ -168,11 +168,13 @@ fn outside(family: ColorFamily, tile: &Tile) -> Option<String> {
         let low = f64::from(which) * 0.25;
         (low..=low + 0.25).contains(&value)
     };
+    // (A lightness level is a fifth, the first from a tenth.)
+    let darkest = 0.1 + f64::from(family.lightness()) * 0.2;
     let from_middle = hue - f64::from(family.hue()) / 16.0;
     let from_middle = from_middle - libm::round(from_middle);
     let right = from_middle.abs() <= 1.0 / 32.0
         && quarter(saturation, family.saturation())
-        && quarter(lightness, family.lightness());
+        && (darkest..=darkest + 0.2).contains(&lightness);
     (!right).then(|| {
         format!("{family:?}: hue off by {from_middle:.4}, saturation {saturation:.4}, lightness {lightness:.4}")
     })
@@ -304,7 +306,7 @@ fn the_pictures_of_three_materials_with_traits_are_pinned() {
         .collect();
     assert_eq!(
         hashes,
-        ["0dd03ffd33060f92", "bce17bd99262b99f", "1bcc3f94f5c9bf58"]
+        ["673491cc095e46d5", "e2a1670285b811df", "dffe938c2da46d0f"]
     );
 }
 

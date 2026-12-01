@@ -239,3 +239,5 @@ Asked about the gaps before the traits were built: what a colour family is, one 
 The owner answered: a **colour family is a favoured colour in one byte** (1 of 4 brightnesses, 1 of 4 saturations, 1 of 16 hues), the texture adjusted in hue, saturation and lightness until its average colour is in it; **one roughness**; **the whole material a metal or not**, because later they want finer control of flecks and variation across a texture, such as a mottled mixture of two textures chosen by a noise map at each pixel (in `future-goals.md`); and **yes** to the new message.
 
 One reading I made: "brightness" and "H, S, L" taken together as the hue, saturation and lightness of HSL (lightness, not the HSB brightness the generator's noise works in).
+
+**Brightness narrowed a little (the same day).** With the four brightnesses as quarters of the whole range, the darkest looked nearly black and the lightest nearly white. Asked whether to narrow them, the owner: "Yes, but only a little bit." They are now fifths from 10% to 90%.

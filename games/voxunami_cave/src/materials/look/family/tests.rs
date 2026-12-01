@@ -93,7 +93,9 @@ proptest! {
             (0.015..=0.235).contains(&past)
         };
         prop_assert!(quarter(aim.saturation, family.saturation()), "{aim:?}");
-        prop_assert!(quarter(aim.lightness, family.lightness()), "{aim:?}");
+        // A lightness level is a fifth, the first from a tenth: none is nearly black or white.
+        let past = number(aim.lightness) - 0.1 - f64::from(family.lightness()) * 0.2;
+        prop_assert!((0.012..=0.188).contains(&past), "{aim:?}");
         // From the middle of the family's sixteenth, the shorter way round.
         let from_middle = number(aim.hue) - f64::from(family.hue()) / 16.0;
         let from_middle = from_middle - libm::round(from_middle);
@@ -117,11 +119,25 @@ proptest! {
 }
 
 #[test]
+fn the_darkest_and_lightest_aims_stop_short_of_black_and_white() {
+    let darkest = aim_in(ColorFamily::new(0, 0, 0), [0; 3]);
+    let lightest = aim_in(ColorFamily::new(3, 0, 0), [ONE; 3]);
+    assert!(
+        (0.11..0.115).contains(&number(darkest.lightness)),
+        "{darkest:?}"
+    );
+    assert!(
+        (0.885..0.89).contains(&number(lightest.lightness)),
+        "{lightest:?}"
+    );
+}
+
+#[test]
 fn an_aim_reaches_the_ends_of_its_family() {
     let family = ColorFamily::new(1, 2, 0);
     let (low, high) = (aim_in(family, [0; 3]), aim_in(family, [ONE; 3]));
     assert!(number(low.saturation) < 0.52 && number(high.saturation) > 0.73);
-    assert!(number(low.lightness) < 0.27 && number(high.lightness) > 0.48);
+    assert!(number(low.lightness) < 0.32 && number(high.lightness) > 0.48);
     // The hue of the first sixteenth is on both sides of red.
     assert!(number(low.hue) > 0.97 && number(high.hue) < 0.03);
 }

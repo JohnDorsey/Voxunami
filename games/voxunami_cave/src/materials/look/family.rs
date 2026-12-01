@@ -11,7 +11,8 @@
 //!    grayer one than they are). Red, green and blue are each drawn toward none or full in linear light until the mean is the aim's, which is then exact.
 //! 3. **Bytes**, with what each pixel's rounding left out carried to the next, so that the mean stays where it was put.
 //!
-//! The aim is a point of the family drawn from the material's id: anywhere in it but its outermost sixteenth at each side.
+//! The aim is a point of the family drawn from the material's id: anywhere in it but its outermost sixteenth at each side. The four levels of lightness are fifths from
+//! a tenth to nine tenths, not quarters of the whole range, so that no material is nearly black or white (the owner, 2026-12-01).
 
 use super::ONE;
 use crate::materials::traits::ColorFamily;
@@ -166,17 +167,17 @@ pub(crate) fn aim_in(family: ColorFamily, place: [u32; 3]) -> Hsl {
     let across = |span: u32, share: u32| {
         u32::try_from((u64::from(span) * u64::from(share)) >> 16).expect("less than the span")
     };
-    // A quarter without a sixteenth of itself at each end.
-    let quarter = |which: u8, share: u32| {
-        u32::from(which) * (ONE / 4) + ONE / 64 + across(ONE / 4 - ONE / 32, share)
+    // The level `which` of those `width` wide from `start`, without a sixteenth of itself at each end.
+    let level = |start: u32, width: u32, which: u8, share: u32| {
+        start + u32::from(which) * width + width / 16 + across(width - width / 8, share)
     };
     // A sixteenth of the circle, its middle at `hue` sixteenths, without a sixteenth of itself at each end.
     let sixteenth = ONE / 16 - ONE / 128;
     let hue = u32::from(family.hue()) * (ONE / 16) + ONE - sixteenth / 2;
     Hsl {
         hue: (hue + across(sixteenth, place[0])) % ONE,
-        saturation: quarter(family.saturation(), place[1]),
-        lightness: quarter(family.lightness(), place[2]),
+        saturation: level(0, ONE / 4, family.saturation(), place[1]),
+        lightness: level(ONE / 10, ONE / 5, family.lightness(), place[2]),
     }
 }
 
