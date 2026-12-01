@@ -1,0 +1,11 @@
+[package]
+name = "monty-host-object-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+monty = { git = "https://github.com/JohnDorsey/monty", rev = "693cfe46" }
+monty-types = { git = "https://github.com/JohnDorsey/monty", rev = "693cfe46" }

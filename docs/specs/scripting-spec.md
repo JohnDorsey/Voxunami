@@ -44,7 +44,7 @@ All **[read]** on 2026-11-22 and 2026-11-23 unless said:
 - **`Rest` is a list of words.** `Arguments::rest` gives `&[&str]`, split on whitespace; `/tp` takes a `where` Word and a `numbers` Rest, and `/ship`, `/level`, `/gamemode`, `/light` also take a `Rest` and split it in the handler. `CommandLine::parse` splits on whitespace and strips an optional leading `/`.
 - **Nothing about a player is saved.** `SaveScope` is `Global` or `PerGrid`. A per-player scope is new. Block data (a chest's contents) is deferred (`entities-spec.md` 2.9), and command blocks need it.
 - **Positions** are a brick plus an f64 offset (128-bit voxel coordinates), so a Python float is lossy far out.
-- **Monty.** Deterministic step budget and memory limit **[read, built 2026-11-16]**; `MontyRepl` with `feed_run`, `feed_start`, `call_function`; `feed_run` returns the last expression's value (Monty's own test asserts `1 + 1` gives 2; **[not run]** by me). Host objects (lazy attributes, method calls) exist, but the instance store does not travel with a dump: a restored session holds dead proxies. `call_function` errors on a host call (use `feed_start`). Every built-in module is loaded unconditionally by `load_module` (`bytecode/vm/mod.rs:2184`), so there is no host switch. `re.sub` on large input cannot be interrupted (4 MB takes 40 to 70 s, `FORK.md`).
+- **Monty.** Deterministic step budget and memory limit **[read, built 2026-11-16]**; `MontyRepl` with `feed_run`, `feed_start`, `call_function`; `feed_run` returns the last expression's value (Monty's own test asserts `1 + 1` gives 2; **[not run]** by me). Host objects (lazy attributes, method calls) exist, but the instance store does not travel with a dump: a restored session holds dead proxies. (Corrected 2026-12-01: that is the Python package's own bookkeeping. In the interpreter a stored host object still reaches the host after a dump and load, by its id: `scripting-data-review.md` section 1.) `call_function` errors on a host call (use `feed_start`). Every built-in module is loaded unconditionally by `load_module` (`bytecode/vm/mod.rs:2184`), so there is no host switch. `re.sub` on large input cannot be interrupted (4 MB takes 40 to 70 s, `FORK.md`).
 
 ## 4. The line language
 
@@ -339,7 +339,7 @@ A handler receives the actor next to the client (`Context` today has `client: Op
 
 - The mechanism: **host objects** whose attributes are read live from the server's state, and whose methods are host calls **[read]**.
 - `server.players.by_nickname("Alex")` gives a player object with a visible `.nickname` and `.key`. A nickname is never a key, so the by-nickname spelling keeps `Alex` from looking like something one can index by. **[decided 2026-11-23]**
-- **Everything else** (positions, ships, blocks, the world, settings, and what is writeable) is in a separate document, the *data review*, written before phase 6 (section 12). Until then a script sees `server.players` and the caller's own data. **[open]**
+- **Everything else** (positions, ships, blocks, the world, settings, and what is writeable) is in a separate document, the *data review*, written before phase 6 (section 12). Until then a script sees `server.players` and the caller's own data. **[open]** The data review is `scripting-data-review.md` (2026-12-01), a proposal awaiting the owner; it asks for D1 to D10, S6 among them.
 
 ## 9. Scripts
 
