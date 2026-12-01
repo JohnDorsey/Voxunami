@@ -202,7 +202,7 @@ The owner approved two layers (P1). **[decided]**
   2. If the same, compare **who**: a personal rule beats a group's, a group's beats `everyone`.
   3. If still the same, deny wins.
   An admin who names one command meant that command, so what-first is the reading of "the exception is the more specific statement". The playtest fixtures (section 12) include the two-dimension conflict on purpose.
-- **This tie-break is not the one the study measured**, which refuses when one rule is narrower in who and the other in what (`permissions-playtest.md`, finding 1, with two more things the rule as written does that an admin may not expect). Round 0 of the playtest is to settle it.
+- **This tie-break is not the one the study's authors proposed**, which refuses when one rule is narrower in who and the other in what (it is what the Windows rule they compared against does there; `permissions-playtest.md`, finding 1 and "Without testers", and two more things the rule as written does that an admin may not expect). No testers can be found for now, so the choice is the owner's.
 - **Never join two layers with OR.** A decision is the guardrail answer first, then the everyday answer. (Paper's "level passes OR node passes" can never take power from an op.) **[decided in effect, `permissions-survey.md` open problem 4]**
 - Print the rule in two sentences in `help`, and make every explanation quote the sentence that applied.
 - The `op` group is an allow on the whole tree at the lowest everyday rank, so that an explicit deny on one command can still apply to ops; guardrail denies bind ops too. Root and the console are not bound by the everyday layer, and a root key cannot be denied (7.7). **[proposed]**

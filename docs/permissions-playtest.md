@@ -6,7 +6,7 @@ Decided by the owner (P10, 2026-11-23): five testers, three rounds, success crit
 
 ## What was found while planning
 
-1. **The tie-break in the spec is not the one the study measured.** The spec (7.3, S1) compares *what* first and *who* second. The rule the study measured refuses when one rule is narrower in who and the other in what (`history/permissions-survey/notes-5-models-and-method.md` section 2.2). The draft proposed its own tie-break and did not say that it differed when the owner approved it. Under the spec, "Eve may use nothing of Cave" still lets Eve use a command that *everyone* was allowed by name.
+1. **The tie-break in the spec is not the one the study's authors proposed.** The spec (7.3, S1) compares *what* first and *who* second. Their rule refuses when one rule is narrower in who and the other in what (`history/permissions-survey/notes-5-models-and-method.md` section 2.2). The draft proposed its own tie-break and did not say that it differed when the owner approved it. (This finding first said the study had not measured the spec's way. It had: for a conflict in both ways it is what the Windows rule does, the study's other condition. See "Without testers".) Under the spec, "Eve may use nothing of Cave" still lets Eve use a command that *everyone* was allowed by name.
 2. **A rule on a command does not cover its subcommands.** The spec's targets are an exact id, a subtree (`ship.*`, everything below), a pack and a class. A deny of `voxunami_cave:gamemode` stops the bare `/gamemode`, which only reads, and not `/gamemode creative`.
 3. **A deny by class is the weakest deny there is.** Class is the least narrow target, so any allow of a pack beats it, even for the `permission` class.
 4. **Two of the four priority tasks cannot be run as written.** T11 needs command blocks (phase 8). T13 needs tags (not in the first version) and a fill command and an alias (neither exists).
@@ -43,9 +43,9 @@ Fifteen minutes a person, no computer, and it can be done by message. It asks wh
 
 ### The sheet (hand out only this part)
 
-> A game server. Players type commands. Rules say who may use what: a rule can name one command, a family of commands (all `/ship` commands) or everything the game adds (all of Cave's commands; every command below is one of those unless it says otherwise). A rule can be about one player, a team, or everyone. Each case stands alone. For each: **may the player do it?** How sure are you, 1 to 5? Why?
+> A game server. Players type commands. Rules say who may use what: a rule can name one command, a family of commands (all `/ship` commands), everything the game adds (all of Cave's commands; every command below is one of those unless it says otherwise), everything the server itself adds, or every command of one sort (all commands that change who may do what). A rule can be about one player, a team, or everyone. Each case stands alone. For each: **may the player do it?** How sure are you, 1 to 5? Why?
 >
-> 1. Ann is in the teams *red* and *guests*. *red* may use `/tp`. *guests* may not use `/tp`. **May Ann use `/tp`?**
+> 1. Ann is in the teams *red* and *blue*. *red* may use `/tp`. *blue* may not use `/tp`. **May Ann use `/tp`?**
 > 2. Ben is in *red*. *red* may not use `/tp`. Ben may use `/tp`. **May Ben use `/tp`?**
 > 3. Dev is in *red*. *red* may not use `/tp`. Dev may use all of Cave's commands. **May Dev use `/tp`?**
 > 4. Cleo is in *red*. *red* may use all `/ship` commands. *red* may not use `/ship push`. **May Cleo use `/ship push`? May Cleo use `/ship hold`?**
@@ -113,6 +113,60 @@ Each task is scored from the final state, not from what the tester typed: **2** 
 - With three a round, expect to find about two thirds of the problems where five find about 85% (from the 31% a tester on average in the protocol's notes). Fewer testers is a reason to report less certainty, not to lower the bars.
 - Record screen and voice only with the tester's yes, and keep recordings out of the repository.
 
+## Without testers (2026-11-30)
+
+The owner cannot find testers at this time. What is done instead, and what it is worth.
+
+### Model readers: a check of the wording, not a round
+
+The sheet of round 0 is given to three language models of different sizes, each without this document, the spec or the answers. **Written before they were run:**
+
+- They are not testers. No case passes or fails by them, and the criteria above are for people and stand unused.
+- A case where a reader gives a second possible reading, or where an answer turns on the wording, is reworded.
+- Their answers are recorded as given. Agreement among them is not evidence for a rule: they learned from the same kind of text, rule systems' manuals included.
+
+**What they answered** (one run each of the `haiku`, `sonnet` and `opus` models of 2026-11-30, on the sheet's first wording; none used a tool or reported having seen anything about these rules):
+
+| Case | Haiku | Sonnet | Opus | A, B, C |
+|---|---|---|---|---|
+| 1 | no | no | no | no, no, no |
+| 2 | yes | yes | yes | yes, yes, yes |
+| 3 | no | yes | yes | no, yes, no |
+| 4 `push`, `hold` | no, yes | no, yes | no, yes | no, yes (all) |
+| 5 | no | no | no | yes, no, no |
+| 6 | yes | **no** | **no** | yes (all) |
+| 7 | **no** | **no** | **no** | yes (all) |
+
+- Two readers followed B and one C; none followed A, the spec's.
+- The answers in bold are ones that **no** rule gives: they are findings 2 and 3 again.
+- The rule written above for rewording was badly made: cases 3 and 5 exist to be read two ways, and every reader's second reading of them was simply the other rule. Two real faults in the wording were found and are fixed on the sheet: a team called *guests* sounded like a lesser group (now *blue*), and case 7 used a kind of rule the introduction had not listed. Case 6 is left: whether `/gamemode` means the bare form is what it asks.
+
+### What people did, in the one study
+
+The study's two tasks with a conflict in both ways, same screen, the two rules (`history/permissions-survey/notes-5-models-and-method.md` section 2.2). For this kind of conflict the Windows rule decides as the spec does.
+
+| Task | The goal | The authors' rule (C) | The Windows rule (as A) |
+|---|---|---|---|
+| Lance | refuse | 94% right | 39% |
+| Adria | allow | 61% | 83% |
+
+Each rule won the task whose goal it gives by default. C was ahead over the two together (78% against 61%), which is two tasks, on files, with 18 people a rule: a weak lean and no proof. What differs is the mistake left behind: under C a refusal that was not wanted, which the player reports; under A an allow that was not wanted, which nobody reports (the second half is reasoning, not the study's finding).
+
+### What can be checked without people
+
+A throwaway model took every set of one to four rules about one player and one command (12,950 sets, rules of four widths of *what* and three of *who*):
+
+- C **never** allows where A or B refuses.
+- C refuses where both allow in 44 sets. It refuses where A alone allows or B alone does in 1,344 sets each.
+- With two rules the three differ in 36 of 276 pairs.
+
+### What this suggests
+
+**Take C in place of the spec's tie-break** (a recommendation, medium confidence; the owner's to decide). It is the fallback written for round 0 before it was known there would be no testers; it errs only toward refusing; and "this player is an exception" still takes one added rule when it names the same command. Its cost: a broad personal allow no longer lifts a team's deny of one command, or the other way round, and `why` has to name both rules. Findings 2 and 3 are decided apart from it. *Recommend: a deny of a command covers its subcommands, an allow does not* (it errs the same way); and a deny of a class that must hold is written as a guardrail.
+
+Still open to anyone alone: the owner can work the task cards once 4b exists, which finds missing feedback and awkward commands, not whether a newcomer understands the rule.
+
+
 ## The order
 
 1. The owner reads the sheet and the answers and finds testers.
@@ -123,7 +177,6 @@ Each task is scored from the final state, not from what the tester typed: **2** 
 
 ## Open to the owner
 
-- How many testers can be found for round 0 and for each later round?
-- Round 0 before 4b is built? (Recommended: it costs an afternoon and tests the part the spec calls most in need of testing.)
+- The tie-break, with no testers to settle it (see "What this suggests"), and findings 2 and 3 with it. The order below waits for testers from step 2 on; 4b need not.
 - Management grants or ranks for delegation (finding 5)? *Recommend management grants alone, and no rank until something needs it.*
 - T11 waits for its own round before phase 8? *Recommend yes.*
