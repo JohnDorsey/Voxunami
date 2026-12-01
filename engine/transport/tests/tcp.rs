@@ -263,8 +263,8 @@ fn a_listener_has_nobody_until_somebody_connects_and_then_hands_them_out_in_orde
 
 #[test]
 fn connecting_to_nothing_is_an_error() {
-    let (listener, address) = listener();
-    drop(listener);
+    // Port 1 is never handed out as a source port, so nothing listens there and the connect cannot reach itself (a dropped listener's port can be: see docs/test-flakes.md).
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
     assert!(TcpConnection::connect(address, Duration::from_secs(2)).is_err());
     assert!(
         TcpConnection::connect("not a host name at all:99999", Duration::from_secs(1)).is_err()

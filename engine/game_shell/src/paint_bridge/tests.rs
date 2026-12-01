@@ -362,8 +362,8 @@ fn a_connection_sends_what_is_queued_and_hears_the_tool_in_lines() {
 
 #[test]
 fn nothing_listening_is_an_error_and_not_a_wait() {
-    let (listener, address) = listener();
-    drop(listener);
+    // Port 1 is never handed out as a source port, so nothing listens there and the connect cannot reach itself (a dropped listener's port can be: see docs/test-flakes.md).
+    let address = SocketAddr::from(([127, 0, 0, 1], 1));
     let started = Instant::now();
     assert!(ToolConnection::connect(address).is_err());
     assert!(started.elapsed() < Duration::from_secs(5));

@@ -344,9 +344,8 @@ fn a_connection_that_speaks_nonsense_is_dropped_without_disturbing_anyone_else()
 
 #[test]
 fn joining_a_server_that_is_not_there_is_an_error_not_a_hang() {
-    let listener = TcpServerListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_address().unwrap();
-    drop(listener);
+    // Port 1 is never handed out as a source port, so nothing listens there and the connect cannot reach itself (a dropped listener's port can be: see docs/test-flakes.md).
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
     let started = Instant::now();
     assert!(TcpConnection::connect(address, Duration::from_secs(3)).is_err());
     assert!(started.elapsed() < Duration::from_secs(10));
