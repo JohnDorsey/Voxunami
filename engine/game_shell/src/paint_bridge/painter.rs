@@ -121,14 +121,8 @@ impl Painter {
             self.connection.send(&ToTool::Pointer(pointer.clone()));
             self.last_pointer = Some(pointer);
         }
-        // (Sent now, not at the next frame.)
-        for message in self.connection.poll() {
-            if let Err(problem) = message {
-                notes.push(format!(
-                    "the tool sent a line that is not a message: {problem}"
-                ));
-            }
-        }
+        // (Sent now, not at the next frame. Not `poll`: what the tool has said since the one above is the next frame's.)
+        self.connection.flush();
         notes
     }
 

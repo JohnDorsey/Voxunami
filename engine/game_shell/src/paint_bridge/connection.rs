@@ -9,7 +9,7 @@ use super::protocol::{FromTool, LineBuffer, ToTool};
 const READ_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A connection to a tool. Nothing here waits: `send` queues, `poll` takes what has arrived and sends what is queued.
+/// A connection to a tool. Nothing here waits: `send` queues, `flush` sends what is queued, and `poll` takes what has arrived and then does the same.
 #[derive(Debug)]
 pub struct ToolConnection {
     stream: TcpStream,
@@ -69,6 +69,12 @@ impl ToolConnection {
                 }
             }
         }
+        self.flush();
+        found
+    }
+
+    /// Sends what is queued, as far as the socket takes it, and takes nothing in: what has arrived stays for the next [`Self::poll`].
+    pub fn flush(&mut self) {
         while self.open && !self.waiting.is_empty() {
             match self.stream.write(&self.waiting) {
                 Ok(0) => self.open = false,
@@ -80,6 +86,5 @@ impl ToolConnection {
                 Err(_) => self.open = false,
             }
         }
-        found
     }
 }

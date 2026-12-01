@@ -357,14 +357,14 @@ fn the_game_tells_the_tool_its_pictures_and_where_the_pointer_is_and_writes_what
     assert_eq!(told, vec!["the tool went away".to_owned()]);
 }
 
-fn step_until(
+fn step_until<Applier: PictureApplier>(
     painter: &mut Painter,
     player: &game_shell::session::Session<
         Box<dyn transport::Connection>,
         voxunami_cave::game::Cave,
     >,
-    applier: &mut Writes,
-    done: impl Fn(&Writes) -> bool,
+    applier: &mut Applier,
+    done: impl Fn(&Applier) -> bool,
 ) -> Vec<String> {
     let mut notes = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -443,6 +443,72 @@ fn a_picture_the_tool_sends_again_as_it_was_is_written_again_so_that_undo_and_re
         assert_eq!(normal.as_deref(), world.normal(), "write {index}");
         assert_eq!(specular.as_deref(), world.specular(), "write {index}");
     }
+}
+
+/// A renderer during whose first write the tool says something more: it arrives in the middle of a frame, after the game has looked at the socket for what the tool said.
+struct SaysWhileWriting {
+    writes: Writes,
+    tool: std::net::TcpStream,
+    then_says: Option<String>,
+}
+
+impl PictureApplier for SaysWhileWriting {
+    fn write(
+        &mut self,
+        class: usize,
+        layer: usize,
+        picture: &PictureWrite<'_>,
+    ) -> Result<(), String> {
+        if let Some(line) = self.then_says.take() {
+            self.tool.write_all(line.as_bytes()).unwrap();
+            // Nothing outside the painter can see its socket, so the line is given a while to get there. (If it has not, this test passes whatever the painter does.)
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.writes.write(class, layer, picture)
+    }
+}
+
+/// A frame looks at the socket twice: for what the tool said, and again to send where the pointer is. What arrives between the two is the next frame's, not nobody's.
+#[test]
+fn what_the_tool_says_while_a_frame_is_busy_with_what_it_said_before_is_not_lost() {
+    let mut rig = Rig::new();
+    let player = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
+    let (listener, address) = listen();
+    let mut painter = Painter::connect(address, "Cave under test", player.package()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    // (Each line goes as it is said, not held back until the one before it is acknowledged.)
+    stream.set_nodelay(true).unwrap();
+    let mut tool = Tool {
+        stream,
+        heard: Vec::new(),
+    };
+    tool.stream
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    painter.step(
+        player.package(),
+        None,
+        Buttons::default(),
+        &mut Writes::default(),
+    );
+    let heard = tool.lines(2);
+    let id = heard[1]["tiles"][0]["id"].as_str().unwrap();
+    let size = heard[1]["tiles"][0]["size"].as_u64().unwrap();
+    let picture = |value: u8| vec![value; (size * size * 4) as usize];
+    let say_picture = |value: u8| json!({"type": "tile", "id": id, "size": size, "pixels": encode_base64(&picture(value))});
+
+    let mut applier = SaysWhileWriting {
+        writes: Writes::default(),
+        tool: tool.stream.try_clone().unwrap(),
+        then_says: Some(format!("{}\n", say_picture(2))),
+    };
+    tool.say(say_picture(1));
+    let notes = step_until(&mut painter, &player, &mut applier, |applier| {
+        applier.writes.written.len() == 2
+    });
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(applier.writes.written[0].2, picture(1));
+    assert_eq!(applier.writes.written[1].2, picture(2));
 }
 
 /// What a tool that sends companion pictures does to the game: the game says which convention it reads, a picture with `companions` is written with exactly those (a file
@@ -586,7 +652,8 @@ fn step_until_noted(
 fn a_game_with_no_tool_listening_is_told_so() {
     let mut rig = Rig::new();
     let player = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
-    let (listener, address) = listen();
-    drop(listener);
+    // Port 1: nobody listens there, and no socket is given it without asking. (The port of a listener that was just dropped can be given to the very connect that goes to it,
+    // which then reaches itself and succeeds.)
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
     assert!(Painter::connect(address, "Cave under test", player.package()).is_err());
 }
