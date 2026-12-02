@@ -2941,3 +2941,11 @@ Built: `materials::traits` (the names, the byte, the drawing from the secret, th
 - **A bug found by looking at a picture:** a picture taken without a window never gave the renderer a package that had been drawn again, so a screenshot showed materials as their ids alone give them while its hotbar showed their traits. Fixed (`headless.rs`, `follow_the_package`), with a test that takes a screenshot and fails without the fix (`tests/material_screenshot.rs`). The window was not affected (it does this every frame; read in the code, not run).
 - **Seen (headless, release, RTX 3090):** sample sheets of every family (the darkest and the lightest quarter of brightness are close to black and to white, where hue is hard to see); the ground's deposits in their families; with every material forced to one picture, rough metal, rough plain and smooth metal give different pictures only on the deposits (3,685 pixels, at most 11 levels of 255).
 - **Deliberate breakages:** 12, all caught.
+
+## Procedural materials: 64 colour families, reached by inverting (2026-12-02, branch `graphics-world-painting`)
+
+A family is bright or dim, saturated or greyish, and 1 of 16 hues (the spec, sections 2 and 10); the owner approved protocol 19.
+
+- `materials/look/family.rs` is rewritten: a channel is inverted when its mean is in the wrong half, and the hues are turned until the average colour's hue is in the family. The HSL conversions and the last step in linear light are gone.
+- **Measured** (4,096 textures, against the same without a family): light-and-dark contrast -0.9%, colour variety +1.4%, nearly flat 9.9% (9.4% without); before, -40%, -17% and 19.8%. The built pictures differ from the script prototype the owner was shown by 0.015 byte steps on average (0.29% of textures by more than 3 steps somewhere, where the further search turns the hues otherwise).
+- **Checked:** every pixel's greatest and least byte are those of the channels or their inverses, for 200 materials in four families; hues are all turned alike; over 4,096 materials in all 64 families the hue of the average is in the family but for 2 that are all but grey.

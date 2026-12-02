@@ -170,7 +170,7 @@ fn a_material_whose_traits_were_told_is_drawn_with_them_and_another_from_its_id(
     let untold = id(&format!("voxunami_cave:m{:032x}", 5));
     let sent = package_with(&[told.clone(), untold.clone()]);
     let given = traits::VisibleTraits {
-        color_family: traits::ColorFamily::new(2, 3, 9),
+        color_family: traits::ColorFamily::new(true, true, 9),
         metal: true,
         roughness: 30,
     };

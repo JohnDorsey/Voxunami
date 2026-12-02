@@ -338,7 +338,9 @@ const PINNED_RECORDING_LENGTH: usize = 84_925;
 // old values passed. This session has no planet, so it is told none.
 // Materials met away from their planet (2026-12-01; protocol 18): only the checksum changed, for the version in the welcome; with the version put back to 17 the
 // old values passed. This session has no materials, so it is told none.
-const PINNED_RECORDING_CHECKSUM: u32 = 82_769_607;
+// 64 colour families (2026-12-02; protocol 19): only the checksum changed, for the version in the welcome; with the version put back to 18 the
+// old values passed. This session has no materials, so it is told none.
+const PINNED_RECORDING_CHECKSUM: u32 = 1_261_389_780;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

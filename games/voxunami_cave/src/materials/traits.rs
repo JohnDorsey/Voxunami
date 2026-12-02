@@ -3,7 +3,7 @@
 //!
 //! | Trait | Value | What it is |
 //! |---|---|---|
-//! | [`COLOR_FAMILY`] | a byte | a favoured colour ([`ColorFamily`]): the picture's average colour is in it |
+//! | [`COLOR_FAMILY`] | 0 to 63 | a favoured colour ([`ColorFamily`]): bright or dim, saturated or grayish, and one of 16 hues |
 //! | [`METAL`] | 0 or 1 | the whole material is a metal or not (1 in 4 is) |
 //! | [`ROUGHNESS`] | a byte | one roughness for the whole material, 0 a mirror and 255 the roughest |
 
@@ -20,28 +20,37 @@ pub const ROUGHNESS: &str = "voxunami_cave:roughness";
 /// A material is a metal if the byte drawn for it is under this: 64 of 256.
 const METAL_OF_256: u8 = 64;
 
-/// A favoured colour in one byte (the owner, 2026-12-01): 1 of 4 lightnesses (the two highest bits; what the owner calls brightness, the L of hue, saturation and
-/// lightness), 1 of 4 saturations (the next two) and 1 of 16 hues (the four lowest). A saturation is a quarter of its range, counted from the grey end; a lightness is a
-/// fifth, counted from a tenth, so that none is nearly black or white. A hue is a sixteenth of the circle with its middle at that many sixteenths from red, so that red is not split in two.
+/// A favoured colour in 6 bits of a byte (the owner, 2026-12-02): bright or dim (bit 5), saturated or grayish (bit 4) and 1 of 16 hues (the four lowest). Bright and
+/// saturated are the upper halves of the texture generator's own brightness and saturation channels. A hue is a sixteenth of the circle with its middle at that many
+/// sixteenths from red, so that red is not split in two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ColorFamily(pub u8);
+pub struct ColorFamily(u8);
 
 impl ColorFamily {
-    /// The family of a level of lightness, a quarter of saturation (0 to 3 each) and a sixteenth of the circle of hue (0 to 15).
-    pub fn new(lightness: u8, saturation: u8, hue: u8) -> Self {
-        assert!(
-            lightness < 4 && saturation < 4 && hue < 16,
-            "a color family has 4 lightnesses, 4 saturations and 16 hues"
-        );
-        Self(lightness << 6 | saturation << 4 | hue)
+    /// How many families there are: their bytes are those under this.
+    pub const COUNT: u8 = 64;
+
+    /// The family of a brightness, a saturation and a sixteenth of the circle of hue (0 to 15).
+    pub fn new(bright: bool, saturated: bool, hue: u8) -> Self {
+        assert!(hue < 16, "a color family has 16 hues");
+        Self(u8::from(bright) << 5 | u8::from(saturated) << 4 | hue)
     }
 
-    pub fn lightness(self) -> u8 {
-        self.0 >> 6
+    /// The family of a byte, unless it is none's.
+    pub fn from_byte(byte: u8) -> Option<Self> {
+        (byte < Self::COUNT).then_some(Self(byte))
     }
 
-    pub fn saturation(self) -> u8 {
-        self.0 >> 4 & 3
+    pub fn byte(self) -> u8 {
+        self.0
+    }
+
+    pub fn bright(self) -> bool {
+        self.0 & 32 != 0
+    }
+
+    pub fn saturated(self) -> bool {
+        self.0 & 16 != 0
     }
 
     pub fn hue(self) -> u8 {
@@ -67,7 +76,8 @@ impl VisibleTraits {
     pub fn drawn(draws: &MaterialDraws) -> Self {
         let byte = |name: &str| draws.visible_trait(&named(name))[0];
         Self {
-            color_family: ColorFamily(byte(COLOR_FAMILY)),
+            // (64 families share the 256 bytes evenly.)
+            color_family: ColorFamily(byte(COLOR_FAMILY) % ColorFamily::COUNT),
             metal: byte(METAL) < METAL_OF_256,
             roughness: byte(ROUGHNESS),
         }
@@ -76,7 +86,7 @@ impl VisibleTraits {
     /// As a message carries them: name and value, in order of the names.
     pub fn to_message(self) -> Vec<(NamespacedId, i64)> {
         vec![
-            (named(COLOR_FAMILY), i64::from(self.color_family.0)),
+            (named(COLOR_FAMILY), i64::from(self.color_family.byte())),
             (named(METAL), i64::from(self.metal)),
             (named(ROUGHNESS), i64::from(self.roughness)),
         ]
@@ -97,7 +107,7 @@ impl VisibleTraits {
             _ => return None,
         };
         Some(Self {
-            color_family: ColorFamily(byte(COLOR_FAMILY)?),
+            color_family: ColorFamily::from_byte(byte(COLOR_FAMILY)?)?,
             metal,
             roughness: byte(ROUGHNESS)?,
         })

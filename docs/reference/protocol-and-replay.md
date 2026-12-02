@@ -1,4 +1,4 @@
-# The message stream and replays (protocol version 18)
+# The message stream and replays (protocol version 19)
 
 Implemented by `engine/protocol` (messages), `engine/transport` (carrying frames), `engine/server`, `engine/client`
 and `engine/replay`; scenarios that run them together are in `engine/end_to_end_tests`.
@@ -103,7 +103,7 @@ Server to client:
 | 17 | `Packs` | a byte, 1 if the list is every pack the server runs besides the game's own and 0 if not (since version 14); count (0 to 256), then per pack: id (string: 1 to 64 characters of `a-z 0-9 _`, none twice), its file index (bytes: `VXPI`, version, count, then per file its path, size, hash and whether clients are sent it), and the size of the archive a client is sent (varint, at most 1 GiB). The pack's identity, its root hash, is the hash of the index bytes. Every hash is BLAKE3, 32 bytes, and the index's version is 2 (since version 15; before, SHA-256 and version 1) |
 | 18 | `PackChunk` | root hash (32 bytes), offset (varint), bytes (at most 65,536, never none): a piece of the canonical archive of the pack with that root |
 | 19 | `PlanetMaterials` | the planet (identifier: its name in the world, which is its terrain generator's), the generator of materials (identifier) and its version (three varints), a count of slots (1 to 256), then per slot: the material (identifier), a count of visible traits, and per trait in order of name an identifier and a signed varint (since version 17). Sent once to a client whose body comes near the planet; the client then has its copy of the planet's generator place these blocks |
-| 20 | `MaterialsMet` | the generator of materials (identifier) and its version (three varints), a count (1 to 256), then per material as a slot of message 19 (since version 18). Sent the first time a client is shown a block of a material whose traits it does not have (in a brick, an edit, a dropped item or a distant picture), before what shows it in the same tick. No planet is named |
+| 20 | `MaterialsMet` | the generator of materials (identifier) and its version (three varints), a count (1 to 256), then per material as a slot of message 19 (since version 18). Sent the first time a client is shown a block of a material whose traits it does not have (in a brick, an edit, a dropped item or a distant picture), before what shows it in the same tick. No planet is named. Since version 19 the values of a material's traits mean something else (a colour family is 0 to 63), with no change of any message's shape |
 | 16 | `PackageReplaced` | count of registries, then for each: the registry's kind (identifier), a count, and the identifiers appended to it, in order; then the package (bytes). Registries in order of their kinds, none with no entries, no entry twice |
 
 A **pose** is the grid id (varint), the brick x, y, z (zigzag), the offset in the brick (three `f64` since version 11, each in [0, 32)) and the orientation

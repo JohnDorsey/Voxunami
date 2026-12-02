@@ -23,8 +23,8 @@
 //! then of saturation, then of brightness, in the order of the table, the first two of a channel being two draws of which the lesser is the
 //! minimum), then for each channel a gradient (one byte) for each corner of the low noise and of the high.
 //!
-//! A material that has **visible traits** ([`VisibleTraits`]) is drawn from the same picture ([`Look::picture_with`]): adjusted so that its average color is in the
-//! material's color family (the `family` module; three more numbers of two bytes each from the id, after the rest, say where in the family), and with a specular
+//! A material that has **visible traits** ([`VisibleTraits`]) is drawn from the same channels ([`Look::picture_with`]): brought into the material's color family (the
+//! `family` module; one more number of two bytes from the id, after the rest, says where in the family's hues), and with a specular
 //! picture (LabPBR `_s`) that makes it as rough as the trait says all over, and a metal or not. Without them (a material nobody has been told the traits of, and one
 //! made by the development command, which has none) the picture is the one the id alone gives.
 //!
@@ -55,8 +55,8 @@ pub const HIGH_CELLS: u32 = 8;
 const CONTEXT: &str = "voxunami 2026-11-30 prototype material look";
 /// The bytes of the gradients of one channel.
 const GRADIENTS_OF_A_CHANNEL: usize = (LOW_CELLS * LOW_CELLS + HIGH_CELLS * HIGH_CELLS) as usize;
-/// All the bytes an id gives: the fifteen numbers, the gradients, and three numbers for where in a color family the average is put.
-const DRAWN_BYTES: usize = 15 * 2 + 3 * GRADIENTS_OF_A_CHANNEL + 3 * 2;
+/// All the bytes an id gives: the fifteen numbers, the gradients, and the number for where in a color family's hues the average is put.
+const DRAWN_BYTES: usize = 15 * 2 + 3 * GRADIENTS_OF_A_CHANNEL + 2;
 
 /// Eight vectors of length one, evenly round the circle: the gradients of the noise.
 const DIRECTIONS: [(i64, i64); 8] = [
@@ -125,8 +125,8 @@ pub struct Look {
     pub parameters: Parameters,
     /// For each channel, the gradients of its low noise and then of its high.
     gradients: [[u8; GRADIENTS_OF_A_CHANNEL]; 3],
-    /// Where in a color family the average color goes, if the material has one: hue, saturation and lightness, each 0 to 1.
-    place_in_family: [u32; 3],
+    /// Where in the sixteenth of a color family's hue the average color's goes, if the material has a family: 0 to 1.
+    hue_place: u32,
 }
 
 impl Look {
@@ -164,11 +164,11 @@ impl Look {
             gradients: std::array::from_fn(|which| {
                 std::array::from_fn(|corner| rest[which * GRADIENTS_OF_A_CHANNEL + corner])
             }),
-            place_in_family: std::array::from_fn(|which| {
-                let at = 3 * GRADIENTS_OF_A_CHANNEL + 2 * which;
+            hue_place: {
+                let at = 3 * GRADIENTS_OF_A_CHANNEL;
                 let drawn = u16::from_le_bytes([rest[at], rest[at + 1]]);
                 (u32::from(drawn) * ONE + 32_767) / 65_535
-            }),
+            },
         }
     }
 
@@ -213,11 +213,11 @@ impl Look {
         tile(&self.colors())
     }
 
-    /// The picture of a material with visible traits: its average color in the color family, and a specular picture that says how rough it is and whether a metal
-    /// (which has no light of its own either).
+    /// The picture of a material with visible traits: in its color family, and with a specular picture that says how rough it is and whether a metal (which has no
+    /// light of its own either).
     pub fn picture_with(&self, traits: &VisibleTraits) -> Tile {
-        let aim = family::aim_in(traits.color_family, self.place_in_family);
-        let colors = family::brought_to(&self.colors(), aim);
+        let channels = std::array::from_fn(|which| self.channel_values(which));
+        let colors = family::colors_in(channels, traits.color_family, self.hue_place);
         let reflectance = if traits.metal {
             METAL_REFLECTANCE
         } else {
