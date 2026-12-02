@@ -1602,12 +1602,13 @@ fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcomm
             ("test:zone.mark".to_owned(), change, false),
             ("test:zone.mark.add".to_owned(), change, true),
             ("test:zone.mark.remove".to_owned(), permission, true),
-            // running code is a permission that no command carries
+            // running code, and observing other players from it, are permissions that no command carries
             (
                 "engine:script.run".to_owned(),
                 Some(CommandClass::Automation),
                 true
             ),
+            ("engine:script.observe_other_players".to_owned(), read, true),
         ]
     );
 }
@@ -2670,6 +2671,10 @@ mod scripts;
 // commands called from code
 #[path = "host_parts/script_commands.rs"]
 mod script_commands;
+
+// what scripts read of the game
+#[path = "host_parts/script_data.rs"]
+mod script_data;
 
 /// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]

@@ -11,6 +11,8 @@ All the recommendations are accepted except two changes, which the rest of this 
 - **D3: the permission is called `engine:script.observe_other_players`**, not `engine:script.observe`. "Descriptive names are better than shortened names."
 - **D4: positions get no arithmetic at all.** No vector type, no change to the fork for it, no unpacking. A position (and a velocity, and a spin) is a small game object with `.x`, `.y` and `.z`, sent whole when the object is made, so two of them are equal when all three numbers are. `+` and `*` on one are a `TypeError` (to be checked when built; the tuple that was the other choice joins two of them with `+`, which is the trap this avoids). The three numbers do arithmetic on their own: `p.x + 5`.
 
+**Positions (the owner, 2026-12-02, while this was being built):** a thing has `position_in_level`; what is on or in something else also has `position_in_planet` with `planet`, and `position_in_ship` with `ship`, each `None` where there is none; stars and galaxies will bring their own. So where section 3 says `position` and `voxel`, read `position_in_level` and `voxel_in_level`. What was built is in the spec ("As built (phase 5, fourth piece)").
+
 ## What to decide
 
 | | Question | Recommendation | Confidence |

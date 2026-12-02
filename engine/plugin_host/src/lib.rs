@@ -26,6 +26,7 @@ mod prompt;
 mod registrar;
 mod registry;
 mod rules;
+mod script_data;
 mod scripts;
 mod spec;
 
@@ -53,4 +54,8 @@ pub use prompt::{
     PromptId,
 };
 pub use registrar::{Plugin, Registrar};
+pub use script_data::{
+    Datum, Reading, ScriptAttribute, Seen, Subject, Thing, grid_number, is_planet, is_ship,
+    planet_around, position_in_grid,
+};
 pub use spec::{DeterminismClass, HandlerSpec, Phase, SaveScope, SystemSpec};

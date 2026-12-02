@@ -2921,3 +2921,11 @@ Not run: the game window, Linux, a debug build, a measured cost of a step or of 
 **A measurement that misled first:** the first Cave test timed a first line at 903 ms. That was the test rig waiting for terrain; timed per server step, the first `>1` after a join took 2.5 ms (it starts the interpreter's thread), a new session's first line about 1 ms, later lines 0.2 to 0.6 ms, with `commands.level()` among them (dev profile, one run each).
 
 **Tests:** script host 47, 19 new through a server with a stand-in plugin (`tests/host_parts/script_commands.rs`), 3 new through Cave (every command is there from code and none is a Python keyword).
+
+## Scripting phase 5, fourth piece: what scripts read (2026-12-02, branch `scripting-integration`)
+
+Players, ships, planets and levels are readable from code, declared by who holds the data (spec "As built (phase 5, fourth piece)"). The owner chose the positions: `position_in_level`, `ship` and `position_in_ship`, `planet` and `position_in_planet`, more with stars and galaxies later.
+
+**Tests:** 18 through a server with a stand-in plugin that makes ships and planets (`engine/plugin_host/tests/host_parts/script_data.rs`), 3 through Cave (`tests/script_positions.rs`: on the ground, aboard a deck, what is carried) and 1 on Cave's small planet (`tests/planet.rs`).
+
+**Mistakes of mine the tests caught:** I expected a new Cave world's planet to be on a rail (it is not, so the rail check moved to the stand-in server); my first test planet's terrain was one brick, which gives a sphere of influence of nothing (a planet carries 1.5 times the farthest brick, counted from its middle).

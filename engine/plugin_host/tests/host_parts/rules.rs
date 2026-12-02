@@ -656,7 +656,7 @@ fn the_questions_say_who_may_what_a_player_may_and_what_was_refused_them() {
                 "{third_name} may use: /help, /perm, /perm become_root, /ship push, /ship hold"
             ),
             format!(
-                "{third_name} may not use: /build, /perm group add, /perm group remove, /perm group members, /perm group list, /perm group create, /perm group delete, /perm group manage, /perm group unmanage, /perm grant, /perm deny, /perm revoke, /perm ban, /perm unban, /perm why, /perm what, /perm who, /perm rules, /perm log, /vault, /warp, code"
+                "{third_name} may not use: /build, /perm group add, /perm group remove, /perm group members, /perm group list, /perm group create, /perm group delete, /perm group manage, /perm group unmanage, /perm grant, /perm deny, /perm revoke, /perm ban, /perm unban, /perm why, /perm what, /perm who, /perm rules, /perm log, /vault, /warp, code, observe_other_players"
             ),
         ]
     );

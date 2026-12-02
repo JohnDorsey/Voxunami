@@ -15,6 +15,7 @@ mod messages;
 mod plugin;
 mod presence;
 mod reach;
+mod script;
 
 pub use messages::{
     LevelChange, PlayerClient, PlayerKeyComponent, PlayerLook, PlayerPlaced, PlayerPose,

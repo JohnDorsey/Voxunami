@@ -29,7 +29,8 @@ use crate::permission::{Actor, Ops, Permissions, Refusal, Roots, Rules};
 use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
-use crate::scripts::{self, Owner, ServerView};
+use crate::script_data::ScriptAttribute;
+use crate::scripts::{self, Owner, ServerView, Unread};
 use crate::spec::Phase;
 
 /// The most events delivered in one tick. A plugin whose handlers send events that make the same
@@ -74,6 +75,7 @@ impl PluginHost {
         let sequence = registration_order(&plugins)?;
         let mut builder = Builder::default();
         builder.define_engine_events();
+        builder.define_engine_script_attributes();
         for index in sequence {
             let plugin = &plugins[index];
             let mut registrar = Registrar::new(plugin.id(), world, &mut builder);
@@ -168,6 +170,15 @@ impl PluginHost {
         command_list(&self.registry)
             .iter()
             .map(|spec| spec.listing())
+            .collect()
+    }
+
+    /// What scripts can read of the game, as the engine and the plugins declared it, by kind of thing and name.
+    pub fn script_attributes(&self) -> Vec<ScriptAttribute> {
+        self.registry
+            .script_attributes
+            .values()
+            .map(|(attribute, _)| *attribute)
             .collect()
     }
 
@@ -569,10 +580,46 @@ struct RunningCode<'line, 'host> {
 
 impl RunningCode<'_, '_> {
     fn view(&self) -> ServerView<'_> {
+        let observes = self
+            .runner
+            .caller
+            .check(
+                &self.runner.queue.permissions,
+                &scripts::observe_permission().asked(),
+                self.runner.world.world_tick(),
+            )
+            .is_ok();
         ServerView {
             world: self.runner.world,
+            registry: self.runner.registry,
             me: self.me,
+            observes,
         }
+    }
+
+    /// Says a read was refused, to the script and to whoever asks later why (`/perm why`).
+    fn refused(&mut self, what: &str) -> ScriptError {
+        let observe = scripts::observe_permission();
+        let now = self.runner.world.world_tick();
+        let refusal = self.runner.caller.check_and_remember(
+            &mut self.runner.queue.permissions,
+            &observe.asked(),
+            &observe.typed(),
+            now,
+        );
+        let reason =
+            match self
+                .runner
+                .caller
+                .check(&self.runner.queue.permissions, &observe.asked(), now)
+            {
+                Err(reason) => reason,
+                Ok(()) => refusal.err().unwrap_or_default(),
+            };
+        ScriptError::new(
+            ErrorKind::Permission,
+            format!("you may not read {what}: {reason} ({})", observe.id),
+        )
     }
 
     /// `_run_command(path, ...)`: runs a command for the script and gives `(ok, value, message, reason)`.
@@ -624,7 +671,11 @@ impl ScriptWorld for RunningCode<'_, '_> {
         object: ObjectId,
         name: &str,
     ) -> Result<Option<ScriptValue>, ScriptError> {
-        self.view().attribute(object, name)
+        match self.view().attribute(object, name) {
+            Ok(value) => Ok(value),
+            Err(Unread::Error(error)) => Err(error),
+            Err(Unread::NotForYou(what)) => Err(self.refused(&what)),
+        }
     }
 
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {

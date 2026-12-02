@@ -387,6 +387,21 @@ A line after `>` and a `{>}` hole run on the server, in `plugin_host`, as the pl
 - **A run may call at most 100 commands**: the step budget does not see what a command costs the server. My choice, unmeasured against real commands.
 - **Not yet:** `help(thing)`, values given by commands (none of the existing ones gives one), reasons a command declares, a measured cost of heavy commands called in a loop.
 
+### As built (phase 5, fourth piece: what scripts read, 2026-12-02)
+
+**Positions say what they are measured in.** Asked what `position` means aboard a ship, the owner answered: "Position_in_level, position_in_planet (may be None), planet (may be None), position in ship (may be None), ship (may be None). More to come later, such as stars and galaxies." **[decided]** So there is no attribute called `position`; what holds planets will bring its own pair when it exists.
+
+- **Declarations:** a plugin declares what scripts read with `Registrar::script_attribute(ScriptAttribute::new(subject, name, summary), reader)`, for a player, a ship, a planet or a level; it is read by those it concerns unless declared `seen_by_anyone`. Two declarations of one name, or a name Python cannot use, stop the server from starting. `PluginHost::script_attributes` lists them (for `help()`, not built).
+- **A player** (`player_presence`): `level`, `position_in_level` (where they are in the level, aboard anything or not), `voxel_in_level`, `ship` and `position_in_ship` (the ship's own coordinates), `planet` and `position_in_planet`, `yaw`, `pitch`, `inventory` as `(item, count)`. The engine's: `key`, `nickname`.
+- **A ship** (engine): `number`, `loaded`, `level`, `position_in_level` (the middle of its mass), `voxel_in_level`, `planet`, `position_in_planet`, `velocity`, `spin`, `mass`, `held`, `vanishes`, `players`, `coupled`. **A planet:** `number`, `name` (the generator's id), `level`, `position_in_level`, `voxel_in_level`, `velocity`, `spin`. **A level:** `name`, `planets`, `ships`, `players`.
+- **Finding them:** `server.players`, `.ships` (`all`, `by_number`), `.planets` (`all`, `by_number`, `by_name`), `.levels` (`all`, `by_name`); a name is the whole identifier or the part after the colon, and two planets of one generator share a name (`ValueError` says how many).
+- **Which planet:** the one stood on, or else the one on a rail whose sphere of influence holds the place (the engine's carrying rule, the smallest first, with its margin for leaving). A planet on no rail has nothing near it but what stands on it. `position_in_planet` is in the planet's own coordinates, which turn with it.
+- **A planet is a grid with generated terrain, a ship one without:** standing on a planet is not being aboard a ship (`me.ship` is `None`).
+- **Positions, velocities and spins** are objects with `.x .y .z` and no arithmetic (the data review's D4 as the owner answered it).
+- **Who reads what** (D3): anyone who may run code reads the list of players with `key` and `nickname`, ship numbers, everything of planets, level names and their planets, all of themselves and of the ship they are aboard. The rest needs `engine:script.observe_other_players` (a permission that is no command, class read, for ops): without it a read is a `PermissionError` that names it, remembered for `/perm why`, and `level.players` and `level.ships` hold only the reader and their ship.
+- **Reading changes nothing:** a ship in a file keeps only `number`, `level` and position readable and is not brought back; no read generates terrain.
+- **Not yet:** what Cave alone knows (a player's velocity, flying, thrusters, buckled, piloting; a ship's pilot; the game mode), `help()`, a step charge for a read, a measured cost of reading in a loop with many ships.
+
 ### 9.2 What the box can type
 
 One line, 1,024 bytes, and no Python indentation: indentation is only possible as spaces after a continuation prompt (Monty can tell when a line needs more, `detect_repl_continuation_mode`). Multi-line `def` entry is therefore **[open, S4]**: until text fields exist, a one-liner (`>def f(x): return x + 1`) works; a longer definition needs either a continuation prompt (the box stays open across lines until a blank one) or a script editor in a later interface. **I recommend the continuation prompt and no editor yet.**

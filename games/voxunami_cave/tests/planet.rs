@@ -1176,3 +1176,56 @@ fn a_walker_on_a_planet_cannot_buckle_to_it() {
         "ship 0 is a planet: there is nothing to be carried by"
     );
 }
+
+#[test]
+fn a_script_of_a_walker_on_a_planet_reads_the_planet_and_where_they_are_on_it() {
+    let mut scene = Scene::new();
+    let centre = make_the_planet(&mut scene);
+    let mut player = scene
+        .rig
+        .join_walking([0.5, TOP_OF_THE_PLANET + 15.0, 0.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+    tick_and_follow(&mut scene, &mut player, 80);
+    assert_eq!(player_pose(&scene, 1).grid, planet(), "aboard the planet");
+
+    // a planet is no ship, and standing on it puts the player on it
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">(me.planet.number, me.ship, me.position_in_ship)"
+        ),
+        "(0, None, None)"
+    );
+    // their place on the planet is their place in its own coordinates
+    let [_, height, _] = in_voxels(player_pose(&scene, 1).position);
+    let said = say(&mut scene, &mut player, ">me.position_in_planet.y");
+    let on_it: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
+    assert!((on_it - height).abs() < 0.05, "{on_it} against {height}");
+    // in the level they are where the planet's middle and their place on it add up to
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">me.position_in_level.y - me.position_in_planet.y",
+    );
+    let difference: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
+    assert!(
+        (difference - centre).abs() < 0.05,
+        "{difference} against {centre}"
+    );
+    let said = say(&mut scene, &mut player, ">me.planet.position_in_level.y");
+    let middle: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
+    assert!((middle - centre).abs() < 1e-6, "{middle} against {centre}");
+    assert_eq!(
+        say(&mut scene, &mut player, ">me.planet.name"),
+        "'voxunami_cave:small_planet_v1'"
+    );
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">server.planets.by_name('small_planet_v1') == me.planet"
+        ),
+        "True"
+    );
+}

@@ -73,6 +73,7 @@ impl Plugin for PlayersPlugin {
 
     fn register(&self, registrar: &mut Registrar<'_>) {
         registrar.entity_kind(player_kind_spec());
+        crate::script::declare(registrar, &self.presence);
         if self.accept_reported_poses {
             let presence = Arc::clone(&self.presence);
             registrar.message(move |context, client, PoseReport(pose)| {

@@ -16,8 +16,14 @@ use script_host::{
     ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue, ScriptWorld,
 };
 use server::ServerWorld;
+use voxel_space::{GridId, LevelIndex};
 
 use crate::command::{CommandClass, CommandId, CommandNode, DefaultAccess};
+use crate::registry::Registry;
+use crate::script_data::{
+    Datum, Reading, Seen, Subject, Thing, grid_number, grids_of, is_planet, is_ship, planet_name,
+    voxel_of,
+};
 
 /// Whose variables a script has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,9 +44,21 @@ pub(crate) fn run_permission() -> CommandNode {
     }
 }
 
+/// The permission to read what a script's runner has no part in: other players, and ships they are not aboard. For ops
+/// until an administrator says otherwise (`scripting-data-review.md` D3).
+pub(crate) fn observe_permission() -> CommandNode {
+    CommandNode {
+        id: CommandId::new("engine", &["script", "observe_other_players"]),
+        class: Some(CommandClass::Read),
+        runs: true,
+        access: DefaultAccess::Ops,
+        typed_as: Some("observe_other_players"),
+    }
+}
+
 /// The permissions that are not commands, which the list of what can be granted holds besides the commands.
 pub(crate) fn permission_nodes() -> Vec<CommandNode> {
-    vec![run_permission()]
+    vec![run_permission(), observe_permission()]
 }
 
 /// The function a script's `commands` calls to have a command run (`commands.py`).
@@ -67,67 +85,222 @@ pub(crate) fn prelude(nodes: &[CommandNode]) -> Arc<str> {
     source.into()
 }
 
+const SERVER_ID: ObjectId = ObjectId(1);
+const PLAYERS_ID: ObjectId = ObjectId(2);
+const SHIPS_ID: ObjectId = ObjectId(3);
+const PLANETS_ID: ObjectId = ObjectId(4);
+const LEVELS_ID: ObjectId = ObjectId(5);
+
+// the classes a script sees, by number: what tells two classes apart
 const SERVER_CLASS: u128 = 1;
 const PLAYERS_CLASS: u128 = 2;
 const PLAYER_CLASS: u128 = 3;
-const SERVER_ID: ObjectId = ObjectId(1);
-const PLAYERS_ID: ObjectId = ObjectId(2);
+const SHIPS_CLASS: u128 = 4;
+const SHIP_CLASS: u128 = 5;
+const PLANETS_CLASS: u128 = 6;
+const PLANET_CLASS: u128 = 7;
+const LEVELS_CLASS: u128 = 8;
+const LEVEL_CLASS: u128 = 9;
+const POSITION_CLASS: u128 = 10;
+const VELOCITY_CLASS: u128 = 11;
+const SPIN_CLASS: u128 = 12;
 
-/// A player's handle is made from their key (the top bit keeps it clear of the small ids above), so it names the same player
-/// whenever it is read, whatever the connection.
+// what the top bits of a handle's id say it stands for (a player's has the highest bit set)
+const SHIP_IDS: u128 = 2 << 120;
+const PLANET_IDS: u128 = 3 << 120;
+const LEVEL_IDS: u128 = 4 << 120;
+const NUMBER_IDS: u128 = 5 << 120;
+const PLAYER_BIT: u128 = 1 << 127;
+
+/// A player's handle is made from their key, so it names the same player whenever it is read, whatever the connection.
 fn player_id(key: &PlayerKey) -> ObjectId {
     let mut high = [0; 16];
     high.copy_from_slice(&key.bytes()[..16]);
-    ObjectId(u128::from_be_bytes(high) | (1 << 127))
+    ObjectId(u128::from_be_bytes(high) | PLAYER_BIT)
 }
 
-fn player_object(key: &PlayerKey) -> ScriptValue {
+fn object(
+    class: &str,
+    class_id: u128,
+    id: ObjectId,
+    fixed: Vec<(&str, ScriptValue)>,
+) -> ScriptValue {
     ScriptValue::Object(ScriptObject {
-        class: ScriptClass::new("Player", PLAYER_CLASS),
-        id: player_id(key),
-        // what is carried is what makes two players two: nothing that can change
-        fixed: vec![("key".to_owned(), ScriptValue::Text(key.to_string()))],
+        class: ScriptClass::new(class, class_id),
+        id,
+        // what is carried is what makes two things two: nothing that can change
+        fixed: fixed
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
     })
 }
 
-/// What the server is, to a script that reads it: the connected players and the clock, as one player (or the console) may
-/// see them.
-pub(crate) struct ServerView<'world> {
-    pub world: &'world ServerWorld,
-    pub me: Option<PlayerKey>,
+/// The handle of a thing. What it carries is what names it, which is read without asking.
+fn handle(thing: Thing, world: &ServerWorld) -> ScriptValue {
+    let name = thing.subject().type_name();
+    match thing {
+        Thing::Player(key) => object(
+            name,
+            PLAYER_CLASS,
+            player_id(&key),
+            vec![("key", ScriptValue::Text(key.to_string()))],
+        ),
+        Thing::Ship(grid) => object(
+            name,
+            SHIP_CLASS,
+            ObjectId(SHIP_IDS | u128::from(grid.get())),
+            vec![("number", ScriptValue::Integer(grid_number(grid)))],
+        ),
+        Thing::Planet(grid) => object(
+            name,
+            PLANET_CLASS,
+            ObjectId(PLANET_IDS | u128::from(grid.get())),
+            vec![("number", ScriptValue::Integer(grid_number(grid)))],
+        ),
+        Thing::Level(level) => object(
+            name,
+            LEVEL_CLASS,
+            ObjectId(LEVEL_IDS | u128::from(level.get())),
+            vec![(
+                "name",
+                world
+                    .data()
+                    .level_id(level)
+                    .map_or(ScriptValue::None, |id| ScriptValue::Text(id.to_string())),
+            )],
+        ),
+    }
 }
 
-impl ServerView<'_> {
-    /// Who is connected, by key and nickname, in the order they joined (client numbers come from a counter, so every machine
-    /// gives the same order).
-    fn players(&self) -> Vec<(PlayerKey, String)> {
+/// Three numbers as an object with `.x`, `.y` and `.z`, which has no arithmetic. All of it is carried, so two are equal
+/// when their numbers are; its id is made of them.
+fn three_numbers(class: &str, class_id: u128, numbers: [f64; 3]) -> ScriptValue {
+    // (FNV-1a, so that the id is the same on every machine)
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    let bytes = class_id.to_le_bytes().into_iter().chain(
+        numbers
+            .iter()
+            .flat_map(|number| number.to_bits().to_le_bytes()),
+    );
+    for byte in bytes {
+        hash = (hash ^ u128::from(byte)).wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    let [x, y, z] = numbers.map(ScriptValue::Float);
+    object(
+        class,
+        class_id,
+        ObjectId(NUMBER_IDS | (hash >> 8)),
+        vec![("x", x), ("y", y), ("z", z)],
+    )
+}
+
+/// What an attribute gave, as the script holds it. The error: a place too far out for whole numbers.
+fn script_datum(datum: &Datum, world: &ServerWorld) -> Result<ScriptValue, String> {
+    let all = |items: &[Datum]| {
+        items
+            .iter()
+            .map(|item| script_datum(item, world))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(match datum {
+        Datum::None => ScriptValue::None,
+        Datum::Boolean(value) => ScriptValue::Boolean(*value),
+        Datum::Integer(value) => ScriptValue::Integer(*value),
+        Datum::Float(value) => ScriptValue::Float(*value),
+        Datum::Text(value) => ScriptValue::Text(value.clone()),
+        Datum::List(items) => ScriptValue::List(all(items)?),
+        Datum::Tuple(items) => ScriptValue::Tuple(all(items)?),
+        Datum::Position(position) => {
+            three_numbers("Position", POSITION_CLASS, position.in_voxels())
+        }
+        Datum::Velocity(velocity) => three_numbers("Velocity", VELOCITY_CLASS, *velocity),
+        Datum::Spin(spin) => three_numbers("Spin", SPIN_CLASS, *spin),
+        Datum::Voxel(position) => {
+            let voxel = voxel_of(*position)
+                .ok_or_else(|| "that place is too far out for whole numbers".to_owned())?;
+            ScriptValue::Tuple(voxel.map(ScriptValue::Integer).to_vec())
+        }
+        Datum::Thing(thing) => handle(*thing, world),
+    })
+}
+
+/// Why a script could not be given what it asked for.
+pub(crate) enum Unread {
+    Error(ScriptError),
+    /// It is not the reader's to see without the permission to observe: what it is, for the message.
+    NotForYou(String),
+}
+
+impl From<ScriptError> for Unread {
+    fn from(error: ScriptError) -> Self {
+        Self::Error(error)
+    }
+}
+
+fn missing(message: impl Into<String>) -> ScriptError {
+    ScriptError::new(ErrorKind::Missing, message)
+}
+
+/// What the server is, to a script that reads it, as one player (or the console) may see it. Running commands is not
+/// reading, and is the host's.
+pub(crate) struct ServerView<'world> {
+    pub world: &'world ServerWorld,
+    pub registry: &'world Registry,
+    pub me: Option<PlayerKey>,
+    /// Whether the reader may observe other players.
+    pub observes: bool,
+}
+
+impl<'world> ServerView<'world> {
+    fn reading(&self) -> Reading<'world> {
+        Reading {
+            world: self.world,
+            me: self.me,
+            observes: self.observes,
+        }
+    }
+
+    /// Who is connected, in the order they joined (client numbers come from a counter, so every machine gives the same
+    /// order).
+    fn players(&self) -> Vec<PlayerKey> {
         self.world
             .clients()
-            .filter_map(|client| {
-                Some((
-                    self.world.player_key(client)?,
-                    self.world.nickname(client)?.as_str().to_owned(),
-                ))
-            })
+            .filter_map(|client| self.world.player_key(client))
             .collect()
     }
 
-    fn player_for_id(&self, id: ObjectId) -> Option<(PlayerKey, String)> {
-        self.players()
-            .into_iter()
-            .find(|(key, _)| player_id(key) == id)
+    /// The thing a handle's id stands for, if it is still there. `None` for the id of an object that stands for no thing
+    /// (three numbers).
+    fn thing(&self, id: ObjectId) -> Result<Option<Thing>, ScriptError> {
+        if id.0 & PLAYER_BIT != 0 {
+            return self
+                .players()
+                .into_iter()
+                .find(|key| player_id(key) == id)
+                .map(|key| Some(Thing::Player(key)))
+                .ok_or_else(|| missing("that player is not here"));
+        }
+        let (kind, low) = (id.0 & (0x7f << 120), id.0 as u64);
+        let data = self.world.data();
+        match kind {
+            SHIP_IDS if is_ship(data, GridId::new(low)) => Ok(Some(Thing::Ship(GridId::new(low)))),
+            SHIP_IDS => Err(missing("that ship is not there any more")),
+            PLANET_IDS if is_planet(data, GridId::new(low)) => {
+                Ok(Some(Thing::Planet(GridId::new(low))))
+            }
+            PLANET_IDS => Err(missing("that planet is not there any more")),
+            LEVEL_IDS => Ok(Some(Thing::Level(LevelIndex::new(low as u32)))),
+            _ => Ok(None),
+        }
     }
 
     /// As [`ScriptWorld::global`].
     pub(crate) fn global(&self, name: &str) -> Result<Option<ScriptValue>, ScriptError> {
         Ok(match name {
-            "server" => Some(ScriptValue::Object(ScriptObject {
-                class: ScriptClass::new("Server", SERVER_CLASS),
-                id: SERVER_ID,
-                fixed: Vec::new(),
-            })),
-            "me" => match &self.me {
-                Some(key) => Some(player_object(key)),
+            "server" => Some(object("Server", SERVER_CLASS, SERVER_ID, Vec::new())),
+            "me" => match self.me {
+                Some(key) => Some(handle(Thing::Player(key), self.world)),
                 None => {
                     return Err(ScriptError::new(
                         ErrorKind::Runtime,
@@ -142,39 +315,50 @@ impl ServerView<'_> {
     /// As [`ScriptWorld::attribute`].
     pub(crate) fn attribute(
         &self,
-        object: ObjectId,
+        id: ObjectId,
         name: &str,
-    ) -> Result<Option<ScriptValue>, ScriptError> {
-        if object == SERVER_ID {
+    ) -> Result<Option<ScriptValue>, Unread> {
+        if id == SERVER_ID {
+            let collection = |type_name, class, id| Some(object(type_name, class, id, Vec::new()));
             return Ok(match name {
-                "players" => Some(ScriptValue::Object(ScriptObject {
-                    class: ScriptClass::new("Players", PLAYERS_CLASS),
-                    id: PLAYERS_ID,
-                    fixed: Vec::new(),
-                })),
+                "players" => collection("Players", PLAYERS_CLASS, PLAYERS_ID),
+                "ships" => collection("Ships", SHIPS_CLASS, SHIPS_ID),
+                "planets" => collection("Planets", PLANETS_CLASS, PLANETS_ID),
+                "levels" => collection("Levels", LEVELS_CLASS, LEVELS_ID),
                 "ticks" => Some(ScriptValue::Integer(
                     i64::try_from(self.world.world_tick()).unwrap_or(i64::MAX),
                 )),
                 _ => None,
             });
         }
-        if object == PLAYERS_ID {
+        if [PLAYERS_ID, SHIPS_ID, PLANETS_ID, LEVELS_ID].contains(&id) {
             return Ok(None);
         }
-        // anything else is a player; one who left is not here to be read
-        let Some((_, nickname)) = self.player_for_id(object) else {
-            return Err(ScriptError::new(
-                ErrorKind::Missing,
-                "that player is not here",
-            ));
+        let Some(thing) = self.thing(id)? else {
+            return Ok(None);
         };
-        Ok(match name {
-            "nickname" => Some(ScriptValue::Text(nickname)),
-            _ => None,
-        })
+        let subject = thing.subject();
+        let Some((attribute, read)) = self
+            .registry
+            .script_attributes
+            .iter()
+            .find(|((of, called), _)| *of == subject && *called == name)
+            .map(|(_, declared)| declared)
+        else {
+            return Ok(None);
+        };
+        let reading = self.reading();
+        if attribute.seen == Seen::ByThoseItConcerns && !self.observes && !reading.concerns(thing) {
+            return Err(Unread::NotForYou(match subject {
+                Subject::Ship => format!("the {name} of a ship you are not aboard"),
+                other => format!("the {name} of another {}", other.noun()),
+            }));
+        }
+        let datum = read(&reading, thing).map_err(missing)?;
+        Ok(Some(script_datum(&datum, self.world).map_err(missing)?))
     }
 
-    /// A call that reads: the ways to find players.
+    /// A call that reads: the ways to find things.
     pub(crate) fn call(&self, call: &ScriptCall) -> Result<ScriptValue, ScriptError> {
         let unknown = || {
             ScriptError::new(
@@ -182,43 +366,108 @@ impl ServerView<'_> {
                 format!("there is no function {}", call.function),
             )
         };
-        if call.receiver != Some(PLAYERS_ID) {
-            return Err(unknown());
-        }
-        let players = self.players();
-        match (call.function.as_str(), call.arguments.as_slice()) {
-            ("all", []) => Ok(ScriptValue::List(
-                players.iter().map(|(key, _)| player_object(key)).collect(),
-            )),
-            ("by_nickname", [ScriptValue::Text(wanted)]) => players
+        let wrong = || {
+            ScriptError::new(
+                ErrorKind::Type,
+                format!("{} was given arguments it does not take", call.function),
+            )
+        };
+        let data = self.world.data();
+        let all: Vec<Thing> = match call.receiver {
+            Some(PLAYERS_ID) => self.players().into_iter().map(Thing::Player).collect(),
+            Some(SHIPS_ID) => grids_of(data, None, false)
+                .into_iter()
+                .map(Thing::Ship)
+                .collect(),
+            Some(PLANETS_ID) => grids_of(data, None, true)
+                .into_iter()
+                .map(Thing::Planet)
+                .collect(),
+            Some(LEVELS_ID) => data
+                .levels()
+                .map(|(level, _, _)| Thing::Level(level))
+                .collect(),
+            _ => return Err(unknown()),
+        };
+        let noun = match call.receiver {
+            Some(PLAYERS_ID) => "player",
+            Some(SHIPS_ID) => "ship",
+            Some(PLANETS_ID) => "planet",
+            _ => "level",
+        };
+        // by what each is called, if its kind has such a name: whole, or a level's or a generator's part after the colon
+        let named = |wanted: &str, name_of: &dyn Fn(Thing) -> Option<String>| {
+            let matching: Vec<Thing> = all
                 .iter()
-                .find(|(_, nickname)| nickname.eq_ignore_ascii_case(wanted))
-                .map(|(key, _)| player_object(key))
-                .ok_or_else(|| {
-                    ScriptError::new(
-                        ErrorKind::Missing,
-                        format!("no player is called '{wanted}'"),
-                    )
-                }),
-            ("by_key", [ScriptValue::Text(wanted)]) => {
+                .copied()
+                .filter(|&thing| {
+                    name_of(thing).is_some_and(|name| {
+                        name.eq_ignore_ascii_case(wanted)
+                            || name
+                                .split_once(':')
+                                .is_some_and(|(_, short)| short.eq_ignore_ascii_case(wanted))
+                    })
+                })
+                .collect();
+            match matching.as_slice() {
+                [one] => Ok(handle(*one, self.world)),
+                [] => Err(missing(format!("no {noun} is called '{wanted}'"))),
+                several => Err(ScriptError::new(
+                    ErrorKind::Value,
+                    format!("{} {noun}s are called '{wanted}'", several.len()),
+                )),
+            }
+        };
+        match (
+            call.receiver,
+            call.function.as_str(),
+            call.arguments.as_slice(),
+        ) {
+            (_, "all", []) => Ok(ScriptValue::List(
+                all.iter().map(|&thing| handle(thing, self.world)).collect(),
+            )),
+            (Some(PLAYERS_ID), "by_nickname", [ScriptValue::Text(wanted)]) => {
+                named(wanted, &|thing| {
+                    let Thing::Player(key) = thing else {
+                        return None;
+                    };
+                    let client = self.reading().client_of(key)?;
+                    Some(self.world.nickname(client)?.as_str().to_owned())
+                })
+            }
+            (Some(PLAYERS_ID), "by_key", [ScriptValue::Text(wanted)]) => {
                 let key: PlayerKey = wanted.parse().map_err(|_| {
                     ScriptError::new(
                         ErrorKind::Value,
                         format!("'{wanted}' is not a key: a key is 64 hexadecimal digits"),
                     )
                 })?;
-                players
-                    .iter()
-                    .find(|(candidate, _)| *candidate == key)
-                    .map(|(key, _)| player_object(key))
-                    .ok_or_else(|| {
-                        ScriptError::new(ErrorKind::Missing, "no player with that key is here")
-                    })
+                all.contains(&Thing::Player(key))
+                    .then(|| handle(Thing::Player(key), self.world))
+                    .ok_or_else(|| missing("no player with that key is here"))
             }
-            ("all" | "by_nickname" | "by_key", _) => Err(ScriptError::new(
-                ErrorKind::Type,
-                format!("{} was given arguments it does not take", call.function),
-            )),
+            (Some(SHIPS_ID | PLANETS_ID), "by_number", [ScriptValue::Integer(number)]) => all
+                .iter()
+                .copied()
+                .find(|thing| match thing {
+                    Thing::Ship(grid) | Thing::Planet(grid) => grid_number(*grid) == *number,
+                    Thing::Player(_) | Thing::Level(_) => false,
+                })
+                .map(|thing| handle(thing, self.world))
+                .ok_or_else(|| missing(format!("there is no {noun} {number}"))),
+            (Some(PLANETS_ID), "by_name", [ScriptValue::Text(wanted)]) => named(wanted, &|thing| {
+                let Thing::Planet(grid) = thing else {
+                    return None;
+                };
+                planet_name(data, grid)
+            }),
+            (Some(LEVELS_ID), "by_name", [ScriptValue::Text(wanted)]) => named(wanted, &|thing| {
+                let Thing::Level(level) = thing else {
+                    return None;
+                };
+                Some(data.level_id(level)?.to_string())
+            }),
+            (_, "all" | "by_nickname" | "by_key" | "by_number" | "by_name", _) => Err(wrong()),
             _ => Err(unknown()),
         }
     }

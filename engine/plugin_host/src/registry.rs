@@ -1,3 +1,4 @@
+use crate::script_data::{Reader, ScriptAttribute, Subject};
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +80,8 @@ pub(crate) struct Registry {
     /// How many payloads of handled kinds did not decode and were ignored.
     pub malformed_messages: Arc<AtomicU64>,
     pub commands: BTreeMap<String, CommandEntry>,
+    /// What scripts can read, by the kind of thing and the name: how it is declared and how it is read.
+    pub script_attributes: BTreeMap<(Subject, &'static str), (ScriptAttribute, Reader)>,
     /// The kinds of entity and the items the plugins declared.
     pub catalog: Arc<EntityCatalog>,
     pub saves: Vec<SaveEntry>,
