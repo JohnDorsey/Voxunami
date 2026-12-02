@@ -94,6 +94,17 @@ impl Builder {
                 .push(RegistrationError::BadScriptAttributeName(name.to_owned()));
             return;
         }
+        // (`server`'s collections are the host's own, and are no attributes to declare)
+        if attribute.subject == Subject::Server
+            && ["players", "ships", "planets", "levels"].contains(&name)
+        {
+            self.errors
+                .push(RegistrationError::DuplicateScriptAttribute {
+                    subject: attribute.subject.noun(),
+                    name: name.to_owned(),
+                });
+            return;
+        }
         match self.script_attributes.entry((attribute.subject, name)) {
             Entry::Occupied(_) => self
                 .errors

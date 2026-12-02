@@ -7,6 +7,7 @@ use common::{
     FLOOR, Scene, eyes_in_the_world, player_pose, say, scene_with_a_deck, ship_id, tick_and_follow,
     walker_on_the_deck,
 };
+use voxel_space::{GridId, LevelIndex};
 use voxunami_cave::aboard::in_voxels;
 
 /// Three numbers a script printed as a tuple.
@@ -115,4 +116,45 @@ fn a_player_reads_what_they_carry_as_item_and_count() {
         say(&mut scene, &mut player, ">type(me.inventory).__name__"),
         "'list'"
     );
+}
+
+#[test]
+fn a_player_flying_near_the_planet_of_a_new_world_is_near_it() {
+    // the world a new game starts in: space, with a planet (on no rail in this world)
+    let (mut scene, _report) = Scene::reporting_in_a_new_world();
+    scene.rig.step();
+    let (planet, centre, extent) = {
+        let (id, grid) = scene
+            .rig
+            .server
+            .world()
+            .grids()
+            .iter()
+            .find(|(_, grid)| grid.terrain.is_some() && grid.level == LevelIndex::MAIN)
+            .expect("the new world has a planet");
+        let extent = grid.terrain.expect("it has terrain").extent;
+        (id, in_voxels(grid.pose.position), extent)
+    };
+    // above the farthest ground the planet makes, and inside one and a half times that
+    let above = (extent.max().x() * 16) as f64 * 1.2;
+    let mut player = scene
+        .rig
+        .join([centre[0], centre[1] + above, centre[2]], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+    tick_and_follow(&mut scene, &mut player, 3);
+    assert_eq!(
+        player_pose(&scene, 1).grid,
+        GridId::root(LevelIndex::MAIN),
+        "aboard nothing"
+    );
+    // (what the game told them on arriving in space is not an answer to anything here)
+    player.take_command_replies();
+    let number = planet.get() - GridId::FIRST_ALLOCATED;
+    assert_eq!(
+        say(&mut scene, &mut player, ">(me.planet.number, me.ship)"),
+        format!("({number}, None)")
+    );
+    let said = say(&mut scene, &mut player, ">me.position_in_planet.y");
+    let on_it: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
+    assert!((on_it - above).abs() < 1.0, "{on_it} against {above}");
 }

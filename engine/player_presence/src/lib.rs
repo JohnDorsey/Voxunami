@@ -24,3 +24,4 @@ pub use messages::{
 pub use plugin::{PlayersPlugin, SharedPresence, lock};
 pub use presence::{PLAYER_INVENTORY_SLOTS, Presence, player_kind, player_kind_spec};
 pub use reach::PlayerReach;
+pub use script::{Whereabouts, whereabouts};

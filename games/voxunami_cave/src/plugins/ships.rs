@@ -13,8 +13,8 @@ use namespaced_id::NamespacedId;
 use physics::Collision;
 use player_presence::{Presence, SharedPresence, lock};
 use plugin_host::{
-    Argument, Arguments, CommandClass, CommandSpec, HandlerSpec, Phase, PlayerLeft, Plugin,
-    Registrar, SystemSpec,
+    Argument, Arguments, CommandClass, CommandSpec, Datum, HandlerSpec, Phase, PlayerLeft, Plugin,
+    Registrar, ScriptAttribute, Subject, SystemSpec, Thing,
 };
 use protocol::ClientId;
 use server::{GridView, LogoutPolicy, ServerWorld, ShipSettings};
@@ -252,6 +252,49 @@ impl ShipCommandsPlugin {
     }
 }
 
+/// What scripts read of who pilots what.
+fn declare_script_data(registrar: &mut Registrar<'_>, ships: &Arc<Ships>) {
+    let record = Arc::clone(ships);
+    registrar.script_attribute(
+        ScriptAttribute::new(
+            Subject::Player,
+            "piloting",
+            "the ship their keys fly, or None",
+        ),
+        move |reading, thing| {
+            let Thing::Player(key) = thing else {
+                unreachable!("declared for players");
+            };
+            let client = reading
+                .client_of(key)
+                .ok_or_else(|| "that player is not here".to_owned())?;
+            Ok(record
+                .pilots()
+                .get(&client)
+                .map_or(Datum::None, |&ship| Datum::Thing(Thing::Ship(ship))))
+        },
+    );
+    let record = Arc::clone(ships);
+    registrar.script_attribute(
+        ScriptAttribute::new(
+            Subject::Ship,
+            "pilot",
+            "the player whose keys fly it, or None",
+        ),
+        move |reading, thing| {
+            let Thing::Ship(ship) = thing else {
+                unreachable!("declared for ships");
+            };
+            let pilot = record
+                .pilots()
+                .iter()
+                .find(|(_, piloted)| **piloted == ship)
+                .and_then(|(&client, _)| reading.world().player_key(client));
+            Ok(pilot.map_or(Datum::None, |key| Datum::Thing(Thing::Player(key))))
+        },
+    );
+}
+
 /// What a ship is called to a player: its number in the order ships were made.
 fn number(ship: GridId) -> u64 {
     ship.get() - GridId::FIRST_ALLOCATED
@@ -327,6 +370,8 @@ impl Plugin for ShipCommandsPlugin {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) {
+        declare_script_data(registrar, &self.ships);
+
         let ships = Arc::clone(&self.ships);
         registrar.command(ship_command(), move |context, client, arguments| {
             let outcome = ships.command(context.world(), client, arguments);

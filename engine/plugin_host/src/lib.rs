@@ -56,6 +56,6 @@ pub use prompt::{
 pub use registrar::{Plugin, Registrar};
 pub use script_data::{
     Datum, Reading, ScriptAttribute, Seen, Subject, Thing, grid_number, is_planet, is_ship,
-    planet_around, position_in_grid,
+    planet_around, position_in_grid, velocity_in_grid,
 };
 pub use spec::{DeterminismClass, HandlerSpec, Phase, SaveScope, SystemSpec};

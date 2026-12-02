@@ -171,6 +171,13 @@ struct Carriage {
     ships: Vec<(GridId, GridId)>,
 }
 
+/// How far the sphere of a planet reaches, in voxels: one and a half times the reach of its ground (the farthest brick its
+/// terrain makes, from the middle), and no more than [`GREATEST_INFLUENCE`]. `None` for a ship that is no planet.
+fn sphere_of(planet: &MovingGrid) -> Option<f64> {
+    let reach = coasting::terrain_reach(planet.terrain?.extent);
+    Some((reach * INFLUENCE_PER_REACH).min(GREATEST_INFLUENCE))
+}
+
 /// The planet among `carriers` that carries a place of a level: the one whose sphere the place is in, and if it is in several, the smallest (a moon's before its
 /// planet's); the one that carried it, a quarter farther out.
 fn pick_carrier(
@@ -1896,8 +1903,33 @@ impl ServerWorld {
     pub fn influence_radius(&self, planet: GridId) -> Option<f64> {
         let ship = self.data.grids().get(planet)?;
         ship.rail.as_ref()?;
-        let reach = coasting::terrain_reach(ship.terrain?.extent);
-        Some((reach * INFLUENCE_PER_REACH).min(GREATEST_INFLUENCE))
+        sphere_of(ship)
+    }
+
+    /// The planet a place of a level is near, on a rail or not: as [`ServerWorld::planet_carrying`] chooses, among the
+    /// spheres of every planet that is in memory. `was_near` is kept a quarter farther out than its sphere. For telling
+    /// where something is; what a planet carries is only what is on a rail.
+    pub fn planet_near(
+        &self,
+        level: LevelIndex,
+        position: WorldPosition,
+        was_near: Option<GridId>,
+    ) -> Option<GridId> {
+        let spheres: Vec<Carrier> = self
+            .data
+            .grids()
+            .iter()
+            .filter_map(|(id, planet)| {
+                Some(Carrier {
+                    id,
+                    level: planet.level,
+                    position: planet.pose.position,
+                    velocity: planet.linear_velocity,
+                    radius: sphere_of(planet)?,
+                })
+            })
+            .collect();
+        pick_carrier(&spheres, level, position, was_near)
     }
 
     /// The planet on a rail in a level that carries a place: the one whose sphere of influence ([`ServerWorld::influence_radius`]) it is in, and if it is in

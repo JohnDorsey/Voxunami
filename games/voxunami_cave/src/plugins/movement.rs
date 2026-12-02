@@ -8,8 +8,9 @@ use game_shell::GameContent;
 use namespaced_id::NamespacedId;
 use player_presence::{PlayerPose, Presence, SharedPresence, lock};
 use plugin_host::{
-    Argument, Arguments, CommandClass, CommandSpec, DefaultAccess, HandlerSpec, Phase, PlayerLeft,
-    Plugin, Registrar, SystemSpec,
+    Argument, Arguments, CommandClass, CommandSpec, Datum, DefaultAccess, HandlerSpec, Phase,
+    PlayerLeft, Plugin, Reading, Registrar, ScriptAttribute, Subject, SystemSpec, Thing,
+    velocity_in_grid,
 };
 use protocol::ClientId;
 use server::ServerWorld;
@@ -417,6 +418,8 @@ impl Plugin for MovementPlugin {
             locked(&bodies).ask(client, request);
         });
 
+        declare_script_data(registrar, &movement, &self.players);
+
         let bodies = Arc::clone(&movement);
         registrar.command(
             CommandSpec::new("fly", "toggles flying and walking").class(CommandClass::Change),
@@ -563,4 +566,111 @@ impl Plugin for MovementPlugin {
             },
         );
     }
+}
+
+/// What scripts read of a player's body: how they move and how fast. A player's own business, as where they are is.
+fn declare_script_data(
+    registrar: &mut Registrar<'_>,
+    movement: &SharedMovement,
+    players: &SharedPresence,
+) {
+    type Of = fn(&Movement, &Reading<'_>, ClientId) -> Datum;
+    let switches: [(&'static str, &'static str, Of); 3] = [
+        (
+            "flying",
+            "whether they fly rather than walk",
+            |movement, _, client| Datum::Boolean(movement.is_flying(client)),
+        ),
+        (
+            "thrusters",
+            "whether their suit thrusters are on",
+            |movement, _, client| Datum::Boolean(movement.thrusters_on(client)),
+        ),
+        (
+            "buckled",
+            "whether they are buckled to the ship they are aboard",
+            |movement, _, client| Datum::Boolean(movement.buckled_to(client).is_some()),
+        ),
+    ];
+    for (name, summary, read) in switches {
+        let movement = Arc::clone(movement);
+        registrar.script_attribute(
+            ScriptAttribute::new(Subject::Player, name, summary),
+            move |reading, thing| {
+                let movement = locked(&movement);
+                let client = body_of(&movement, reading, thing)?;
+                Ok(read(&movement, reading, client))
+            },
+        );
+    }
+
+    /// What a velocity is measured against.
+    #[derive(Clone, Copy)]
+    enum Against {
+        Level,
+        Ship,
+        Planet,
+    }
+    for (name, summary, against) in [
+        (
+            "velocity_in_level",
+            "how fast they go, in voxels a second along the level's axes",
+            Against::Level,
+        ),
+        (
+            "velocity_in_ship",
+            "how fast they go against the ship they are aboard, in its axes, or None",
+            Against::Ship,
+        ),
+        (
+            "velocity_in_planet",
+            "how fast they go against the planet they are on or near, in its axes, or None",
+            Against::Planet,
+        ),
+    ] {
+        let (movement, players) = (Arc::clone(movement), Arc::clone(players));
+        registrar.script_attribute(
+            ScriptAttribute::new(Subject::Player, name, summary),
+            move |reading, thing| {
+                // (presence is locked and let go before the bodies are)
+                let place = player_presence::whereabouts(&players, reading, thing)?;
+                let velocity = {
+                    let movement = locked(&movement);
+                    let client = body_of(&movement, reading, thing)?;
+                    movement
+                        .velocity_in_level(reading.world(), client)
+                        .ok_or_else(|| "that player is not in the world yet".to_owned())?
+                };
+                let grid = match against {
+                    Against::Level => return Ok(Datum::Velocity(velocity)),
+                    Against::Ship => place.ship,
+                    Against::Planet => place.planet,
+                };
+                Ok(grid
+                    .and_then(|grid| {
+                        velocity_in_grid(
+                            reading.world().data(),
+                            grid,
+                            place.position_in_level,
+                            velocity,
+                        )
+                    })
+                    .map_or(Datum::None, Datum::Velocity))
+            },
+        );
+    }
+}
+
+/// The connection of the player an attribute is read of, who has a body.
+fn body_of(movement: &Movement, reading: &Reading<'_>, thing: Thing) -> Result<ClientId, String> {
+    let Thing::Player(key) = thing else {
+        unreachable!("declared for players");
+    };
+    let client = reading
+        .client_of(key)
+        .ok_or_else(|| "that player is not here".to_owned())?;
+    if !movement.has_body(client) {
+        return Err("that player is not in the world yet".to_owned());
+    }
+    Ok(client)
 }

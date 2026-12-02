@@ -140,6 +140,7 @@ fn object(
 fn handle(thing: Thing, world: &ServerWorld) -> ScriptValue {
     let name = thing.subject().type_name();
     match thing {
+        Thing::Server => object(name, SERVER_CLASS, SERVER_ID, Vec::new()),
         Thing::Player(key) => object(
             name,
             PLAYER_CLASS,
@@ -298,7 +299,7 @@ impl<'world> ServerView<'world> {
     /// As [`ScriptWorld::global`].
     pub(crate) fn global(&self, name: &str) -> Result<Option<ScriptValue>, ScriptError> {
         Ok(match name {
-            "server" => Some(object("Server", SERVER_CLASS, SERVER_ID, Vec::new())),
+            "server" => Some(handle(Thing::Server, self.world)),
             "me" => match self.me {
                 Some(key) => Some(handle(Thing::Player(key), self.world)),
                 None => {
@@ -318,24 +319,24 @@ impl<'world> ServerView<'world> {
         id: ObjectId,
         name: &str,
     ) -> Result<Option<ScriptValue>, Unread> {
-        if id == SERVER_ID {
-            let collection = |type_name, class, id| Some(object(type_name, class, id, Vec::new()));
-            return Ok(match name {
-                "players" => collection("Players", PLAYERS_CLASS, PLAYERS_ID),
-                "ships" => collection("Ships", SHIPS_CLASS, SHIPS_ID),
-                "planets" => collection("Planets", PLANETS_CLASS, PLANETS_ID),
-                "levels" => collection("Levels", LEVELS_CLASS, LEVELS_ID),
-                "ticks" => Some(ScriptValue::Integer(
-                    i64::try_from(self.world.world_tick()).unwrap_or(i64::MAX),
-                )),
-                _ => None,
-            });
-        }
         if [PLAYERS_ID, SHIPS_ID, PLANETS_ID, LEVELS_ID].contains(&id) {
             return Ok(None);
         }
-        let Some(thing) = self.thing(id)? else {
-            return Ok(None);
+        let thing = if id == SERVER_ID {
+            let collection = |type_name, class, id| Some(object(type_name, class, id, Vec::new()));
+            match name {
+                "players" => return Ok(collection("Players", PLAYERS_CLASS, PLAYERS_ID)),
+                "ships" => return Ok(collection("Ships", SHIPS_CLASS, SHIPS_ID)),
+                "planets" => return Ok(collection("Planets", PLANETS_CLASS, PLANETS_ID)),
+                "levels" => return Ok(collection("Levels", LEVELS_CLASS, LEVELS_ID)),
+                // anything else of the server is declared like an attribute of any thing
+                _ => Thing::Server,
+            }
+        } else {
+            let Some(thing) = self.thing(id)? else {
+                return Ok(None);
+            };
+            thing
         };
         let subject = thing.subject();
         let Some((attribute, read)) = self
@@ -350,6 +351,7 @@ impl<'world> ServerView<'world> {
         let reading = self.reading();
         if attribute.seen == Seen::ByThoseItConcerns && !self.observes && !reading.concerns(thing) {
             return Err(Unread::NotForYou(match subject {
+                Subject::Server => format!("the server's {name}"),
                 Subject::Ship => format!("the {name} of a ship you are not aboard"),
                 other => format!("the {name} of another {}", other.noun()),
             }));
@@ -451,7 +453,7 @@ impl<'world> ServerView<'world> {
                 .copied()
                 .find(|thing| match thing {
                     Thing::Ship(grid) | Thing::Planet(grid) => grid_number(*grid) == *number,
-                    Thing::Player(_) | Thing::Level(_) => false,
+                    Thing::Server | Thing::Player(_) | Thing::Level(_) => false,
                 })
                 .map(|thing| handle(thing, self.world))
                 .ok_or_else(|| missing(format!("there is no {noun} {number}"))),

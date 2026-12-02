@@ -383,7 +383,11 @@ fn ships_are_listed_and_read() {
         "(500.0, False, False, True)"
     );
     assert_eq!(
-        one(&mut rig, &mut root, ">(ship.velocity.x, ship.spin.y)"),
+        one(
+            &mut rig,
+            &mut root,
+            ">(ship.velocity_in_level.x, ship.spin.y)"
+        ),
         "(1.0, 0.5)"
     );
     // the middle of its mass, which has moved a little at a voxel a second
@@ -420,13 +424,16 @@ fn a_position_is_three_numbers_with_no_arithmetic() {
     run(
         &mut rig,
         &mut root,
-        ">ship = server.ships.by_number(0)\np = ship.velocity",
+        ">ship = server.ships.by_number(0)\np = ship.velocity_in_level",
     );
     assert_eq!(
         one(&mut rig, &mut root, ">p"),
         "Velocity(x=1.0, y=0.0, z=0.0)"
     );
-    assert_eq!(one(&mut rig, &mut root, ">p == ship.velocity"), "True");
+    assert_eq!(
+        one(&mut rig, &mut root, ">p == ship.velocity_in_level"),
+        "True"
+    );
     assert_eq!(one(&mut rig, &mut root, ">p == ship.spin"), "False");
     for line in [">p + p", ">p * 2", ">x, y, z = p", ">p[0]"] {
         let said = one(&mut rig, &mut root, line);
@@ -519,7 +526,7 @@ fn a_ship_in_a_file_has_its_number_level_and_position_and_is_not_brought_out_by_
         one(&mut rig, &mut root, ">ship.voxel_in_level[1:]"),
         "(100, 0)"
     );
-    for name in ["mass", "velocity", "held"] {
+    for name in ["mass", "velocity_in_level", "held"] {
         assert_eq!(
             one(&mut rig, &mut root, &format!(">ship.{name}")),
             "LookupError: that ship is put away in a file: only its number, level and position can be read",
@@ -626,19 +633,37 @@ fn what_stands_on_a_planet_is_on_that_planet() {
 }
 
 #[test]
-fn what_is_near_a_planet_on_a_rail_has_its_place_in_the_planets_own_turning_coordinates() {
+fn what_is_near_a_planet_has_its_place_in_the_planets_own_coordinates_which_turn_with_it() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make planet 400");
     run(&mut rig, &mut root, "/make ship 410");
     run(&mut rig, &mut root, "/make ship 900");
-    // a planet on no rail carries nothing
+    // near a planet counts whether or not it is on a rail (the owner, 2026-12-02)
     assert_eq!(
         one(
             &mut rig,
             &mut root,
-            ">server.ships.by_number(1).planet is None"
+            ">server.ships.by_number(1).planet == server.planets.by_number(0)"
         ),
         "True"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.ships.by_number(2).planet is None"
+        ),
+        "True"
+    );
+    // not turned yet: along x from the planet, as in the level
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">p = server.ships.by_number(1).position_in_planet
+(8 < abs(p.x) < 13, abs(p.z) < 2)"
+        ),
+        "(True, True)"
     );
     assert_eq!(run(&mut rig, &mut root, "/rail 0"), ["on a rail"]);
     rig.server.step();
@@ -719,4 +744,53 @@ fn the_voxel_of_a_place_below_zero_is_the_one_below() {
         ),
         "-10"
     );
+}
+
+#[test]
+fn a_ship_near_a_planet_has_a_speed_against_it_which_takes_the_planets_turning_into_account() {
+    let (mut rig, mut root, _second) = reading();
+    run(&mut rig, &mut root, "/make planet 400");
+    run(&mut rig, &mut root, "/make ship 410");
+    run(&mut rig, &mut root, "/make ship 900");
+    // both go a voxel a second along x; the planet also turns half a radian a second round the upright, and the ship is some
+    // ten and a half voxels along x from it, so against the turning planet the ship goes about 5.25 voxels a second
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">import math\nv = server.ships.by_number(1).velocity_in_planet\n4.5 < math.sqrt(v.x * v.x + v.z * v.z) < 6.0"
+        ),
+        "True"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.ships.by_number(2).velocity_in_planet is None"
+        ),
+        "True"
+    );
+}
+
+#[test]
+fn the_server_has_attributes_a_plugin_declares_but_its_collections_are_its_own() {
+    let declaring = |name: &'static str| {
+        plugin("test:s", move |registrar| {
+            registrar.script_attribute(
+                ScriptAttribute::new(Subject::Server, name, "x").seen_by_anyone(),
+                |_, _| Ok(Datum::Integer(7)),
+            );
+        })
+    };
+    for name in ["players", "ships", "planets", "levels", "ticks"] {
+        assert_eq!(
+            registration_error(vec![declaring(name)]),
+            Some(RegistrationError::DuplicateScriptAttribute {
+                subject: "server",
+                name: name.to_owned()
+            }),
+            "{name}"
+        );
+    }
+    assert_eq!(registration_error(vec![declaring("weather")]), None);
 }

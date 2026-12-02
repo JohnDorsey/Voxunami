@@ -101,6 +101,31 @@ fn inventory(reading: &Reading<'_>, body: &Body) -> Result<Datum, String> {
     ))
 }
 
+/// Where a player is, as a script of theirs or of an observer reads it: for the plugins that show more of a player than
+/// presence holds (how fast they go against what they are on).
+#[derive(Clone, Copy, Debug)]
+pub struct Whereabouts {
+    pub position_in_level: WorldPosition,
+    /// The ship they are aboard, if they are aboard one.
+    pub ship: Option<GridId>,
+    /// The planet they stand on or are near, if any.
+    pub planet: Option<GridId>,
+}
+
+/// Where the player of an attribute is. The error is why it cannot be told now.
+pub fn whereabouts(
+    presence: &SharedPresence,
+    reading: &Reading<'_>,
+    thing: Thing,
+) -> Result<Whereabouts, String> {
+    let body = body(&lock(presence), reading, thing)?;
+    Ok(Whereabouts {
+        position_in_level: body.placed.position,
+        ship: ship(reading, &body),
+        planet: planet(reading, &body),
+    })
+}
+
 type Of = fn(&Reading<'_>, &Body) -> Result<Datum, String>;
 
 /// Declares every attribute of a player that presence holds. All are the player's own business: another needs the

@@ -1216,6 +1216,20 @@ fn a_script_of_a_walker_on_a_planet_reads_the_planet_and_where_they_are_on_it() 
     let said = say(&mut scene, &mut player, ">me.planet.position_in_level.y");
     let middle: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
     assert!((middle - centre).abs() < 1e-6, "{middle} against {centre}");
+    // standing still on it, they go nowhere against it
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">v = me.velocity_in_planet
+abs(v.x) + abs(v.y) + abs(v.z) < 0.01"
+        ),
+        "True"
+    );
+    assert_eq!(
+        say(&mut scene, &mut player, ">me.velocity_in_ship is None"),
+        "True"
+    );
     assert_eq!(
         say(&mut scene, &mut player, ">me.planet.name"),
         "'voxunami_cave:small_planet_v1'"

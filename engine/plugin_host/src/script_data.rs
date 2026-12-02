@@ -18,6 +18,8 @@ use world_storage::{MovingGrid, PilotLogout, WorldData};
 /// A kind of thing a script can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Subject {
+    /// The server itself, `server`: there is one.
+    Server,
     Player,
     Ship,
     /// A grid whose terrain a generator makes.
@@ -29,6 +31,7 @@ impl Subject {
     /// The name of the type a script sees.
     pub fn type_name(self) -> &'static str {
         match self {
+            Self::Server => "Server",
             Self::Player => "Player",
             Self::Ship => "Ship",
             Self::Planet => "Planet",
@@ -39,6 +42,7 @@ impl Subject {
     /// The word for one in a message.
     pub fn noun(self) -> &'static str {
         match self {
+            Self::Server => "server",
             Self::Player => "player",
             Self::Ship => "ship",
             Self::Planet => "planet",
@@ -50,6 +54,7 @@ impl Subject {
 /// One thing of the game, named by what stays the same: a player's key, a grid's id, a level's index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Thing {
+    Server,
     Player(PlayerKey),
     Ship(GridId),
     Planet(GridId),
@@ -59,6 +64,7 @@ pub enum Thing {
 impl Thing {
     pub fn subject(self) -> Subject {
         match self {
+            Self::Server => Subject::Server,
             Self::Player(_) => Subject::Player,
             Self::Ship(_) => Subject::Ship,
             Self::Planet(_) => Subject::Planet,
@@ -192,7 +198,7 @@ impl<'a> Reading<'a> {
         match thing {
             Thing::Player(key) => self.me == Some(key),
             Thing::Ship(ship) => self.my_ship() == Some(ship),
-            Thing::Planet(_) | Thing::Level(_) => false,
+            Thing::Server | Thing::Planet(_) | Thing::Level(_) => false,
         }
     }
 }
@@ -226,7 +232,7 @@ pub fn grid_number(grid: GridId) -> i64 {
 }
 
 /// The planet a place belongs to: `frame` itself if it is a planet (what stands on it), and otherwise the planet whose
-/// sphere of influence holds the place ([`ServerWorld::planet_carrying`]), with `carried_by` what carried it so far.
+/// sphere holds the place, on a rail or not ([`ServerWorld::planet_near`]), with `carried_by` what carried it so far.
 pub fn planet_around(
     world: &ServerWorld,
     level: LevelIndex,
@@ -237,7 +243,7 @@ pub fn planet_around(
     if is_planet(world.data(), frame) {
         return Some(frame);
     }
-    world.planet_carrying(level, position, carried_by)
+    world.planet_near(level, position, carried_by)
 }
 
 /// A place of a level in the own coordinates of a grid of it, which turn and move with the grid.
@@ -249,6 +255,21 @@ pub fn position_in_grid(
     let (_, pose) = world.grids().frame_of(grid)?;
     let (local, _) = pose.place_in_grid(position, Orientation::IDENTITY)?;
     Some(local)
+}
+
+/// How fast something goes against a grid, in the grid's own axes, which turn with it: its speed in the level less the
+/// speed the grid gives the place it is at ([`world_storage::MovingGrid::velocity_at`]). `None` for a grid that is not in
+/// memory.
+pub fn velocity_in_grid(
+    world: &WorldData,
+    grid: GridId,
+    position_in_level: WorldPosition,
+    velocity_in_level: [f64; 3],
+) -> Option<[f64; 3]> {
+    let grid = world.grids().get(grid)?;
+    let carried = grid.velocity_at(position_in_level);
+    let against = [0, 1, 2].map(|axis| velocity_in_level[axis] - carried[axis]);
+    Some(grid.pose.direction_to_local(against))
 }
 
 /// The three whole numbers of the voxel a position is in; `None` where they are more than a script's whole numbers hold.
@@ -287,7 +308,9 @@ fn held(world: &WorldData, grid: GridId) -> Option<Held<'_>> {
 fn grid_of(thing: Thing) -> GridId {
     match thing {
         Thing::Ship(grid) | Thing::Planet(grid) => grid,
-        Thing::Player(_) | Thing::Level(_) => unreachable!("declared for ships and planets"),
+        Thing::Server | Thing::Player(_) | Thing::Level(_) => {
+            unreachable!("declared for ships and planets")
+        }
     }
 }
 
@@ -386,8 +409,19 @@ fn declare(
 /// The attributes the engine declares for itself: what the world holds, whoever's plugins it runs.
 pub(crate) fn engine_attributes() -> Vec<Declared> {
     use Seen::{ByAnyone, ByThoseItConcerns as Concerned};
-    use Subject::{Level, Planet, Player, Ship};
+    use Subject::{Level, Planet, Player, Server, Ship};
     let mut declared = vec![
+        declare(
+            Server,
+            "ticks",
+            "the world's clock, in ticks",
+            ByAnyone,
+            |reading, _| {
+                Ok(Datum::Integer(
+                    i64::try_from(reading.world.world_tick()).unwrap_or(i64::MAX),
+                ))
+            },
+        ),
         declare(
             Player,
             "key",
@@ -518,6 +552,27 @@ pub(crate) fn engine_attributes() -> Vec<Declared> {
                 let (_, position) = whereabouts(reading.world.data(), ship)?;
                 Ok(position_in_grid(reading.world.data(), planet, position)
                     .map_or(Datum::None, Datum::Position))
+            },
+        ),
+        declare(
+            Ship,
+            "velocity_in_planet",
+            "how fast it goes against the planet, in the planet's own axes, or None",
+            Concerned,
+            |reading, thing| {
+                let ship = grid_of(thing);
+                let Some(planet) = planet_of_ship(reading, ship)? else {
+                    return Ok(Datum::None);
+                };
+                let moving = in_memory(reading, thing)?;
+                let (_, position) = whereabouts(reading.world.data(), ship)?;
+                Ok(velocity_in_grid(
+                    reading.world.data(),
+                    planet,
+                    position,
+                    moving.linear_velocity,
+                )
+                .map_or(Datum::None, Datum::Velocity))
             },
         ),
         // --- planets
@@ -653,8 +708,8 @@ pub(crate) fn engine_attributes() -> Vec<Declared> {
             ),
             declare(
                 subject,
-                "velocity",
-                "voxels a second",
+                "velocity_in_level",
+                "voxels a second, along the level's axes",
                 seen,
                 |reading, thing| Ok(Datum::Velocity(in_memory(reading, thing)?.linear_velocity)),
             ),

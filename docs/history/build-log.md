@@ -2929,3 +2929,9 @@ Players, ships, planets and levels are readable from code, declared by who holds
 **Tests:** 18 through a server with a stand-in plugin that makes ships and planets (`engine/plugin_host/tests/host_parts/script_data.rs`), 3 through Cave (`tests/script_positions.rs`: on the ground, aboard a deck, what is carried) and 1 on Cave's small planet (`tests/planet.rs`).
 
 **Mistakes of mine the tests caught:** I expected a new Cave world's planet to be on a rail (it is not, so the rail check moved to the stand-in server); my first test planet's terrain was one brick, which gives a sphere of influence of nothing (a planet carries 1.5 times the farthest brick, counted from its middle).
+
+## Scripting phase 5, fifth piece: what Cave knows (2026-12-02, branch `scripting-integration`)
+
+Two things the owner asked for: a planet on no rail now counts as the planet something is near (`ServerWorld::planet_near`, which only tells; carrying is unchanged), and scripts read Cave's own data (spec "As built (phase 5, fifth piece)").
+
+**Tests:** 7 through Cave (`tests/script_cave_data.rs`: standing, the buckle, thrusters and flight as the commands set them, pilot and ship naming each other, carried on a moving deck, falling, the game mode), 1 more on the new world's planet (flying over it with no rail), the small planet test reads a speed of nothing against it, and 2 more through the stand-in server (a ship's speed against a turning planet; the server's collections cannot be declared over).

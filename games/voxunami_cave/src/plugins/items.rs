@@ -14,8 +14,8 @@ use game_shell::GameContent;
 use namespaced_id::NamespacedId;
 use player_presence::{SharedPresence, lock};
 use plugin_host::{
-    CommandClass, CommandSpec, Context, DefaultAccess, HandlerSpec, Phase, PlayerJoined, Plugin,
-    Registrar, SaveScope, SystemSpec, Verdict,
+    CommandClass, CommandSpec, Context, Datum, DefaultAccess, HandlerSpec, Phase, PlayerJoined,
+    Plugin, Registrar, SaveScope, ScriptAttribute, Subject, SystemSpec, Verdict,
 };
 use protocol::{ClientId, EntityId, Message};
 use server::{Audience, GridView};
@@ -121,6 +121,12 @@ impl Plugin for ItemsPlugin {
         registrar.declares_message::<GameModeIs>();
         let mode = read_game_mode(registrar.world().opaque_sections()).unwrap_or_default();
         let rules = Arc::new(Mutex::new(Rules { mode }));
+        let shared = Arc::clone(&rules);
+        registrar.script_attribute(
+            ScriptAttribute::new(Subject::Server, "game_mode", "creative or survival")
+                .seen_by_anyone(),
+            move |_, _| Ok(Datum::Text(locked(&shared).mode.name().to_owned())),
+        );
 
         // /gamemode, /gamemode creative, /gamemode survival
         let shared = Arc::clone(&rules);
