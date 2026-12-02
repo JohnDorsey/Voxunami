@@ -174,16 +174,6 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
 - **Beliefs.** **Believed, not shown:** the same family as the shadow tests above: the integrated card drops pixels, and a ship turned some way draws many thin faces, which makes it more likely, and a test that needs 30 equal pairs in a row of 30 attempts does not forgive a card that drops one every few frames. **Not checked:** the adapter; whether it fails on `main` at the same rate (the renderer is unchanged by this work, so it should).
 - **What would settle it.** Say the adapter and the frame number in the panic message, then run this test alone 50 times on `main` and on the branch, and look at which pixels differ between the last two frames.
 
-### `engine/wide_kepler/tests/invariants.rs`: `the_speed_obeys_the_vis_viva_equation` (not a flake: it fails every time from its seed)
-
-- **The test.** A property over random orbits and times: the squared speed of `Elements::place_at` at 192 bits agrees with vis-viva to `192 - 24` bits, scaled by `a / distance`.
-- **Occurrence 1: 2026-11-30**, a full gate of a change that touches neither `wide_kepler` nor `wide_float` (checked: no difference from the base commit in either). A new random case failed it.
-- **The case:** `Doubles { normal: [0.0, 0.0, -0.41595741951110904], radius: 590817786558243.3, ratio: 3.725290298461914e-9, periapsis: 0.0, period: 408.0502418473088, phase: -333.09846080033185 }`, `Time { units: 156035668201831, units_per_second: 20 }`. A very eccentric orbit (the ratio of the nearest distance to the radius is under 4 in a billion).
-- **Reruns [checked].** With the seed that proptest saved: failed again. With the seed file taken away: the binary passes (5 of 5), as the cases are random.
-- **The seed is not committed**, so that the suite stays green until somebody takes this up: the line for `engine/wide_kepler/tests/invariants.proptest-regressions` is `cc 72bbb9ffd1e2e045bc706e8853c9c451d24635cfb00f44592963f8cf7cfa7840`.
-- **Beliefs.** **Believed, not checked:** the tolerance does not allow for what the velocity loses near the nearest point of so eccentric an orbit, or the place is less exact there than the test claims.
-- **What would settle it.** Put the seed back, and compare the failing place at 192 bits with the same at 384.
-
 ### `renderer/tests/gpu_rendering/shader_packs.rs`: `giving_a_pack_and_taking_it_away_leaves_the_pictures_as_they_were_and_the_default_text_draws_as_the_default_does`
 
 - **The test.** It renders the block scene with the default pack (`before`, the first frame of a fresh renderer, taken with `render`, not `settled`), gives a pack, takes it away, and requires the picture to equal `before` byte for byte.
