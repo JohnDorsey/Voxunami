@@ -1,26 +1,29 @@
-//! Bringing a material's picture into its **color family** (`ColorFamily`, the owner, 2026-12-01): its pixels are adjusted in hue, saturation and lightness so that the
-//! picture's **average color** is in the family. The average is the one the engine gives a block from far off (`data_packs::average_color`): the mean of the pixels in
-//! linear light, written as a color of the screen again.
+//! Bringing a material's picture into its **color family** (`ColorFamily`, the owner, 2026-12-02), on the generator's own channels:
 //!
-//! Three steps, all in whole numbers:
+//! - **Brightness** and **saturation**: a family has the upper or the lower half of each. A channel whose mean over the picture is in the other half has every value
+//!   taken from one, which puts the mean in the half wanted and keeps every difference between pixels. Otherwise it is left as it is.
+//! - **Hue**: all hues are turned alike, so that they stay as far from each other as they were, until the hue of the picture's **average color** is at a point of the
+//!   family's sixteenth drawn from the material's id (anywhere but its outermost sixteenth at each side). The average is the one the engine gives a block from far off
+//!   (`data_packs::average_color`): the mean of the pixels in linear light, written as a color of the screen again. Averaging and turning do not commute, so the turn is
+//!   corrected a few times. An average that is all but gray has hardly a hue, and may be left outside the family.
 //!
-//! 1. **Hue, saturation and lightness of every pixel.** The hues are all turned by what takes the hue of the average to the aim's, so that they stay as far from each
-//!    other as they were. Saturations and lightnesses are each drawn toward none or toward full ([`drawn_to`]) until their mean is the aim's, which keeps their order
-//!    and never has to cut one off.
-//! 2. **Linear light.** What step 1 averages to is near the aim and not on it (an average of colors is not the color of the averages; pixels of many hues average to a
-//!    grayer one than they are). Red, green and blue are each drawn toward none or full in linear light until the mean is the aim's, which is then exact.
-//! 3. **Bytes**, with what each pixel's rounding left out carried to the next, so that the mean stays where it was put.
-//!
-//! The aim is a point of the family drawn from the material's id: anywhere in it but its outermost sixteenth at each side. The four levels of lightness are fifths from
-//! a tenth to nine tenths, not quarters of the whole range, so that no material is nearly black or white (the owner, 2026-12-01).
+//! All in whole numbers.
 
-use super::ONE;
+use super::{ONE, colour};
 use crate::materials::traits::ColorFamily;
 
+/// How often a turn of the hues is tried and corrected: the best of them is taken.
+const CORRECTIONS: u32 = 8;
+/// How near the aim the hue of an average has to come: this near, it is inside the family wherever the aim is.
+const NEAR: u32 = ONE / 256;
+/// How many turns, evenly round the circle, are looked through if correcting from none did not come near.
+const STARTS: u32 = 64;
+
 /// The number one of linear light: 24 bits after the point.
+#[cfg(test)]
 const FULL: u32 = 1 << 24;
 
-/// The linear light of each byte of a color of the screen (sRGB), of [`FULL`].
+/// The linear light of each byte of a color of the screen (sRGB), as a number with 24 bits after the point.
 #[rustfmt::skip]
 const LINEAR_OF_BYTE: [u32; 256] = [
     0, 5_092, 10_185, 15_277, 20_369, 25_462, 30_554, 35_646,
@@ -57,19 +60,7 @@ const LINEAR_OF_BYTE: [u32; 256] = [
     15_748_533, 15_893_166, 16_038_571, 16_184_750, 16_331_702, 16_479_430, 16_627_934, 16_777_216,
 ];
 
-/// The linear light (of [`FULL`]) of a color of the screen from 0 to [`ONE`], straight between one byte and the next.
-fn linear_of(value: u32) -> u32 {
-    let scaled = u64::from(value.min(ONE)) * 255;
-    let byte = (scaled >> 16) as usize;
-    if byte >= 255 {
-        return FULL;
-    }
-    let past = scaled & u64::from(ONE - 1);
-    let (low, high) = (LINEAR_OF_BYTE[byte], LINEAR_OF_BYTE[byte + 1]);
-    low + u32::try_from((u64::from(high - low) * past) >> 16).expect("less than a step")
-}
-
-/// The color of the screen (0 to [`ONE`]) of a linear light: [`linear_of`] backward.
+/// The color of the screen (0 to [`ONE`]) of a linear light, straight between one byte and the next.
 fn screen_of(linear: u32) -> u32 {
     let above = LINEAR_OF_BYTE.partition_point(|&entry| entry <= linear);
     if above >= LINEAR_OF_BYTE.len() {
@@ -81,185 +72,113 @@ fn screen_of(linear: u32) -> u32 {
     u32::try_from(byte_and_past / 255).expect("at most one")
 }
 
-/// The byte whose linear light is nearest.
-fn nearest_byte(linear: i64) -> u8 {
-    let above = LINEAR_OF_BYTE.partition_point(|&entry| i64::from(entry) < linear);
-    let nearest = if above == 0 {
-        0
-    } else if above >= LINEAR_OF_BYTE.len() {
-        255
-    } else if i64::from(LINEAR_OF_BYTE[above]) - linear
-        < linear - i64::from(LINEAR_OF_BYTE[above - 1])
-    {
-        above
-    } else {
-        above - 1
-    };
-    u8::try_from(nearest).expect("a byte")
-}
-
-/// A hue (once round the circle from 0 to [`ONE`]), a saturation and a lightness (0 to [`ONE`]), as in the HSL of the web's colors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Hsl {
-    pub hue: u32,
-    pub saturation: u32,
-    pub lightness: u32,
-}
-
-/// The hue, saturation and lightness of a color of the screen. A gray has no hue and is given 0.
-fn hsl_of(color: [u32; 3]) -> Hsl {
+/// The hue of a color of the screen (each part 0 to [`ONE`]), once round the circle from 0 to [`ONE`]. A gray has no hue and is given 0.
+pub(super) fn hue_of(color: [u32; 3]) -> u32 {
     let one = i64::from(ONE);
     let [red, green, blue] = color.map(i64::from);
-    let (greatest, least) = (red.max(green).max(blue), red.min(green).min(blue));
-    let chroma = greatest - least;
-    let sum = greatest + least;
-    // The most chroma there can be at this lightness.
-    let room = one - (sum - one).abs();
-    let saturation = if room > 0 {
-        (chroma * one / room).min(one)
+    let greatest = red.max(green).max(blue);
+    let chroma = greatest - red.min(green).min(blue);
+    if chroma == 0 {
+        return 0;
+    }
+    // Sixths of the circle from red, with 16 bits after the point.
+    let sixths = if greatest == red {
+        ((green - blue) * one / chroma).rem_euclid(6 * one)
+    } else if greatest == green {
+        (blue - red) * one / chroma + 2 * one
     } else {
-        0
+        (red - green) * one / chroma + 4 * one
     };
-    let hue = if chroma == 0 {
-        0
+    u32::try_from(sixths / 6).expect("from none to one")
+}
+
+/// The hue of the average color of some pixels (never none).
+fn average_hue(pixels: &[[u8; 3]]) -> u32 {
+    let count = u64::try_from(pixels.len()).expect("a picture has few pixels");
+    hue_of(std::array::from_fn(|channel| {
+        let sum: u64 = pixels
+            .iter()
+            .map(|pixel| u64::from(LINEAR_OF_BYTE[usize::from(pixel[channel])]))
+            .sum();
+        screen_of(u32::try_from((sum + count / 2) / count).expect("no greater than the greatest"))
+    }))
+}
+
+/// A channel's values (each 0 to [`ONE`]), or each taken from [`ONE`], whichever has its mean in the upper half (`high`) or the lower. A mean in the middle counts as
+/// in the upper.
+fn to_the_half(values: Vec<u32>, high: bool) -> Vec<u32> {
+    let sum: u64 = values.iter().map(|&value| u64::from(value)).sum();
+    let middle =
+        u64::try_from(values.len()).expect("a picture has few pixels") * u64::from(ONE / 2);
+    if (sum >= middle) == high {
+        values
     } else {
-        // Sixths of the circle from red, with 16 bits after the point.
-        let sixths = if greatest == red {
-            ((green - blue) * one / chroma).rem_euclid(6 * one)
-        } else if greatest == green {
-            (blue - red) * one / chroma + 2 * one
-        } else {
-            (red - green) * one / chroma + 4 * one
-        };
-        sixths / 6
-    };
-    let number = |value: i64| u32::try_from(value).expect("from none to one");
-    Hsl {
-        hue: number(hue),
-        saturation: number(saturation),
-        lightness: number(sum / 2),
+        values.into_iter().map(|value| ONE - value).collect()
     }
 }
 
-/// The color of the screen of a hue, saturation and lightness.
-fn color_of(hsl: Hsl) -> [u32; 3] {
-    let one = i64::from(ONE);
-    let (saturation, lightness) = (i64::from(hsl.saturation), i64::from(hsl.lightness));
-    let chroma = saturation * (one - (2 * lightness - one).abs()) / one;
-    let sixths = i64::from(hsl.hue % ONE) * 6;
-    // The channel that is neither the greatest nor the least: it rises and falls across every sixth.
-    let middle = chroma * (one - (sixths % (2 * one) - one).abs()) / one;
-    let channels = match sixths / one {
-        0 => [chroma, middle, 0],
-        1 => [middle, chroma, 0],
-        2 => [0, chroma, middle],
-        3 => [0, middle, chroma],
-        4 => [middle, 0, chroma],
-        _ => [chroma, 0, middle],
-    };
-    let least = lightness - chroma / 2;
-    channels.map(|value| u32::try_from((value + least).clamp(0, one)).expect("from none to one"))
+/// The hue a picture's average is aimed at: in the sixteenth of the circle with its middle at `hue` sixteenths, without a sixteenth of itself at each end, as far
+/// across as `place` (0 to [`ONE`]).
+fn hue_aim(hue: u8, place: u32) -> u32 {
+    let span = ONE / 16 - ONE / 128;
+    let across =
+        u32::try_from((u64::from(span) * u64::from(place)) >> 16).expect("at most the span");
+    (u32::from(hue) * (ONE / 16) + ONE - span / 2 + across) % ONE
 }
 
-/// Where in its family a picture's average is put: `place` has three numbers from 0 to [`ONE`] (for hue, saturation and lightness), which go over the whole family but
-/// its outermost sixteenth at each side.
-pub(crate) fn aim_in(family: ColorFamily, place: [u32; 3]) -> Hsl {
-    let across = |span: u32, share: u32| {
-        u32::try_from((u64::from(span) * u64::from(share)) >> 16).expect("less than the span")
-    };
-    // The level `which` of those `width` wide from `start`, without a sixteenth of itself at each end.
-    let level = |start: u32, width: u32, which: u8, share: u32| {
-        start + u32::from(which) * width + width / 16 + across(width - width / 8, share)
-    };
-    // A sixteenth of the circle, its middle at `hue` sixteenths, without a sixteenth of itself at each end.
-    let sixteenth = ONE / 16 - ONE / 128;
-    let hue = u32::from(family.hue()) * (ONE / 16) + ONE - sixteenth / 2;
-    Hsl {
-        hue: (hue + across(sixteenth, place[0])) % ONE,
-        saturation: level(0, ONE / 4, family.saturation(), place[1]),
-        lightness: level(ONE / 10, ONE / 5, family.lightness(), place[2]),
-    }
-}
-
-/// A value of values from 0 to `full` whose mean is `mean`, moved so that their mean is `aim`: toward 0, each by the same share of itself, or toward `full`, each by the
-/// same share of what it lacks. The order of the values stays and none leaves the range.
-fn drawn_to(value: u32, mean: u32, aim: u32, full: u32) -> u32 {
-    let [value, mean, aim, full] = [value, mean, aim, full].map(u64::from);
-    let moved = if aim <= mean {
-        (value * aim).checked_div(mean).unwrap_or(0)
-    } else {
-        // (An aim above the mean is at most `full`, so the mean is under it.)
-        full - (full - value) * (full - aim) / (full - mean)
-    };
-    u32::try_from(moved.min(full)).expect("at most full")
-}
-
-fn mean_of(values: impl ExactSizeIterator<Item = u32>) -> u32 {
-    let count = u64::try_from(values.len()).expect("a picture has few pixels");
-    let sum: u64 = values.map(u64::from).sum();
-    u32::try_from((sum + count / 2) / count).expect("no greater than the greatest")
-}
-
-/// The pixels of a picture (bytes of red, green and blue, never none), adjusted so that their average color is `aim`.
-pub(crate) fn brought_to(pixels: &[[u8; 3]], aim: Hsl) -> Vec<[u8; 3]> {
-    let screen: Vec<[u32; 3]> = pixels
-        .iter()
-        .map(|pixel| pixel.map(|byte| (u32::from(byte) * ONE + 127) / 255))
-        .collect();
-    let average = hsl_of(std::array::from_fn(|channel| {
-        screen_of(mean_of(
-            screen.iter().map(|pixel| linear_of(pixel[channel])),
-        ))
-    }));
-
-    // Step 1: in hue, saturation and lightness. (A gray pixel is taken to be of the average's hue, so that color it gains is of the aim's.)
-    let each: Vec<Hsl> = screen
-        .iter()
-        .map(|&pixel| {
-            let mut hsl = hsl_of(pixel);
-            if hsl.saturation == 0 {
-                hsl.hue = average.hue;
-            }
-            hsl
-        })
-        .collect();
-    let saturation = mean_of(each.iter().map(|pixel| pixel.saturation));
-    let lightness = mean_of(each.iter().map(|pixel| pixel.lightness));
-    let turn = aim.hue + ONE - average.hue;
-    let mut linear: Vec<[u32; 3]> = each
-        .iter()
-        .map(|pixel| {
-            color_of(Hsl {
-                hue: (pixel.hue + turn) % ONE,
-                saturation: drawn_to(pixel.saturation, saturation, aim.saturation, ONE),
-                lightness: drawn_to(pixel.lightness, lightness, aim.lightness, ONE),
+/// The colors of a picture of these channels (hue, saturation and brightness, pixel after pixel, never none) in a color family, its hue at `place` in the family's
+/// sixteenth.
+pub(super) fn colors_in(
+    [hues, saturations, brightnesses]: [Vec<u32>; 3],
+    family: ColorFamily,
+    place: u32,
+) -> Vec<[u8; 3]> {
+    let saturations = to_the_half(saturations, family.saturated());
+    let brightnesses = to_the_half(brightnesses, family.bright());
+    let aim = hue_aim(family.hue(), place);
+    let turned = |turn: u32| -> Vec<[u8; 3]> {
+        hues.iter()
+            .zip(&saturations)
+            .zip(&brightnesses)
+            .map(|((&hue, &saturation), &brightness)| {
+                colour((hue + turn) % ONE, saturation, brightness)
             })
-            .map(linear_of)
-        })
-        .collect();
-
-    // Step 2: in linear light, so that the mean is exactly the aim's.
-    let wanted = color_of(aim).map(linear_of);
-    for (channel, wanted) in wanted.into_iter().enumerate() {
-        let mean = mean_of(linear.iter().map(|pixel| pixel[channel]));
-        for pixel in &mut linear {
-            pixel[channel] = drawn_to(pixel[channel], mean, wanted, FULL);
+            .collect()
+    };
+    // How far the average of a turn's colors is short of the aim, going round the circle.
+    let short_of = |colors: &[[u8; 3]]| (aim + ONE - average_hue(colors)) % ONE;
+    // (Past half way round, it is nearer the other way.)
+    let miss_of = |short: u32| short.min(ONE - short);
+    let mut best = (ONE, 0, Vec::new());
+    let try_turn = |turn: u32, best: &mut (u32, u32, Vec<[u8; 3]>)| -> u32 {
+        let colors = turned(turn);
+        let short = short_of(&colors);
+        if miss_of(short) < best.0 {
+            *best = (miss_of(short), turn, colors);
+        }
+        short
+    };
+    let correct_from = |mut turn: u32, best: &mut (u32, u32, Vec<[u8; 3]>)| {
+        for _ in 0..CORRECTIONS {
+            turn = (turn + try_turn(turn, best)) % ONE;
+        }
+    };
+    correct_from(0, &mut best);
+    if best.0 > NEAR {
+        // Correcting can swing to and fro where the average's hue moves much faster or slower than the pixels'. So look all round, and correct from the nearest.
+        for start in 0..STARTS {
+            try_turn(start * (ONE / STARTS), &mut best);
+        }
+        // Then halve the step about the nearest, which comes closer wherever the hue moves without a jump.
+        let mut step = ONE / STARTS / 2;
+        while step > 0 && best.0 > NEAR {
+            let middle = best.1;
+            try_turn((middle + step) % ONE, &mut best);
+            try_turn((middle + ONE - step) % ONE, &mut best);
+            step /= 2;
         }
     }
-
-    // Step 3: to bytes, each pixel's rounding carried to the next.
-    let mut left_over = [0_i64; 3];
-    linear
-        .into_iter()
-        .map(|pixel| {
-            std::array::from_fn(|channel| {
-                let wanted = i64::from(pixel[channel]) + left_over[channel];
-                let byte = nearest_byte(wanted);
-                left_over[channel] = wanted - i64::from(LINEAR_OF_BYTE[usize::from(byte)]);
-                byte
-            })
-        })
-        .collect()
+    best.2
 }
 
 #[cfg(test)]

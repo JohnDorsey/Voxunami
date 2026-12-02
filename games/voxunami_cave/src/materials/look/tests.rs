@@ -137,20 +137,106 @@ fn the_pictures_of_three_materials_are_pinned() {
 
 fn traits(family: u8, metal: bool, roughness: u8) -> VisibleTraits {
     VisibleTraits {
-        color_family: ColorFamily(family),
+        color_family: ColorFamily::from_byte(family).expect("one of the 64"),
         metal,
         roughness,
     }
 }
 
-/// The hue, saturation and lightness (each 0 to 1) of the color the engine gives a block from far off.
-fn average_of(tile: &Tile) -> (f64, f64, f64) {
+/// What a channel is in a family's half: as it is, or each value taken from one.
+fn in_the_half(values: &[u32], high: bool) -> Vec<u32> {
+    let sum: u64 = values.iter().map(|&value| u64::from(value)).sum();
+    if (sum >= values.len() as u64 * u64::from(ONE / 2)) == high {
+        values.to_vec()
+    } else {
+        values.iter().map(|&value| ONE - value).collect()
+    }
+}
+
+/// The greatest and least byte of every pixel.
+fn extremes(tile: &Tile) -> Vec<(u8, u8)> {
+    tile.rgba()
+        .chunks(4)
+        .map(|pixel| {
+            let [red, green, blue] = [pixel[0], pixel[1], pixel[2]];
+            (red.max(green).max(blue), red.min(green).min(blue))
+        })
+        .collect()
+}
+
+#[test]
+fn a_material_in_a_family_has_its_own_brightness_and_saturation_or_what_each_lacks_of_one() {
+    for n in 0..200 {
+        let look = Look::of(&material(n));
+        for byte in [0, 0x15, 0x2a, 0x3f] {
+            let family = ColorFamily::from_byte(byte).unwrap();
+            let brightnesses = in_the_half(&look.channel_values(2), family.bright());
+            let saturations = in_the_half(&look.channel_values(1), family.saturated());
+            // The greatest byte of a pixel is its brightness and the least is that without its saturation, whatever its hue.
+            let expected: Vec<(u8, u8)> = brightnesses
+                .iter()
+                .zip(&saturations)
+                .map(|(&brightness, &saturation)| {
+                    let red = colour(0, saturation, brightness);
+                    (red[0], red[2])
+                })
+                .collect();
+            let found = extremes(&look.picture_with(&traits(byte, false, 0)));
+            assert_eq!(found, expected, "material {n}, family {byte}");
+            let mean = found
+                .iter()
+                .map(|&(greatest, _)| f64::from(greatest))
+                .sum::<f64>()
+                / found.len() as f64;
+            assert!(
+                if family.bright() {
+                    mean >= 127.0
+                } else {
+                    mean <= 128.0
+                },
+                "material {n}, family {byte}: {mean}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_hues_of_a_material_in_a_family_are_all_turned_alike() {
+    let mut compared = 0;
+    for n in 0..100 {
+        let look = Look::of(&material(n));
+        let tile = look.picture_with(&traits((n % 64) as u8, false, 0));
+        // How far each clearly colored pixel's hue is from the channel's, round the circle.
+        let turns: Vec<f64> = tile
+            .rgba()
+            .chunks(4)
+            .zip(look.channel_values(0))
+            .filter_map(|(pixel, was)| {
+                let color = [0, 1, 2].map(|c| u32::from(pixel[c]) * ONE / 255);
+                let chroma = color.iter().max().unwrap() - color.iter().min().unwrap();
+                (chroma > ONE / 4).then(|| number(family::hue_of(color)) - number(was))
+            })
+            .collect();
+        for turn in &turns {
+            let apart = turn - turns[0];
+            let apart = apart - libm::round(apart);
+            assert!(apart.abs() < 0.01, "material {n}: {apart}");
+        }
+        compared += turns.len();
+    }
+    assert!(compared > 2000, "{compared}");
+}
+
+/// How far the hue of the color the engine gives a block from far off is from the middle of a family's sixteenth, and that color's chroma (0 to 1).
+fn hue_off_and_chroma(family: ColorFamily, tile: &Tile) -> (f64, f64) {
     let [red, green, blue] = data_packs::average_color(&[(tile, 1)])
         .expect("opaque")
         .map(f64::from);
     let (greatest, least) = (red.max(green).max(blue), red.min(green).min(blue));
-    let (chroma, sum) = (greatest - least, greatest + least);
-    let saturation = chroma / (1.0 - (sum - 1.0).abs());
+    let chroma = greatest - least;
+    if chroma == 0.0 {
+        return (0.5, 0.0);
+    }
     let sixths = if greatest == red {
         ((green - blue) / chroma).rem_euclid(6.0)
     } else if greatest == green {
@@ -158,107 +244,34 @@ fn average_of(tile: &Tile) -> (f64, f64, f64) {
     } else {
         (red - green) / chroma + 4.0
     };
-    (sixths / 6.0, saturation, sum / 2.0)
-}
-
-/// What of a picture's average color is outside a family, if anything.
-fn outside(family: ColorFamily, tile: &Tile) -> Option<String> {
-    let (hue, saturation, lightness) = average_of(tile);
-    let quarter = |value: f64, which: u8| {
-        let low = f64::from(which) * 0.25;
-        (low..=low + 0.25).contains(&value)
-    };
-    // (A lightness level is a fifth, the first from a tenth.)
-    let darkest = 0.1 + f64::from(family.lightness()) * 0.2;
-    let from_middle = hue - f64::from(family.hue()) / 16.0;
-    let from_middle = from_middle - libm::round(from_middle);
-    let right = from_middle.abs() <= 1.0 / 32.0
-        && quarter(saturation, family.saturation())
-        && (darkest..=darkest + 0.2).contains(&lightness);
-    (!right).then(|| {
-        format!("{family:?}: hue off by {from_middle:.4}, saturation {saturation:.4}, lightness {lightness:.4}")
-    })
+    let off = sixths / 6.0 - f64::from(family.hue()) / 16.0;
+    ((off - libm::round(off)).abs(), chroma)
 }
 
 #[test]
-fn the_average_color_of_a_material_is_in_its_color_family_whatever_family_and_material() {
-    let mut wrong = Vec::new();
-    for byte in 0..=u8::MAX {
-        let family = ColorFamily(byte);
-        for n in 0..24 {
+fn the_hue_of_the_average_color_is_in_the_family_unless_the_average_is_all_but_gray() {
+    let (mut all, mut outside) = (0, Vec::new());
+    for byte in 0..64 {
+        let family = ColorFamily::from_byte(byte).unwrap();
+        for n in 0..64 {
             let look = Look::of(&material(u32::from(byte) * 100 + n));
-            let tile = look.picture_with(&traits(byte, false, 0));
-            wrong.extend(outside(family, &tile));
+            let (off, chroma) =
+                hue_off_and_chroma(family, &look.picture_with(&traits(byte, false, 0)));
+            all += 1;
+            if off > 1.0 / 32.0 {
+                outside.push((byte, n, off, chroma));
+            }
         }
     }
     assert!(
-        wrong.is_empty(),
-        "{} outside: {:?}",
-        wrong.len(),
-        &wrong[..wrong.len().min(8)]
+        outside.len() * 100 <= all,
+        "{} of {all}: {outside:?}",
+        outside.len()
     );
-}
-
-proptest! {
-    #[test]
-    fn the_average_color_of_any_material_of_any_id_is_in_its_family(
-        id in any::<u128>(),
-        byte in any::<u8>(),
-    ) {
-        let look = Look::of(&format!("voxunami_cave:m{id:032x}").parse().unwrap());
-        let tile = look.picture_with(&traits(byte, false, 0));
-        prop_assert_eq!(outside(ColorFamily(byte), &tile), None);
-    }
-}
-
-#[test]
-fn a_material_brought_into_a_family_still_shows_its_own_pattern() {
-    // In the families of middle lightness and some saturation, where a pattern has room to show.
-    let (mut patterned, mut following, mut all) = (0, 0, 0);
-    for n in 0..300 {
-        let look = Look::of(&material(n));
-        let family = ColorFamily::new(1 + (n % 2) as u8, 2, (n % 16) as u8);
-        let before = look.picture();
-        let after = look.picture_with(&traits(family.0, false, 0));
-        let light = |tile: &Tile| -> Vec<f64> {
-            tile.rgba()
-                .chunks(4)
-                .map(|p| {
-                    f64::from(*p[..3].iter().max().unwrap())
-                        + f64::from(*p[..3].iter().min().unwrap())
-                })
-                .collect()
-        };
-        let (was, is) = (light(&before), light(&after));
-        let spread = |values: &[f64]| {
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            let variance = values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>();
-            (mean, libm::sqrt(variance / values.len() as f64))
-        };
-        let (mean_was, spread_was) = spread(&was);
-        let (mean_is, spread_is) = spread(&is);
-        // (Of materials with a pattern of lightness to begin with.)
-        if spread_was < 20.0 {
-            continue;
-        }
-        all += 1;
-        patterned += usize::from(spread_is > 8.0);
-        let together = was
-            .iter()
-            .zip(&is)
-            .map(|(a, b)| (a - mean_was) * (b - mean_is))
-            .sum::<f64>()
-            / was.len() as f64;
-        following += usize::from(together / (spread_was * spread_is) > 0.7);
-    }
-    assert!(all > 100, "{all}");
+    // Those that miss have so little color that their hue is hardly seen.
     assert!(
-        patterned * 10 >= all * 9,
-        "{patterned} of {all} keep a pattern"
-    );
-    assert!(
-        following * 10 >= all * 8,
-        "{following} of {all} keep their own"
+        outside.iter().all(|&(.., chroma)| chroma < 0.05),
+        "{outside:?}"
     );
 }
 
@@ -266,9 +279,9 @@ fn a_material_brought_into_a_family_still_shows_its_own_pattern() {
 fn the_traits_of_roughness_and_metal_are_in_the_specular_picture_all_over() {
     let look = Look::of(&material(5));
     let (plain, metal, rough) = (
-        look.picture_with(&traits(100, false, 0)),
-        look.picture_with(&traits(100, true, 0)),
-        look.picture_with(&traits(100, false, 255)),
+        look.picture_with(&traits(36, false, 0)),
+        look.picture_with(&traits(36, true, 0)),
+        look.picture_with(&traits(36, false, 255)),
     );
     // Neither changes the colors.
     assert_eq!(plain.rgba(), metal.rgba());
@@ -287,7 +300,7 @@ fn the_traits_of_roughness_and_metal_are_in_the_specular_picture_all_over() {
     every(&metal, [255, 255, 0, 255]);
     every(&rough, [0, 10, 0, 255]);
     every(
-        &look.picture_with(&traits(100, true, 100)),
+        &look.picture_with(&traits(36, true, 100)),
         [155, 255, 0, 255],
     );
     assert!(plain.rgba().chunks(4).all(|pixel| pixel[3] == 255));
@@ -297,7 +310,7 @@ fn the_traits_of_roughness_and_metal_are_in_the_specular_picture_all_over() {
 #[test]
 fn the_pictures_of_three_materials_with_traits_are_pinned() {
     // Whole numbers all the way, so the same on every machine.
-    let hashes: Vec<String> = [(0, 0x55), (1, 0x9a), (0xdead_beef, 0xf3)]
+    let hashes: Vec<String> = [(0, 0x15), (1, 0x1a), (0xdead_beef, 0x33)]
         .iter()
         .map(|&(n, family)| {
             let tile = Look::of(&material(n)).picture_with(&traits(family, true, 40));
@@ -306,7 +319,7 @@ fn the_pictures_of_three_materials_with_traits_are_pinned() {
         .collect();
     assert_eq!(
         hashes,
-        ["673491cc095e46d5", "e2a1670285b811df", "dffe938c2da46d0f"]
+        ["8bcfe514816fdfbc", "ac807b16379d048e", "5e1f3d5d03202a97"]
     );
 }
 

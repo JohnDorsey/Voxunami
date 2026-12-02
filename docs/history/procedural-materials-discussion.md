@@ -241,3 +241,11 @@ The owner answered: a **colour family is a favoured colour in one byte** (1 of 4
 One reading I made: "brightness" and "H, S, L" taken together as the hue, saturation and lightness of HSL (lightness, not the HSB brightness the generator's noise works in).
 
 **Brightness narrowed a little (the same day).** With the four brightnesses as quarters of the whole range, the darkest looked nearly black and the lightest nearly white. Asked whether to narrow them, the owner: "Yes, but only a little bit." They are now fifths from 10% to 90%.
+
+## 15. Families reached by inverting (2026-12-02)
+
+The owner asked whether contrast and colour variety within textures had fallen under the families. They had: over 4,096 textures, light-and-dark contrast by 40% and colour variety by 17% (OKLab), because the fitting squeezed pixels toward black or white. Sliding the pixels instead (squeezing only as needed) lost 19% and 8%, and was prototyped and shown. The owner then asked for something new: "We could reduce the number of brightness families to 2, and accomplish moving the texture's average brightness into the desired family by inverting it by subtraction from 1.0. Do the same with the saturation channel. This reduces the total number of color families from 256 to 64."
+
+Prototyped on the generator's own channels, it kept contrast (-1%) and variety (+1%). Inverting the lightness of HSL instead was shown for comparison and washed light textures out toward white. The owner chose to build it, and with it protocol 19 (the byte of a family means something else). Given up, and said before they chose: nearly black materials come back, families are looser, dim ones look alike, and a bright saturated family is vivid and not pale.
+
+In building: correcting the turn of the hues alone left 9 of 4,096 outside their hue, two of them strongly coloured (the correction swung to and fro), so a miss is now searched for all round the circle, which leaves the 2 whose average is all but grey. **[measured]**
