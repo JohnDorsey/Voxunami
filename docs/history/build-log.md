@@ -2895,7 +2895,7 @@ Not run: Linux, and the integrated adapter (its driver has been resetting since 
 
 **Measured:** a discovery went from 0.39, 0.96 and 5.8 s of redrawing (view radius 4, 6, 12) to a view that settles in under 0.03 s with no mesh removed or made.
 
-**Checked:** table tests (appending any kind of block leaves the old materials and entries, also in random orders; each way of drawing a block otherwise is noticed), mesher tests, and Cave end to end: ground, a ship, a planet with its nodes, the nodes of space, a late joiner with the same mesh, a replay across a discovery with the meshes that were live, and a reload that does change a block still remaking. 16 deliberate breakages, all caught in the end (one survived first: no test told two slabs with the same shape number apart).
+**Checked:** table tests (appending any kind of block leaves the old materials and entries, also in random orders; each way of drawing a block otherwise is noticed), mesher tests, and Cave end to end: ground, a ship, a planet with its nodes, the nodes of space, a late joiner with the same mesh, a replay across a discovery with the meshes that were live, and a reload that does change a block still remaking. 14 deliberate breakages, all caught in the end (one survived first: no test told two slabs with the same shape number apart).
 
 **Pins moved:** the three `block_golden.rs` tables (material numbers only).
 
