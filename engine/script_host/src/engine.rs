@@ -1,15 +1,18 @@
 //! The interpreter's thread, the sessions it runs, and the loop that answers a script's questions.
 
 use std::{
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
     thread::{self, JoinHandle},
 };
 
 use monty::{MontyRepl, ReplFunctionCall, ReplProgress};
 use monty_types::{
-    CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, MontyException, NameLookupResult,
-    OsPolicy, PrintWriter, ProcessTime, RandomSeed, RandomStart, ResourceLimits, ResourceTracker,
-    SandboxTimeZone, SleepMode,
+    CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, MontyException, MontyObject,
+    NameLookupResult, OsPolicy, PrintWriter, ProcessTime, RandomSeed, RandomStart, ResourceLimits,
+    ResourceTracker, SandboxTimeZone, SleepMode,
 };
 
 use crate::{
@@ -71,6 +74,11 @@ pub struct RunSettings {
     /// the server keeps (never the world seed, which every client is sent), the owner's key and the tick; the interpreter
     /// stretches it with SHA-512, so it cannot be read back from the draws.
     pub random_seed: Vec<u8>,
+    /// When the value of a run is not plain data (an instance of a class, a handle, a dictionary), the session is asked
+    /// about it, with the run's own `repr` running. With `None` it is asked for `repr(value)`, which a prompt shows. With the
+    /// name of a function of the session, the function is called with the value and what it gives is the run's value: a
+    /// place that needs a value, such as a hole in a line, says here how the session turns its own objects into one.
+    pub value_through: Option<String>,
 }
 
 /// Why a run ended without a value.
@@ -97,7 +105,8 @@ pub struct ScriptFailure {
     pub message: String,
 }
 
-/// What a run gave, as the text a line shows.
+/// What a run gave, as the text a line shows. For a value that is not plain data the texts are the session's own (see
+/// [`RunSettings::value_through`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Returned {
     /// `repr` of the value, as a Python prompt shows it.
@@ -127,6 +136,9 @@ pub struct RunOutcome {
 pub struct ScriptSession {
     limits: ScriptLimits,
     repl: Option<Box<MontyRepl>>,
+    /// What every session of this kind starts with, and whether this one still has to run it.
+    prelude: Option<Arc<str>>,
+    unprepared: bool,
 }
 
 impl ScriptSession {
@@ -135,7 +147,19 @@ impl ScriptSession {
         Self {
             limits,
             repl: Some(Box::new(repl)),
+            prelude: None,
+            unprepared: false,
         }
+    }
+
+    /// A session that first runs `prelude`: the definitions the game wants every script to have (classes and functions).
+    /// It runs before the session's first line, with a step budget of its own, may not ask anything of the game, and counts
+    /// in the session's memory. If the interpreter is lost, the fresh session runs it again.
+    pub fn with_prelude(limits: ScriptLimits, prelude: Arc<str>) -> Self {
+        let mut session = Self::new(limits);
+        session.prelude = Some(prelude);
+        session.unprepared = true;
+        session
     }
 
     pub fn limits(&self) -> &ScriptLimits {
@@ -160,6 +184,7 @@ fn fresh_repl(limits: &ScriptLimits) -> MontyRepl {
         ResourceTracker::new(resource_limits),
         CompileOptions::default(),
     )
+    .with_last_value_binding()
 }
 
 /// The policy every run is under. Clocks and sleeps are pinned (the modules that read them are denied as well, so this is
@@ -193,17 +218,21 @@ enum Request {
 type Answer = Result<Option<ScriptValue>, ScriptError>;
 
 enum Event {
+    Printed(String),
     Ask(Request),
     Finished(Box<Finished>),
 }
 
 struct Finished {
     repl: Option<Box<MontyRepl>>,
+    /// Whether the session still has its prelude to run.
+    unprepared: bool,
     outcome: RunOutcome,
 }
 
 struct Job {
     repl: Box<MontyRepl>,
+    prelude: Option<Arc<str>>,
     code: String,
     settings: RunSettings,
 }
@@ -247,10 +276,11 @@ impl ScriptEngine {
         settings: &RunSettings,
         world: &mut dyn ScriptWorld,
     ) -> RunOutcome {
-        let repl = session
-            .repl
-            .take()
-            .unwrap_or_else(|| Box::new(fresh_repl(&session.limits)));
+        let repl = session.repl.take().unwrap_or_else(|| {
+            session.unprepared = session.prelude.is_some();
+            Box::new(fresh_repl(&session.limits))
+        });
+        let prelude = session.prelude.clone().filter(|_| session.unprepared);
         let worker = self.worker.get_or_insert_with(|| {
             spawn_worker(
                 session.limits.printed_bytes,
@@ -259,6 +289,7 @@ impl ScriptEngine {
         });
         let job = Job {
             repl,
+            prelude,
             code: code.to_owned(),
             settings: settings.clone(),
         };
@@ -268,6 +299,7 @@ impl ScriptEngine {
         }
         loop {
             match worker.events.recv() {
+                Ok(Event::Printed(text)) => world.printed(&text),
                 Ok(Event::Ask(request)) => {
                     let reply = answer(world, request);
                     if worker.answers.send(reply).is_err() {
@@ -277,6 +309,7 @@ impl ScriptEngine {
                 }
                 Ok(Event::Finished(finished)) => {
                     session.repl = finished.repl;
+                    session.unprepared = finished.unprepared;
                     return finished.outcome;
                 }
                 Err(_) => {
@@ -382,7 +415,248 @@ fn classify(error: &MontyException, requests_refused: bool) -> FailureKind {
     }
 }
 
-/// Runs one job to its end, asking the calling thread for what the script needs from the game.
+/// One job on the interpreter's thread: the line, the prelude before it if the session still needs it, and the question
+/// about its value after it, with what they print and ask counted together.
+struct Drive<'channels> {
+    allowances: Allowances,
+    events: &'channels Sender<Event>,
+    answers: &'channels Receiver<Answer>,
+    /// False while the prelude runs, which may ask nothing.
+    may_ask: bool,
+    printed: String,
+    /// How much of it the calling thread has been handed.
+    told: usize,
+    requests: u32,
+}
+
+/// How one snippet ended.
+enum Fed {
+    Value(Box<MontyRepl>, MontyObject),
+    Failed(Box<MontyRepl>, ScriptFailure),
+    /// The calling thread went away: there is nobody to report to.
+    Abandoned,
+}
+
+impl Drive<'_> {
+    /// Feeds one snippet, asking the calling thread for what it needs from the game.
+    fn feed(&mut self, repl: Box<MontyRepl>, code: &str) -> Fed {
+        let allowances = self.allowances;
+        let mut requests_refused = false;
+        let mut progress = repl.feed_start(
+            code,
+            vec![],
+            PrintWriter::CollectString(&mut self.printed, Some(allowances.printed_bytes)),
+        );
+        loop {
+            let current = match progress {
+                Ok(current) => current,
+                Err(failed) => {
+                    let kind = classify(&failed.error, requests_refused);
+                    let failure = ScriptFailure {
+                        kind,
+                        message: summary(&failed.error),
+                    };
+                    return Fed::Failed(Box::new(failed.repl), failure);
+                }
+            };
+            let over_allowance = self.requests >= allowances.game_requests;
+            progress = match current {
+                ReplProgress::Complete { repl, value } => return Fed::Value(Box::new(repl), value),
+                ReplProgress::NameLookup(lookup) if !self.may_ask => {
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    lookup.resume(NameLookupResult::Undefined, print)
+                }
+                ReplProgress::FunctionCall(call) if !self.may_ask => {
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    call.abort(not_while_preparing(), print)
+                }
+                ReplProgress::NameLookup(lookup) if over_allowance => {
+                    requests_refused = true;
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    lookup.abort(too_many_requests(allowances), print)
+                }
+                ReplProgress::FunctionCall(call) if over_allowance => {
+                    requests_refused = true;
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    call.abort(too_many_requests(allowances), print)
+                }
+                ReplProgress::NameLookup(lookup) => {
+                    self.requests += 1;
+                    let request = match lookup.object_id() {
+                        Some(object) => Request::Attribute(id_of(object), lookup.name.clone()),
+                        None => Request::Global(lookup.name.clone()),
+                    };
+                    let result = match ask(self.events, self.answers, request) {
+                        Some(Ok(Some(value))) => NameLookupResult::Value(value.to_monty()),
+                        Some(Ok(None)) => NameLookupResult::Undefined,
+                        Some(Err(error)) => NameLookupResult::Error(exception(error)),
+                        None => return Fed::Abandoned,
+                    };
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    lookup.resume(result, print)
+                }
+                ReplProgress::FunctionCall(function_call) => {
+                    self.requests += 1;
+                    let result = match convert_arguments(&function_call) {
+                        Err(error) => ExtFunctionResult::Error(exception(error)),
+                        Ok((arguments, keywords)) => {
+                            let request = Request::Call(ScriptCall {
+                                receiver: function_call.object_id.map(id_of),
+                                function: function_call.function_name.clone(),
+                                arguments,
+                                keywords,
+                            });
+                            if !self.tell_printed() {
+                                return Fed::Abandoned;
+                            }
+                            match ask(self.events, self.answers, request) {
+                                Some(Ok(value)) => ExtFunctionResult::Return(
+                                    value.unwrap_or(ScriptValue::None).to_monty(),
+                                ),
+                                Some(Err(error)) => ExtFunctionResult::Error(exception(error)),
+                                None => return Fed::Abandoned,
+                            }
+                        }
+                    };
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    function_call.resume(result, print)
+                }
+                ReplProgress::OsCall(call) => {
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    call.abort(
+                        MontyException::new(
+                            ExcType::NotImplementedError,
+                            Some("a script cannot reach the operating system".to_owned()),
+                        ),
+                        print,
+                    )
+                }
+                ReplProgress::ResolveFutures(futures) => {
+                    let print = PrintWriter::CollectString(
+                        &mut self.printed,
+                        Some(allowances.printed_bytes),
+                    );
+                    futures.abort(
+                        MontyException::new(
+                            ExcType::NotImplementedError,
+                            Some("a script cannot wait on futures".to_owned()),
+                        ),
+                        print,
+                    )
+                }
+            };
+        }
+    }
+
+    /// Hands the calling thread what has been printed and not yet handed over. False when it went away.
+    fn tell_printed(&mut self) -> bool {
+        if self.told == self.printed.len() {
+            return true;
+        }
+        let new = self.printed[self.told..].to_owned();
+        self.told = self.printed.len();
+        self.events.send(Event::Printed(new)).is_ok()
+    }
+
+    /// What a value that came of a line shows. Plain data shows as it is; for anything else the session is asked, with
+    /// `_` still naming the value.
+    fn returned(
+        &mut self,
+        mut repl: Box<MontyRepl>,
+        value: &MontyObject,
+        value_through: Option<&str>,
+    ) -> Looked {
+        let is_none = value.type_name() == "NoneType";
+        let plain = from_monty(value.as_ref(), 0).ok();
+        if is_none || plain.is_some() {
+            let returned = shown(value, plain);
+            return Looked::Returned(repl, returned);
+        }
+        let question = match value_through {
+            Some(function) => format!("{function}(_)"),
+            None => "repr(_)".to_owned(),
+        };
+        repl.set_last_value_binding(false);
+        match self.feed(repl, &question) {
+            Fed::Value(mut repl, answer) => {
+                repl.set_last_value_binding(true);
+                let returned = match value_through {
+                    Some(_) => {
+                        let plain = from_monty(answer.as_ref(), 0).ok();
+                        shown(&answer, plain)
+                    }
+                    None => {
+                        let repr = answer.as_ref().as_str().unwrap_or_default().to_owned();
+                        Returned {
+                            text: repr.clone(),
+                            repr,
+                            is_none: false,
+                            value: None,
+                        }
+                    }
+                };
+                Looked::Returned(repl, returned)
+            }
+            Fed::Failed(mut repl, failure) => {
+                repl.set_last_value_binding(true);
+                Looked::Failed(repl, failure)
+            }
+            Fed::Abandoned => Looked::Abandoned,
+        }
+    }
+}
+
+/// How a line ended, its value looked at.
+enum Looked {
+    Returned(Box<MontyRepl>, Returned),
+    Failed(Box<MontyRepl>, ScriptFailure),
+    Abandoned,
+}
+
+/// A value as the interpreter writes it for the host.
+fn shown(value: &MontyObject, plain: Option<ScriptValue>) -> Returned {
+    let repr = value.py_repr();
+    let text = value
+        .as_ref()
+        .as_str()
+        .map_or_else(|| repr.clone(), str::to_owned);
+    Returned {
+        repr,
+        text,
+        is_none: value.type_name() == "NoneType",
+        value: plain,
+    }
+}
+
+fn not_while_preparing() -> MontyException {
+    MontyException::new(
+        ExcType::RuntimeError,
+        Some("a prelude cannot ask anything of the game".to_owned()),
+    )
+}
+
+/// Runs one job to its end.
 fn execute(
     job: Job,
     allowances: Allowances,
@@ -391,125 +665,71 @@ fn execute(
 ) -> Finished {
     let Job {
         mut repl,
+        prelude,
         code,
         settings,
     } = job;
     repl.set_os_policy(pinned_policy(&settings));
-    let steps_before = repl.tracker().steps();
-    let mut printed = String::new();
-    let mut requests: u32 = 0;
-    let mut requests_refused = false;
-
-    let mut progress = repl.feed_start(
-        &code,
-        vec![],
-        PrintWriter::CollectString(&mut printed, Some(allowances.printed_bytes)),
-    );
-    let (repl, result) = loop {
-        let current = match progress {
-            Ok(current) => current,
-            Err(failed) => {
-                let kind = classify(&failed.error, requests_refused);
-                break (
-                    Some(Box::new(failed.repl)),
-                    Err(ScriptFailure {
-                        kind,
-                        message: summary(&failed.error),
-                    }),
-                );
-            }
-        };
-        let print = PrintWriter::CollectString(&mut printed, Some(allowances.printed_bytes));
-        let over_allowance = requests >= allowances.game_requests;
-        progress = match current {
-            ReplProgress::Complete { repl, value } => {
-                let is_none = value.type_name() == "NoneType";
-                let repr = value.py_repr();
-                let text = value
-                    .as_ref()
-                    .as_str()
-                    .map_or_else(|| repr.clone(), str::to_owned);
-                let plain = from_monty(value.as_ref(), 0).ok();
-                break (
-                    Some(Box::new(repl)),
-                    Ok(Returned {
-                        repr,
-                        text,
-                        is_none,
-                        value: plain,
-                    }),
-                );
-            }
-            ReplProgress::NameLookup(lookup) if over_allowance => {
-                requests_refused = true;
-                lookup.abort(too_many_requests(allowances), print)
-            }
-            ReplProgress::FunctionCall(call) if over_allowance => {
-                requests_refused = true;
-                call.abort(too_many_requests(allowances), print)
-            }
-            ReplProgress::NameLookup(lookup) => {
-                requests += 1;
-                let request = match lookup.object_id() {
-                    Some(object) => Request::Attribute(id_of(object), lookup.name.clone()),
-                    None => Request::Global(lookup.name.clone()),
-                };
-                let result = match ask(events, answers, request) {
-                    Some(Ok(Some(value))) => NameLookupResult::Value(value.to_monty()),
-                    Some(Ok(None)) => NameLookupResult::Undefined,
-                    Some(Err(error)) => NameLookupResult::Error(exception(error)),
-                    None => return abandoned(),
-                };
-                lookup.resume(result, print)
-            }
-            ReplProgress::FunctionCall(function_call) => {
-                requests += 1;
-                let result = match convert_arguments(&function_call) {
-                    Err(error) => ExtFunctionResult::Error(exception(error)),
-                    Ok((arguments, keywords)) => {
-                        let request = Request::Call(ScriptCall {
-                            receiver: function_call.object_id.map(id_of),
-                            function: function_call.function_name.clone(),
-                            arguments,
-                            keywords,
-                        });
-                        match ask(events, answers, request) {
-                            Some(Ok(value)) => ExtFunctionResult::Return(
-                                value.unwrap_or(ScriptValue::None).to_monty(),
-                            ),
-                            Some(Err(error)) => ExtFunctionResult::Error(exception(error)),
-                            None => return abandoned(),
-                        }
-                    }
-                };
-                function_call.resume(result, print)
-            }
-            ReplProgress::OsCall(call) => call.abort(
-                MontyException::new(
-                    ExcType::NotImplementedError,
-                    Some("a script cannot reach the operating system".to_owned()),
-                ),
-                print,
-            ),
-            ReplProgress::ResolveFutures(futures) => futures.abort(
-                MontyException::new(
-                    ExcType::NotImplementedError,
-                    Some("a script cannot wait on futures".to_owned()),
-                ),
-                print,
-            ),
-        };
+    let mut drive = Drive {
+        allowances,
+        events,
+        answers,
+        may_ask: true,
+        printed: String::new(),
+        told: 0,
+        requests: 0,
     };
-    let steps = repl.as_ref().map_or(0, |repl| {
-        repl.tracker().steps().saturating_sub(steps_before)
-    });
+    if let Some(prelude) = prelude {
+        drive.may_ask = false;
+        repl = match drive.feed(repl, &prelude) {
+            Fed::Value(repl, _) => repl,
+            Fed::Failed(repl, failure) => {
+                let failure = ScriptFailure {
+                    kind: failure.kind,
+                    message: format!("the session could not be prepared: {}", failure.message),
+                };
+                let steps = 0;
+                return finish(drive, Some(repl), true, Err(failure), steps);
+            }
+            Fed::Abandoned => return abandoned(),
+        };
+        drive.may_ask = true;
+        drive.printed.clear();
+        drive.told = 0;
+    }
+    let steps_before = repl.tracker().steps();
+    let (repl, result) = match drive.feed(repl, &code) {
+        Fed::Value(repl, value) => {
+            match drive.returned(repl, &value, settings.value_through.as_deref()) {
+                Looked::Returned(repl, returned) => (repl, Ok(returned)),
+                Looked::Failed(repl, failure) => (repl, Err(failure)),
+                Looked::Abandoned => return abandoned(),
+            }
+        }
+        Fed::Failed(repl, failure) => (repl, Err(failure)),
+        Fed::Abandoned => return abandoned(),
+    };
+    let steps = repl.tracker().steps().saturating_sub(steps_before);
+    finish(drive, Some(repl), false, result, steps)
+}
+
+fn finish(
+    mut drive: Drive<'_>,
+    repl: Option<Box<MontyRepl>>,
+    unprepared: bool,
+    result: Result<Returned, ScriptFailure>,
+    steps: u64,
+) -> Finished {
+    // (a calling thread that went away hears nothing of this either way)
+    drive.tell_printed();
     Finished {
         repl,
+        unprepared,
         outcome: RunOutcome {
-            printed,
+            printed: drive.printed,
             result,
             steps,
-            game_requests: requests,
+            game_requests: drive.requests,
         },
     }
 }
@@ -528,6 +748,7 @@ fn too_many_requests(allowances: Allowances) -> MontyException {
 fn abandoned() -> Finished {
     Finished {
         repl: None,
+        unprepared: false,
         outcome: lost(),
     }
 }

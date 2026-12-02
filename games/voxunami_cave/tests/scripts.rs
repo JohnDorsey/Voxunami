@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Player, Rig, SEED};
+use plugin_host::PluginHost;
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::plugins::cave_plugins;
 
@@ -88,4 +89,62 @@ fn a_failure_in_code_is_told_to_the_player_and_the_game_goes_on() {
         ["ModuleNotFoundError: No module named 're'"]
     );
     assert_eq!(typed(&mut rig, &mut player, ">6 * 7"), ["42"]);
+}
+
+/// Every command and subcommand Cave has, as the words of its path.
+fn cave_commands() -> Vec<Vec<String>> {
+    let content = CaveContent::new();
+    let world = content.new_overworld_world(SEED);
+    let host = PluginHost::new(cave_plugins(&content), &world).unwrap();
+    host.command_nodes()
+        .iter()
+        .filter(|node| node.typed_as.is_none())
+        .map(|node| node.id.path().to_vec())
+        .collect()
+}
+
+#[test]
+fn every_command_of_cave_can_be_written_as_python() {
+    // (words Python keeps for itself cannot follow a dot)
+    let keywords = [
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
+        "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+        "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
+        "try", "while", "with", "yield",
+    ];
+    let commands = cave_commands();
+    assert!(commands.len() > 30, "{}", commands.len());
+    for path in &commands {
+        for word in path {
+            assert!(!keywords.contains(&word.as_str()), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn every_command_of_cave_is_there_from_code() {
+    let mut rig = rig();
+    let mut player = joined(&mut rig);
+    for path in cave_commands() {
+        let name = format!("commands.{}", path.join("."));
+        assert_eq!(
+            typed(&mut rig, &mut player, &format!(">{name}")),
+            std::slice::from_ref(&name),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_command_of_cave_called_from_code_does_what_the_typed_one_does() {
+    let mut rig = rig();
+    let mut player = joined(&mut rig);
+    let direct = typed(&mut rig, &mut player, "/gamemode creative");
+    typed(&mut rig, &mut player, "/gamemode survival");
+    assert_eq!(
+        typed(&mut rig, &mut player, ">r = commands.gamemode.creative()"),
+        direct
+    );
+    assert_eq!(typed(&mut rig, &mut player, ">r.ok"), ["True"]);
+    assert_eq!(typed(&mut rig, &mut player, ">r.message == ''"), ["False"]);
 }

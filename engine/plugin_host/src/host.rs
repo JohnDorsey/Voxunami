@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use line_language::{Call, CommandValue, Runner as HoleRunner, Sigil};
 use namespaced_id::NamespacedId;
-use protocol::{ClientId, Message, Tick};
+use protocol::{ClientId, Message, PlayerKey, Tick};
+use script_host::{ErrorKind, ObjectId, ScriptCall, ScriptError, ScriptValue, ScriptWorld};
 use server::{Audience, GameLogic, ServerWorld};
 use voxel_grid::ChannelIndex;
 use voxel_space::{GridId, VoxelCoordinate};
@@ -28,7 +29,7 @@ use crate::permission::{Actor, Ops, Permissions, Refusal, Roots, Rules};
 use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
-use crate::scripts::{self, Owner};
+use crate::scripts::{self, Owner, ServerView};
 use crate::spec::Phase;
 
 /// The most events delivered in one tick. A plugin whose handlers send events that make the same
@@ -78,9 +79,14 @@ impl PluginHost {
             let mut registrar = Registrar::new(plugin.id(), world, &mut builder);
             plugin.register(&mut registrar);
         }
+        let registry = finish(builder)?;
+        let mut queue = Queue::default();
+        queue
+            .scripts
+            .set_prelude(scripts::prelude(&all_nodes(&registry)));
         Ok(Self {
-            registry: finish(builder)?,
-            queue: Queue::default(),
+            registry,
+            queue,
             tick: Tick::ZERO,
             prepared: false,
         })
@@ -278,6 +284,8 @@ struct CommandRunner<'host> {
     caller: Caller<'host>,
     /// What the last code that ran gave, as Python shows it, unless it gave nothing.
     shown: Option<String>,
+    /// Whether the whole line is code (`>`); otherwise code runs in a hole, and what it gives fills the hole.
+    line_is_code: bool,
 }
 
 /// Who runs a line.
@@ -343,14 +351,9 @@ fn typed(spec: &CommandSpec, subcommand: &[&str]) -> String {
     typed
 }
 
-impl HoleRunner for CommandRunner<'_> {
-    fn command(&mut self, sigil: Sigil, call: &Call) -> Result<CommandValue, String> {
-        if sigil != Sigil::Server {
-            return Err(
-                "a command of the window can only be run by the window, before the line is sent"
-                    .to_owned(),
-            );
-        }
+impl CommandRunner<'_> {
+    /// Runs one command of the server: checks that the caller may, hands it to its plugin, and delivers what it sent.
+    fn perform(&mut self, call: &Call) -> Result<CommandValue, Fault> {
         let Self {
             registry,
             queue,
@@ -374,11 +377,15 @@ impl HoleRunner for CommandRunner<'_> {
         }
         if call.name == PERM_COMMAND && !registry.commands.is_empty() {
             let spec = perm_command::spec(true);
-            let arguments = spec.parse_items(&call.items)?;
+            let arguments = spec
+                .parse_items(&call.items)
+                .map_err(Fault::bad_arguments)?;
             let subcommand = arguments.subcommand();
             let asked = spec.asked(HELP_PACK, subcommand);
             let permissions = &mut queue.permissions;
-            caller.check_and_remember(permissions, &asked, &typed(&spec, subcommand), now)?;
+            caller
+                .check_and_remember(permissions, &asked, &typed(&spec, subcommand), now)
+                .map_err(Fault::not_permitted)?;
             let nodes = all_nodes(registry);
             for reply in perm_command::run(permissions, &caller.actor, &arguments, &nodes, world)? {
                 caller.tell(world, &reply);
@@ -390,19 +397,26 @@ impl HoleRunner for CommandRunner<'_> {
                 .iter()
                 .map(|spec| spec.listing())
                 .collect();
-            return Err(if usages.is_empty() {
+            return Err(Fault::no_such_command(if usages.is_empty() {
                 "this game has no commands".to_owned()
             } else {
                 format!("unknown command; try {}", usages.join(", "))
-            });
+            }));
         };
-        let arguments = entry.spec.parse_items(&call.items)?;
+        let arguments = entry
+            .spec
+            .parse_items(&call.items)
+            .map_err(Fault::bad_arguments)?;
         let subcommand = arguments.subcommand();
         let asked = typed(&entry.spec, subcommand);
         let node = entry.spec.asked(&entry.pack, subcommand);
-        caller.check_and_remember(&mut queue.permissions, &node, &asked, now)?;
+        caller
+            .check_and_remember(&mut queue.permissions, &node, &asked, now)
+            .map_err(Fault::not_permitted)?;
         let Some(client) = caller.client else {
-            return Err(format!("{asked} needs a player: the console is not one"));
+            return Err(Fault::needs_player(format!(
+                "{asked} needs a player: the console is not one"
+            )));
         };
         let outcome = {
             let mut run = entry
@@ -423,9 +437,221 @@ impl HoleRunner for CommandRunner<'_> {
         };
         drain(registry, queue, world, tick);
         match outcome.failure {
-            Some(message) => Err(message),
+            Some(message) => Err(Fault::from(message)),
             None => Ok(outcome.given.unwrap_or(CommandValue::None)),
         }
+    }
+
+    /// Runs the command that code called by `path` (`ship push`), as a typed line of it would run, and says how it went:
+    /// what it replied is told as it always is, and is also the result's message.
+    fn run_for_code(
+        &mut self,
+        path: &str,
+        positional: &[CommandValue],
+        keywords: &[(String, CommandValue)],
+    ) -> FromCode {
+        let mut words = path.split(' ');
+        let name = words.next().unwrap_or_default();
+        let subcommands: Vec<&str> = words.collect();
+        let registry = self.registry;
+        let spec = match name {
+            HELP_COMMAND if !registry.commands.is_empty() => Some(help_spec()),
+            PERM_COMMAND if !registry.commands.is_empty() => Some(perm_command::spec(true)),
+            _ => registry.commands.get(name).map(|entry| entry.spec.clone()),
+        };
+        let Some(spec) = spec else {
+            return FromCode::failed(Fault::no_such_command(format!(
+                "there is no command {name}"
+            )));
+        };
+        let items = match spec.items_of_call(&subcommands, positional, keywords) {
+            Ok(items) => items,
+            Err(message) => return FromCode::failed(Fault::bad_arguments(message)),
+        };
+        let mark = match self.caller.client {
+            Some(_) => self.world.reply_count(),
+            None => self.caller.console.len(),
+        };
+        let outcome = self.perform(&Call {
+            name: name.to_owned(),
+            items,
+        });
+        match outcome {
+            Ok(value) => {
+                let said: Vec<&str> = match self.caller.client {
+                    Some(client) => self.world.replies_since(mark, client).collect(),
+                    None => self.caller.console[mark..]
+                        .iter()
+                        .map(String::as_str)
+                        .collect(),
+                };
+                FromCode {
+                    value,
+                    message: said.join("\n"),
+                    reason: None,
+                }
+            }
+            Err(fault) => FromCode::failed(fault),
+        }
+    }
+}
+
+/// Why a command did not run to its end: the words, and the identifier a script tells the reasons apart by.
+struct Fault {
+    reason: &'static str,
+    message: String,
+}
+
+impl Fault {
+    fn not_permitted(message: String) -> Self {
+        Self {
+            reason: "engine:not_permitted",
+            message,
+        }
+    }
+
+    fn bad_arguments(message: String) -> Self {
+        Self {
+            reason: "engine:bad_arguments",
+            message,
+        }
+    }
+
+    fn needs_player(message: String) -> Self {
+        Self {
+            reason: "engine:needs_player",
+            message,
+        }
+    }
+
+    fn no_such_command(message: String) -> Self {
+        Self {
+            reason: "engine:no_such_command",
+            message,
+        }
+    }
+}
+
+/// A failure the command itself gave, or any other the host has no more to say about.
+impl From<String> for Fault {
+    fn from(message: String) -> Self {
+        Self {
+            reason: "engine:command_failed",
+            message,
+        }
+    }
+}
+
+/// How a command that code called went: what it gave and said, or why it failed.
+struct FromCode {
+    value: CommandValue,
+    message: String,
+    /// `None` for a success.
+    reason: Option<&'static str>,
+}
+
+impl FromCode {
+    fn failed(fault: Fault) -> Self {
+        Self {
+            value: CommandValue::None,
+            message: fault.message,
+            reason: Some(fault.reason),
+        }
+    }
+}
+
+/// The server, to a line of code that is running: what it reads, what it is heard to print, and the commands it calls.
+struct RunningCode<'line, 'host> {
+    runner: &'line mut CommandRunner<'host>,
+    me: Option<PlayerKey>,
+    commands_called: u32,
+}
+
+impl RunningCode<'_, '_> {
+    fn view(&self) -> ServerView<'_> {
+        ServerView {
+            world: self.runner.world,
+            me: self.me,
+        }
+    }
+
+    /// `_run_command(path, ...)`: runs a command for the script and gives `(ok, value, message, reason)`.
+    fn command_for_script(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
+        let wrong = |message: &str| ScriptError::new(ErrorKind::Type, message);
+        let mut arguments = call.arguments.iter();
+        let Some(ScriptValue::Text(path)) = arguments.next() else {
+            return Err(wrong(
+                "the first argument of a command's function is its path",
+            ));
+        };
+        let plain = |value: &ScriptValue| {
+            scripts::command_value(value)
+                .ok_or_else(|| wrong("a command takes numbers, truths, texts and lists of these"))
+        };
+        let positional = arguments.map(plain).collect::<Result<Vec<_>, _>>()?;
+        let keywords = call
+            .keywords
+            .iter()
+            .map(|(name, value)| Ok((name.clone(), plain(value)?)))
+            .collect::<Result<Vec<_>, ScriptError>>()?;
+        if self.commands_called >= scripts::MAXIMUM_COMMANDS_PER_RUN {
+            return Err(ScriptError::new(
+                ErrorKind::Runtime,
+                format!(
+                    "a run may call at most {} commands",
+                    scripts::MAXIMUM_COMMANDS_PER_RUN
+                ),
+            ));
+        }
+        self.commands_called += 1;
+        let went = self.runner.run_for_code(path, &positional, &keywords);
+        Ok(ScriptValue::Tuple(vec![
+            ScriptValue::Boolean(went.reason.is_none()),
+            scripts::script_value(&went.value),
+            ScriptValue::Text(went.message),
+            went.reason.map_or(ScriptValue::None, ScriptValue::text),
+        ]))
+    }
+}
+
+impl ScriptWorld for RunningCode<'_, '_> {
+    fn global(&mut self, name: &str) -> Result<Option<ScriptValue>, ScriptError> {
+        self.view().global(name)
+    }
+
+    fn attribute(
+        &mut self,
+        object: ObjectId,
+        name: &str,
+    ) -> Result<Option<ScriptValue>, ScriptError> {
+        self.view().attribute(object, name)
+    }
+
+    fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
+        if call.receiver.is_none() && call.function == scripts::RUN_COMMAND_FUNCTION {
+            self.command_for_script(call)
+        } else {
+            self.view().call(&call)
+        }
+    }
+
+    fn printed(&mut self, text: &str) {
+        // (what is handed over is told at once, so that it comes before the replies of what is called next)
+        for line in text.lines() {
+            self.runner.caller.tell(self.runner.world, line);
+        }
+    }
+}
+
+impl HoleRunner for CommandRunner<'_> {
+    fn command(&mut self, sigil: Sigil, call: &Call) -> Result<CommandValue, String> {
+        if sigil != Sigil::Server {
+            return Err(
+                "a command of the window can only be run by the window, before the line is sent"
+                    .to_owned(),
+            );
+        }
+        self.perform(call).map_err(|fault| fault.message)
     }
 
     fn code(&mut self, code: &str) -> Result<CommandValue, String> {
@@ -436,15 +662,20 @@ impl HoleRunner for CommandRunner<'_> {
             &scripts::run_permission().typed(),
             now,
         )?;
-        let owner = match &self.caller.actor {
-            Actor::Console => Owner::Console,
-            Actor::Player { key, .. } => Owner::Player(*key),
+        let (owner, me) = match &self.caller.actor {
+            Actor::Console => (Owner::Console, None),
+            Actor::Player { key, .. } => (Owner::Player(*key), Some(*key)),
         };
-        let ran = self.queue.scripts.run(owner, code, self.world);
-        for line in &ran.printed {
-            self.caller.tell(self.world, line);
-        }
-        let (value, shown) = ran.result?;
+        let mut loan = self.queue.scripts.lend(owner, now)?;
+        let in_a_hole = !self.line_is_code;
+        let mut running = RunningCode {
+            runner: self,
+            me,
+            commands_called: 0,
+        };
+        let gave = loan.run(code, in_a_hole, &mut running);
+        self.queue.scripts.take_back(loan);
+        let (value, shown) = gave?;
         self.shown = shown;
         Ok(value)
     }
@@ -658,6 +889,7 @@ fn run_line(
         tick,
         caller,
         shown: None,
+        line_is_code: sigil == Sigil::Code,
     };
     let value =
         line_language::evaluate(&line, &mut runner).map_err(|failure| failure.to_string())?;

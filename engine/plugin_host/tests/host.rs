@@ -2667,6 +2667,10 @@ mod rules;
 #[path = "host_parts/scripts.rs"]
 mod scripts;
 
+// commands called from code
+#[path = "host_parts/script_commands.rs"]
+mod script_commands;
+
 /// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]
 struct Kept {

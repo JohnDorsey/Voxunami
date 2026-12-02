@@ -2909,3 +2909,15 @@ Not run: Linux, a debug (opt-level 0) build, real timings of a step or of a ques
 **Costs and limits found:** the interpreter counts native work as steps (`'ab' * 10_000_000` is 1.25 million steps, `bytes(10_000_000)` is 2 steps and fails on memory), so which budget a script hits first depends on what it does.
 
 Not run: the game window, Linux, a debug build, a measured cost of a step or of a question to the game inside a tick.
+
+## Scripting phase 5, third piece: commands from code (2026-12-02, branch `scripting-integration`)
+
+`commands.…` runs the server's commands from code, with S14's results (spec "As built (phase 5, third piece)"). **The fork** (pinned at `b2a74a4d`) gained a session option that keeps the last value in `_` (CPython's rule) and a way to switch it off for the host's own questions; the 12 tests are `crates/monty/tests/last_value.rs`, and the fork's `monty`, `monty-types` and `monty-proto` suites passed (1,647 tests) after the first of the two commits.
+
+**Probed first:** the interpreter has `__call__`, `__bool__` and `__str__` on a script's classes (all can raise) and attributes set on instances, but no `__getattr__`, no attributes on functions, and its host view of a returned object ignores `__repr__`; an instance sent back as an input is refused ("sandbox instance no longer exists").
+
+**Found while building:** what a script printed would have come after the replies of commands it called later, since printing was collected for the end; it is now handed over before each call.
+
+**A measurement that misled first:** the first Cave test timed a first line at 903 ms. That was the test rig waiting for terrain; timed per server step, the first `>1` after a join took 2.5 ms (it starts the interpreter's thread), a new session's first line about 1 ms, later lines 0.2 to 0.6 ms, with `commands.level()` among them (dev profile, one run each).
+
+**Tests:** script host 47, 19 new through a server with a stand-in plugin (`tests/host_parts/script_commands.rs`), 3 new through Cave (every command is there from code and none is a Python keyword).

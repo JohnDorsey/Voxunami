@@ -2152,6 +2152,21 @@ impl ServerWorld {
         });
     }
 
+    /// How many answers to commands are waiting to be sent: a mark for [`ServerWorld::replies_since`].
+    pub fn reply_count(&self) -> usize {
+        self.replies.len()
+    }
+
+    /// What has been answered to `client` since there were `mark` answers waiting ([`ServerWorld::reply_count`], earlier in
+    /// the same tick), in order: how the game reads what a command it ran for someone said to them.
+    pub fn replies_since(&self, mark: usize, client: ClientId) -> impl Iterator<Item = &str> {
+        self.replies
+            .iter()
+            .skip(mark)
+            .filter(move |(to, _)| *to == client)
+            .map(|(_, text)| text.as_str())
+    }
+
     /// Queues text for one client as the answer to a command, delivered at the end of this tick.
     /// Text longer than [`MAXIMUM_COMMAND_LENGTH`] bytes is cut short.
     pub fn reply(&mut self, client: ClientId, text: &str) {

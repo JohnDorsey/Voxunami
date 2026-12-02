@@ -62,4 +62,10 @@ pub trait ScriptWorld {
 
     /// A call, which is how a script asks for a list or a thing by name, or asks for a command to be run.
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError>;
+
+    /// What the script printed since the last time this was told: handed over before each [`call`](ScriptWorld::call), so
+    /// that what the game says in answer to the call comes after what the script said before making it, and once more when
+    /// the run ends. The pieces, in order, make up [`RunOutcome::printed`](crate::RunOutcome::printed); a piece need not end
+    /// at the end of a line.
+    fn printed(&mut self, text: &str);
 }

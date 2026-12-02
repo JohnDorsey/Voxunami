@@ -63,6 +63,8 @@ struct StandInWorld {
     asked: Vec<String>,
     /// Whether a player may read another's inventory.
     may_observe_others: bool,
+    /// What was handed over as printed, a piece each, with the calls between them.
+    heard: Vec<String>,
 }
 
 impl ScriptWorld for StandInWorld {
@@ -105,8 +107,13 @@ impl ScriptWorld for StandInWorld {
         })
     }
 
+    fn printed(&mut self, text: &str) {
+        self.heard.push(format!("printed {text:?}"));
+    }
+
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
         self.asked.push(format!("call {}", call.function));
+        self.heard.push(format!("call {}", call.function));
         match (
             call.receiver,
             call.function.as_str(),
@@ -155,6 +162,7 @@ impl Fixture {
             world: StandInWorld::default(),
             settings: RunSettings {
                 random_seed: b"secret|key1|7".to_vec(),
+                value_through: None,
             },
         }
     }
@@ -705,4 +713,132 @@ fn a_session_reports_what_it_holds() {
     let empty = fixture.session.memory_bytes().unwrap();
     fixture.run("big = list(range(5000))");
     assert!(fixture.session.memory_bytes().unwrap() > empty + 10_000);
+}
+
+// === what an object of the script's own shows ===
+
+const SHOWY: &str = "
+class Showy:
+    def __init__(self, n):
+        self.n = n
+    def __repr__(self):
+        return f'<showy {self.n}>'
+    def __str__(self):
+        return f'showy number {self.n}'
+";
+
+#[test]
+fn a_scripts_own_repr_is_what_a_line_shows() {
+    let mut fixture = Fixture::new();
+    fixture.run(SHOWY);
+    assert_eq!(fixture.value("Showy(1)"), "<showy 1>");
+    assert_eq!(fixture.value("[Showy(2), 3]"), "[<showy 2>, 3]");
+    assert_eq!(fixture.value("{'a': Showy(4)}"), "{'a': <showy 4>}");
+}
+
+#[test]
+fn underscore_is_the_last_value_and_asking_about_a_value_leaves_it_so() {
+    let mut fixture = Fixture::new();
+    fixture.run(SHOWY);
+    fixture.run("Showy(7)");
+    assert_eq!(fixture.value("_.n"), "7");
+    fixture.run("Showy(8)");
+    fixture.run("print('nothing new')");
+    assert_eq!(fixture.value("_"), "<showy 8>");
+}
+
+#[test]
+fn a_repr_that_raises_fails_the_line() {
+    let mut fixture = Fixture::new();
+    fixture.run("class Bad:\n    def __repr__(self): raise ValueError('no picture')");
+    let (kind, message) = fixture.failure("Bad()");
+    assert_eq!(
+        (kind, message.as_str()),
+        (FailureKind::Raised, "ValueError: no picture")
+    );
+    assert_eq!(fixture.value("1 + 1"), "2");
+}
+
+#[test]
+fn a_place_that_needs_a_value_says_how_the_session_turns_its_object_into_one() {
+    let mut fixture = Fixture::new();
+    fixture.run(SHOWY);
+    fixture.run("def number_of(thing): return thing.n * 10");
+    fixture.settings.value_through = Some("number_of".to_owned());
+    let returned = fixture.run("Showy(4)").result.unwrap();
+    assert_eq!(returned.value, Some(ScriptValue::Integer(40)));
+    // plain data is not passed through it
+    let returned = fixture.run("5").result.unwrap();
+    assert_eq!(returned.value, Some(ScriptValue::Integer(5)));
+}
+
+#[test]
+fn what_a_script_prints_while_it_is_looked_at_is_collected_too() {
+    let mut fixture = Fixture::new();
+    fixture.run(
+        "class Loud:\n    def __repr__(self):\n        print('looking')\n        return 'loud'",
+    );
+    let outcome = fixture.run("print('making')\nLoud()");
+    assert_eq!(outcome.printed, "making\nlooking\n");
+    assert_eq!(outcome.result.unwrap().repr, "loud");
+}
+
+#[test]
+fn what_is_printed_before_a_call_is_handed_over_before_it() {
+    let mut fixture = Fixture::new();
+    let outcome =
+        fixture.run("print('one')\nprint('two', end='')\nserver.players.all()\nprint('three')");
+    assert_eq!(
+        fixture.world.heard,
+        ["printed \"one\\ntwo\"", "call all", "printed \"three\\n\""]
+    );
+    assert_eq!(outcome.printed, "one\ntwothree\n");
+}
+
+#[test]
+fn the_printing_allowance_is_for_the_whole_run_however_it_is_handed_over() {
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        printed_bytes: 100,
+        ..ScriptLimits::default()
+    });
+    let (kind, _) =
+        fixture.failure("for i in range(50):\n    print('xxxxxxxxxx')\n    server.players.all()");
+    assert_eq!(kind, FailureKind::OutOfMemory);
+}
+
+// === a prelude ===
+
+fn with_prelude(prelude: &str) -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.session = ScriptSession::with_prelude(ScriptLimits::default(), prelude.into());
+    fixture
+}
+
+#[test]
+fn a_prelude_gives_every_session_its_definitions() {
+    let mut fixture = with_prelude("def double(n): return n * 2\nstart = 21");
+    assert_eq!(fixture.value("double(start)"), "42");
+    // once: what the script changed stays
+    fixture.run("start = 1");
+    assert_eq!(fixture.value("double(start)"), "2");
+}
+
+#[test]
+fn a_prelude_is_not_the_scripts_last_value_and_its_steps_are_not_the_lines() {
+    let mut fixture = with_prelude("filler = [n for n in range(2000)]\nlen(filler)");
+    let outcome = fixture.run("1");
+    assert!(outcome.steps < 100, "{}", outcome.steps);
+    let (_, message) = fixture.failure("something_never_defined");
+    assert!(message.starts_with("NameError"), "{message}");
+}
+
+#[test]
+fn a_prelude_cannot_ask_the_game() {
+    let mut fixture = with_prelude("early = server");
+    let (_, message) = fixture.failure("1");
+    assert!(
+        message.starts_with("the session could not be prepared: NameError"),
+        "{message}"
+    );
+    assert!(fixture.world.asked.is_empty(), "{:?}", fixture.world.asked);
 }

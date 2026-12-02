@@ -590,6 +590,81 @@ impl CommandSpec {
         Arguments::from_items(self, items)
     }
 
+    /// The words of a call from code, `commands.ship.push(1, y=2, z=3)`, as the items [`CommandSpec::parse_items`] reads:
+    /// the subcommands of `path`, then a word for each value, each like a hole that is nothing but its value, so that an
+    /// argument takes a value of its kind and refuses any other. A keyword goes by the argument's name; what takes the rest
+    /// of the words takes a list as its words. The error says how the command is called.
+    pub(crate) fn items_of_call(
+        &self,
+        path: &[&str],
+        positional: &[CommandValue],
+        keywords: &[(String, CommandValue)],
+    ) -> Result<Vec<Item>, String> {
+        let mut node = self;
+        let mut shown = self.typed_name();
+        for word in path {
+            node = node
+                .subcommands
+                .iter()
+                .find(|child| child.name == *word)
+                .ok_or_else(|| format!("{shown} has no {word}"))?;
+            shown = format!("{shown} {}", node.name);
+        }
+        let usage = node.usage_typed_as(&shown);
+        let mut items: Vec<Item> = path
+            .iter()
+            .map(|word| Item {
+                text: (*word).to_owned(),
+                has_hole: false,
+                whole: None,
+                first_hole: None,
+            })
+            .collect();
+        let given = |value: &CommandValue| Item {
+            text: value.to_text(),
+            has_hole: true,
+            whole: Some(value.clone()),
+            first_hole: None,
+        };
+        // each keyword's argument, which no positional value has filled
+        let mut named: Vec<Option<&CommandValue>> = vec![None; node.arguments.len()];
+        for (name, value) in keywords {
+            let upper = name.to_uppercase();
+            let Some(position) = node
+                .arguments
+                .iter()
+                .position(|argument| argument.name == name)
+            else {
+                return Err(format!("usage: {usage}; there is no argument {upper}"));
+            };
+            if position < positional.len() || named[position].replace(value).is_some() {
+                return Err(format!("usage: {usage}; {upper} is given twice"));
+            }
+        }
+        items.extend(positional.iter().map(given));
+        let mut missing: Option<&Argument> = None;
+        for (position, argument) in node.arguments.iter().enumerate().skip(positional.len()) {
+            let Some(value) = named[position] else {
+                missing.get_or_insert(argument);
+                continue;
+            };
+            if let Some(missing) = missing {
+                return Err(format!(
+                    "usage: {usage}; {} cannot be given without {}",
+                    argument.name.to_uppercase(),
+                    missing.name.to_uppercase()
+                ));
+            }
+            match value {
+                CommandValue::List(words) if argument.kind == ArgumentKind::Rest => {
+                    items.extend(words.iter().map(given));
+                }
+                value => items.push(given(value)),
+            }
+        }
+        Ok(items)
+    }
+
     /// How the command is typed: `/tp X Y Z`, with optional arguments in brackets; for a command with subcommands every way it can
     /// be typed, divided by commas: `/level, /level list, /level go NAME`.
     pub fn usage(&self) -> String {
@@ -827,9 +902,10 @@ impl<'text> Arguments<'text> {
                 })?
             } else if let Some(given) = &item.whole {
                 typed_value(argument.kind, given, &item.text).ok_or_else(|| {
+                    // (a word with a value and no hole is a value a script called the command with)
                     let hole = item
                         .first_hole
-                        .map_or_else(|| "a hole".to_owned(), |hole| hole.to_string());
+                        .map_or_else(|| "the call".to_owned(), |hole| hole.to_string());
                     format!(
                         "usage: {}; {name} must be {}, and {hole} gave {}",
                         usage,
@@ -1280,10 +1356,25 @@ mod tests {
         let one = CommandSpec::new("c", "").argument(Argument::choice("state", &["on", "off"]));
         let text = |text: &str| CommandValue::Text(text.to_owned());
         assert!(one.parse_items(&[whole(text("on"))]).is_ok());
+        let from_a_hole = |value| Item {
+            first_hole: Some(line_language::HoleName {
+                number: 1,
+                column: 3,
+            }),
+            ..whole(value)
+        };
+        assert!(
+            one.parse_items(&[from_a_hole(text("dim"))])
+                .unwrap_err()
+                .ends_with(
+                    "STATE must be on or off, and hole 1 (at character 3) gave another word"
+                )
+        );
+        // a value with no hole to name is one that code called the command with
         assert!(
             one.parse_items(&[whole(text("dim"))])
                 .unwrap_err()
-                .ends_with("STATE must be on or off, and a hole gave another word")
+                .ends_with("STATE must be on or off, and the call gave another word")
         );
         assert!(one.parse_items(&[whole(CommandValue::Bool(true))]).is_err());
     }

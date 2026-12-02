@@ -7,8 +7,8 @@ publish.workspace = true
 description = "Runs Python lines in the Monty interpreter on behalf of a game: pinned clocks and randomness, a step and memory budget, game objects as read-only handles (scripting-spec.md section 9, scripting-data-review.md)."
 
 [dependencies]
-monty = { git = "https://github.com/JohnDorsey/monty", rev = "30463edc1e9eac111ea9a96972af2bb9bf345956" }
-monty-types = { git = "https://github.com/JohnDorsey/monty", rev = "30463edc1e9eac111ea9a96972af2bb9bf345956" }
+monty = { git = "https://github.com/JohnDorsey/monty", rev = "b2a74a4d2107300524f214eec869b73f7b5865bb" }
+monty-types = { git = "https://github.com/JohnDorsey/monty", rev = "b2a74a4d2107300524f214eec869b73f7b5865bb" }
 
 [lints]
 workspace = true
