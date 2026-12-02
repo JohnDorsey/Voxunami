@@ -1602,6 +1602,12 @@ fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcomm
             ("test:zone.mark".to_owned(), change, false),
             ("test:zone.mark.add".to_owned(), change, true),
             ("test:zone.mark.remove".to_owned(), permission, true),
+            // running code is a permission that no command carries
+            (
+                "engine:script.run".to_owned(),
+                Some(CommandClass::Automation),
+                true
+            ),
         ]
     );
 }
@@ -1927,7 +1933,7 @@ fn a_line_with_a_hole_that_is_not_closed_or_that_the_server_cannot_run_is_answer
     );
     assert_eq!(
         replies[2],
-        "hole 1 (at character 6): code cannot be run yet: scripts are not built"
+        "hole 1 (at character 6): you may not use code: it is for ops"
     );
     assert!(
         replies[3].starts_with("{* and {** at character 6 are kept"),
@@ -2656,6 +2662,10 @@ fn a_value_no_hole_could_take_is_answered_as_a_failure_and_a_bad_request_is_coun
 // groups, rules, bans and the questions about them
 #[path = "host_parts/rules.rs"]
 mod rules;
+
+// code after `>` and in `{>}` holes
+#[path = "host_parts/scripts.rs"]
+mod scripts;
 
 /// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]

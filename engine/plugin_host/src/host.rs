@@ -28,6 +28,7 @@ use crate::permission::{Actor, Ops, Permissions, Refusal, Roots, Rules};
 use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
+use crate::scripts::{self, Owner};
 use crate::spec::Phase;
 
 /// The most events delivered in one tick. A plugin whose handlers send events that make the same
@@ -108,6 +109,13 @@ impl PluginHost {
         self.queue
             .permissions
             .set_ticks_per_second(ticks_per_second);
+        self
+    }
+
+    /// The same, with the secret that the random numbers of scripts come from, which the server keeps and tells nobody. Without it
+    /// one is made at random when the first script draws, and lasts until the server stops.
+    pub fn with_script_secret(mut self, secret: [u8; 32]) -> Self {
+        self.queue.scripts.set_secret(secret);
         self
     }
 
@@ -261,13 +269,15 @@ fn drain(registry: &Registry, queue: &mut Queue, world: &mut ServerWorld, tick: 
 }
 
 /// Runs the commands of a line a player typed, and its `{/}` holes, which are commands too. What the window runs (`{.}` holes)
-/// has run before the line was sent, and code cannot be run yet.
+/// has run before the line was sent; code (`>` and `{>}`) runs on the server, in the owner's session.
 struct CommandRunner<'host> {
     registry: &'host Registry,
     queue: &'host mut Queue,
     world: &'host mut ServerWorld,
     tick: Tick,
     caller: Caller<'host>,
+    /// What the last code that ran gave, as Python shows it, unless it gave nothing.
+    shown: Option<String>,
 }
 
 /// Who runs a line.
@@ -347,6 +357,7 @@ impl HoleRunner for CommandRunner<'_> {
             world,
             tick,
             caller,
+            ..
         } = self;
         let (registry, tick) = (*registry, *tick);
         let now = world.world_tick();
@@ -417,8 +428,25 @@ impl HoleRunner for CommandRunner<'_> {
         }
     }
 
-    fn code(&mut self, _: &str) -> Result<CommandValue, String> {
-        Err("code cannot be run yet: scripts are not built".to_owned())
+    fn code(&mut self, code: &str) -> Result<CommandValue, String> {
+        let now = self.world.world_tick();
+        self.caller.check_and_remember(
+            &mut self.queue.permissions,
+            &scripts::run_permission().asked(),
+            &scripts::run_permission().typed(),
+            now,
+        )?;
+        let owner = match &self.caller.actor {
+            Actor::Console => Owner::Console,
+            Actor::Player { key, .. } => Owner::Player(*key),
+        };
+        let ran = self.queue.scripts.run(owner, code, self.world);
+        for line in &ran.printed {
+            self.caller.tell(self.world, line);
+        }
+        let (value, shown) = ran.result?;
+        self.shown = shown;
+        Ok(value)
     }
 }
 
@@ -436,11 +464,12 @@ fn pack_of<'registry>(registry: &'registry Registry, name: &str) -> &'registry s
         .map_or(HELP_PACK, |entry| entry.pack.as_str())
 }
 
-/// Every command and subcommand there is, the host's own among them.
+/// Every command and subcommand there is, the host's own among them, and the permissions that are no command (running code).
 fn all_nodes(registry: &Registry) -> Vec<CommandNode> {
     command_list(registry)
         .into_iter()
         .flat_map(|spec| spec.nodes(pack_of(registry, spec.name())))
+        .chain(scripts::permission_nodes())
         .collect()
 }
 
@@ -615,18 +644,29 @@ fn run_line(
     caller: Caller<'_>,
     text: &str,
 ) -> Result<CommandValue, String> {
-    // the slash is not needed: a line is a command whatever its first character
+    // the slash is not needed: a line is a command whatever its first character, but `>` is code
     let text = text.trim_start();
-    let text = text.strip_prefix('/').unwrap_or(text);
-    let line = line_language::scan(Sigil::Server, text).map_err(|error| error.to_string())?;
+    let (sigil, text) = match text.strip_prefix('>') {
+        Some(code) => (Sigil::Code, code),
+        None => (Sigil::Server, text.strip_prefix('/').unwrap_or(text)),
+    };
+    let line = line_language::scan(sigil, text).map_err(|error| error.to_string())?;
     let mut runner = CommandRunner {
         registry,
         queue,
         world,
         tick,
         caller,
+        shown: None,
     };
-    line_language::evaluate(&line, &mut runner).map_err(|failure| failure.to_string())
+    let value =
+        line_language::evaluate(&line, &mut runner).map_err(|failure| failure.to_string())?;
+    if sigil == Sigil::Code
+        && let Some(shown) = runner.shown.take()
+    {
+        runner.caller.tell(runner.world, &shown);
+    }
+    Ok(value)
 }
 
 /// The player behind a client, as an actor. `None` for one the world does not know.
@@ -766,6 +806,9 @@ impl GameLogic for PluginHost {
 
     fn client_joined(&mut self, client: ClientId, world: &mut ServerWorld) {
         self.prepare(world);
+        if let Some(key) = world.player_key(client) {
+            self.queue.scripts.joined(client, key);
+        }
         let tick = world.tick();
         emit_and_drain(
             &self.registry,
@@ -780,6 +823,7 @@ impl GameLogic for PluginHost {
         self.prepare(world);
         self.queue.prompts.forget(client);
         self.queue.forms.forget(client);
+        self.queue.scripts.left(client);
         let tick = world.tick();
         emit_and_drain(
             &self.registry,

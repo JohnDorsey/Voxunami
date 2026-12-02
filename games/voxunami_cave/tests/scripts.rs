@@ -1,0 +1,91 @@
+//! Code typed by a player of Cave: a line after `>` goes from the window to the server, is run there as the player and answers in
+//! the player's replies (scripting-spec.md section 9). Every player of the test rig is root, so the permission is not the
+//! point here (`plugin_host`'s tests have it); the way through the window and the network is.
+
+mod common;
+
+use common::{Player, Rig, SEED};
+use voxunami_cave::content::CaveContent;
+use voxunami_cave::plugins::cave_plugins;
+
+fn rig() -> Rig {
+    let content = CaveContent::new();
+    let world = content.new_overworld_world(SEED);
+    let plugins = cave_plugins(&content);
+    Rig::with_plugins(content, world, plugins)
+}
+
+fn joined(rig: &mut Rig) -> Player {
+    let mut player = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
+    rig.settle(&mut [&mut player]);
+    player.take_command_replies();
+    player
+}
+
+/// Sends a line and lets the server answer it.
+fn typed(rig: &mut Rig, player: &mut Player, line: &str) -> Vec<String> {
+    player.send_command_line(line).unwrap();
+    for _ in 0..4 {
+        rig.step();
+        player.advance().unwrap();
+    }
+    rig.settle(&mut [player]);
+    player.take_command_replies()
+}
+
+#[test]
+fn a_line_after_a_greater_than_sign_is_run_by_the_server_as_the_player() {
+    let mut rig = rig();
+    let mut player = joined(&mut rig);
+    assert_eq!(typed(&mut rig, &mut player, ">6 * 7"), ["42"]);
+    assert_eq!(typed(&mut rig, &mut player, ">me.nickname"), ["'player'"]);
+    assert_eq!(typed(&mut rig, &mut player, ">print('seen')"), ["seen"]);
+}
+
+#[test]
+fn what_a_player_defines_is_kept_for_the_next_line() {
+    let mut rig = rig();
+    let mut player = joined(&mut rig);
+    assert_eq!(
+        typed(&mut rig, &mut player, ">count = 3"),
+        Vec::<String>::new()
+    );
+    assert_eq!(typed(&mut rig, &mut player, ">count * count"), ["9"]);
+}
+
+#[test]
+fn a_hole_of_the_window_inside_code_is_filled_in_before_the_line_is_sent() {
+    let mut rig = rig();
+    let mut player = joined(&mut rig);
+    // `.ambient` says a line of text; it reaches the server as a Python string
+    assert_eq!(
+        typed(&mut rig, &mut player, ">'ambient' in {.ambient}"),
+        ["True"]
+    );
+}
+
+#[test]
+fn a_code_hole_in_a_command_of_the_server_gives_its_value() {
+    let mut rig = rig();
+    let mut player = joined(&mut rig);
+    let direct = typed(&mut rig, &mut player, "/gamemode creative");
+    typed(&mut rig, &mut player, "/gamemode survival");
+    let through_code = typed(&mut rig, &mut player, "/gamemode {>'creative'}");
+    assert!(!direct.is_empty());
+    assert_eq!(through_code, direct);
+}
+
+#[test]
+fn a_failure_in_code_is_told_to_the_player_and_the_game_goes_on() {
+    let mut rig = rig();
+    let mut player = joined(&mut rig);
+    assert_eq!(
+        typed(&mut rig, &mut player, ">1 / 0"),
+        ["ZeroDivisionError: division by zero"]
+    );
+    assert_eq!(
+        typed(&mut rig, &mut player, ">import re"),
+        ["ModuleNotFoundError: No module named 're'"]
+    );
+    assert_eq!(typed(&mut rig, &mut player, ">6 * 7"), ["42"]);
+}

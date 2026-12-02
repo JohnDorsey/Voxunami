@@ -26,6 +26,7 @@ mod prompt;
 mod registrar;
 mod registry;
 mod rules;
+mod scripts;
 mod spec;
 
 pub use command::{

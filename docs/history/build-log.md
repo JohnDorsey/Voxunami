@@ -2897,3 +2897,15 @@ The owner answered the data review (`docs/specs/scripting-data-review.md`): all 
 **The crate** `engine/script_host` (36 tests with a stand-in game of two players): sessions, one interpreter thread with 16 MiB, the budget, the pinned policy, handles, errors the script can catch (`PermissionError`, `LookupError`, ...). **Mutation experiments:** removing the denied modules, making objects writable, a constant seed, ignoring the request allowance and removing the recursion cap each make tests fail (the cap by overflowing the stack and killing the test binary). **A 2 MiB stack passes everything** in this profile, a survivor I could not kill (see the spec's "As built (phase 5)"). **A finding:** the other session's figure that 16 MiB covers everything holds only with the recursion limit at 1,000; the stack does not stop a deeply nested value, the limit does.
 
 Not run: Linux, a debug (opt-level 0) build, real timings of a step or of a question to the game, anything through the server.
+
+## Scripting phase 5, second piece: code through the server (2026-12-01, branch `scripting-integration`)
+
+`>` lines and `{>}` holes run on the server (`engine/plugin_host/src/scripts.rs`, `host.rs`), through `script_host`. **24 tests** with a stand-in plugin (`tests/host_parts/scripts.rs`) and **5** through a real Cave server and client (`games/voxunami_cave/tests/scripts.rs`): who may run code, sessions, what a script sees, limits, the random stream, holes.
+
+**Mutation experiments** (7: no permission check, sessions not ended, seed without the owner, seed without the secret, one handle id for every player, `me` wrong for everyone, a `me` for the console). Six were caught at once. **One survived: the seed without the owner.** The test ran two players' lines in different ticks, so the draws differed through the tick alone. The test now puts both lines in one tick; with that it fails under the mutation.
+
+**Found on the way:** the server removes a client from the world *before* it tells the game the client left, so the game cannot ask the world whose connection it was; `Scripts` remembers client to key at the join. My first tests also dropped two of the three clients in a `let (rig, root, ..)` pattern, which disconnected them (the memory note about `_` applies to `..` too).
+
+**Costs and limits found:** the interpreter counts native work as steps (`'ab' * 10_000_000` is 1.25 million steps, `bytes(10_000_000)` is 2 steps and fails on memory), so which budget a script hits first depends on what it does.
+
+Not run: the game window, Linux, a debug build, a measured cost of a step or of a question to the game inside a tick.

@@ -2999,6 +2999,8 @@ dependencies = [
  "namespaced_id",
  "proptest",
  "protocol",
+ "rand_core 0.6.4",
+ "script_host",
  "server",
  "thiserror 2.0.21",
  "transport",

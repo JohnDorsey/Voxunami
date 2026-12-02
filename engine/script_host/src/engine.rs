@@ -98,17 +98,20 @@ pub struct ScriptFailure {
 }
 
 /// What a run gave, as the text a line shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Returned {
     /// `repr` of the value, as a Python prompt shows it.
     pub repr: String,
     /// `str` of the value: a text as it is, anything else as `repr`.
     pub text: String,
     pub is_none: bool,
+    /// The value as plain data, when it is some (a number, a text, a list of these, a handle); `None` for what has no such
+    /// form, such as a dictionary or a function.
+    pub value: Option<ScriptValue>,
 }
 
 /// How one run ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RunOutcome {
     /// What the script printed.
     pub printed: String,
@@ -426,12 +429,14 @@ fn execute(
                     .as_ref()
                     .as_str()
                     .map_or_else(|| repr.clone(), str::to_owned);
+                let plain = from_monty(value.as_ref(), 0).ok();
                 break (
                     Some(Box::new(repl)),
                     Ok(Returned {
                         repr,
                         text,
                         is_none,
+                        value: plain,
                     }),
                 );
             }

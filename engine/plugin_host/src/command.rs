@@ -193,6 +193,8 @@ pub struct CommandNode {
     pub runs: bool,
     /// Whom it is for until an administrator says otherwise.
     pub access: DefaultAccess,
+    /// How it is typed when that is not `/` and its name: code is run by `>`, and its permission is shown as `code`.
+    pub typed_as: Option<&'static str>,
 }
 
 /// What a check of permissions is asked about: one command or subcommand.
@@ -215,6 +217,9 @@ impl CommandNode {
 
     /// The node as a player types it: `/ship push`.
     pub(crate) fn typed(&self) -> String {
+        if let Some(typed_as) = self.typed_as {
+            return typed_as.to_owned();
+        }
         format!("/{}", self.id.path().join(" "))
     }
 }
@@ -437,6 +442,7 @@ impl CommandSpec {
             class,
             runs: self.subcommands.is_empty() || self.runs_alone,
             access,
+            typed_as: None,
         });
         for child in &self.subcommands {
             path.push(child.name);

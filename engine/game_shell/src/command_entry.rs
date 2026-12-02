@@ -6,7 +6,7 @@
 use protocol::MAXIMUM_COMMAND_LENGTH;
 
 /// What a line typed on the command line is, from its first character (after any blanks): `/` a command
-/// for the server, `.` a command for the window, `>` code for the server's interpreter (not built yet),
+/// for the server, `.` a command for the window, `>` code for the server's interpreter,
 /// and anything else, even `{` or a lone `\`, chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line<'text> {

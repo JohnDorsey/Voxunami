@@ -537,7 +537,7 @@ impl Runner for WindowRunner<'_, '_> {
     }
 }
 
-const NO_CODE_YET: &str = "code cannot be run yet: scripts are not built";
+const NO_CODE_YET: &str = "code in a command of the window cannot be run yet: the window would have to ask the server in the middle of the line";
 
 impl ClientHost {
     /// Registers the shell's own client commands, then every plugin's, in order of plugin identifier.

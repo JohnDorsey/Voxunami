@@ -361,16 +361,13 @@ impl<G: GameDefinition> Viewer<G> {
                     self.say(reply, now);
                 }
             }
-            Line::ServerCommand(text) => {
+            // (code runs on the server, so it goes the way a command does, its `{.}` holes filled in first)
+            Line::ServerCommand(text) | Line::Script(text) => {
                 if let Err(error) = self.session.send_command_line(text) {
                     self.say(error, now);
                 }
             }
             Line::Chat(text) => self.session.send_chat(text),
-            Line::Script(_) => self.say(
-                "code after > cannot be run yet: scripts are not built".to_owned(),
-                now,
-            ),
         }
     }
 

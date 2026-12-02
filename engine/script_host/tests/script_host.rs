@@ -200,6 +200,32 @@ fn a_sum_gives_its_value_in_both_spellings() {
 }
 
 #[test]
+fn a_value_comes_back_as_plain_data_when_it_is_some() {
+    let mut fixture = Fixture::new();
+    let value = |fixture: &mut Fixture, code: &str| fixture.run(code).result.unwrap().value;
+    assert_eq!(
+        value(&mut fixture, "40 + 2"),
+        Some(ScriptValue::Integer(42))
+    );
+    assert_eq!(value(&mut fixture, "0.5"), Some(ScriptValue::Float(0.5)));
+    assert_eq!(value(&mut fixture, "'a'"), Some(ScriptValue::text("a")));
+    assert_eq!(
+        value(&mut fixture, "True"),
+        Some(ScriptValue::Boolean(true))
+    );
+    assert_eq!(value(&mut fixture, "None"), Some(ScriptValue::None));
+    assert_eq!(
+        value(&mut fixture, "[1, (2, 'b')]"),
+        Some(ScriptValue::List(vec![
+            ScriptValue::Integer(1),
+            ScriptValue::Tuple(vec![ScriptValue::Integer(2), ScriptValue::text("b")]),
+        ]))
+    );
+    assert_eq!(value(&mut fixture, "{'a': 1}"), None);
+    assert_eq!(value(&mut fixture, "lambda: 1"), None);
+}
+
+#[test]
 fn a_text_is_shown_with_quotes_by_repr_and_without_by_text() {
     let mut fixture = Fixture::new();
     let returned = fixture.run("'ab'").result.unwrap();
