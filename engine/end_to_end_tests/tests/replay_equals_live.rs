@@ -246,7 +246,9 @@ fn the_scenario_exercises_every_kind_of_message() {
             ServerMessage::Packs { .. } | ServerMessage::PackChunk { .. } => {
                 panic!("this scenario has no packs")
             }
-            ServerMessage::PlanetMaterials { .. } => panic!("this scenario has no planet"),
+            ServerMessage::PlanetMaterials { .. } | ServerMessage::MaterialsMet { .. } => {
+                panic!("this scenario has no materials")
+            }
         }
     }
     assert_eq!(challenges, 1, "the server challenged the recorded player");
@@ -334,7 +336,9 @@ const PINNED_RECORDING_LENGTH: usize = 84_925;
 // this recording) and the checksum changed for the version in the welcome. Checked: with the version put back to 13, main's checksum, 74_998_034, came back.
 // A planet's materials told to a client (2026-11-30; protocol 17): only the checksum changed, for the version in the welcome; with the version put back to 16 the
 // old values passed. This session has no planet, so it is told none.
-const PINNED_RECORDING_CHECKSUM: u32 = 3_568_051_698;
+// Materials met away from their planet (2026-12-01; protocol 18): only the checksum changed, for the version in the welcome; with the version put back to 17 the
+// old values passed. This session has no materials, so it is told none.
+const PINNED_RECORDING_CHECKSUM: u32 = 82_769_607;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

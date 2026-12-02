@@ -11,7 +11,7 @@ use std::sync::Arc;
 use namespaced_id::NamespacedId;
 use voxel_grid::{ChannelIndex, Grid};
 
-use crate::private_world::{MaterialOrigin, Secrets};
+use crate::private_world::{MaterialGenerator, MaterialOrigin, Secrets};
 use crate::world::WorldData;
 
 /// A planet whose terrain generator places materials of its own. **A planet is known by its name in the world, which is its terrain generator's in the table**: the
@@ -22,9 +22,22 @@ pub struct PlanetWithSlots {
     pub slots: u32,
 }
 
+/// What a server tells of a material that has visible traits: its id (the name of its block), the generator of materials that made them and that generator's
+/// version, and the traits, in order of their names. Worked out from the secret when the world is opened; not saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DescribedMaterial {
+    pub material: NamespacedId,
+    pub generator: MaterialGenerator,
+    pub traits: Vec<(NamespacedId, i64)>,
+}
+
 /// What a world has of the materials of its planets while it runs.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PlacedMaterials {
+    /// What is told of the material of each block number that has visible traits.
+    described: BTreeMap<u32, DescribedMaterial>,
+    /// The block number of each of them by its id.
+    described_numbers: BTreeMap<NamespacedId, u32>,
     /// The material of each slot of each planet, in order.
     planets: BTreeMap<NamespacedId, Vec<NamespacedId>>,
     /// Where the block of each number comes from, for those that are a planet's.
@@ -103,6 +116,37 @@ impl WorldData {
     /// The materials placed, of each slot of each planet by its name: what a server tells a client that comes near.
     pub fn planet_materials(&self) -> &BTreeMap<NamespacedId, Vec<NamespacedId>> {
         &self.placed.planets
+    }
+
+    /// Keeps what a server is to tell of the material whose block has the number `block`; `block_channel` is the channel that holds blocks.
+    pub fn describe_material(
+        &mut self,
+        block: u32,
+        block_channel: ChannelIndex,
+        described: DescribedMaterial,
+    ) {
+        self.placed.block_channel = Some(block_channel);
+        self.placed
+            .described_numbers
+            .insert(described.material.clone(), block);
+        self.placed.described.insert(block, described);
+    }
+
+    /// What is told of the material whose block has this number, if it is a material with visible traits.
+    pub fn described_material(&self, block: u32) -> Option<&DescribedMaterial> {
+        self.placed.described.get(&block)
+    }
+
+    /// The block number of the material of this id, if it has visible traits.
+    pub fn described_material_number(&self, material: &NamespacedId) -> Option<u32> {
+        self.placed.described_numbers.get(material).copied()
+    }
+
+    /// The channel that holds blocks, if any material of the world has something to be told of it.
+    pub fn described_materials_channel(&self) -> Option<ChannelIndex> {
+        self.placed
+            .block_channel
+            .filter(|_| !self.placed.described.is_empty())
     }
 
     /// Records that a thing of the block of this number was taken, if it is a planet's material (and does nothing if it is not, or the world is without its private

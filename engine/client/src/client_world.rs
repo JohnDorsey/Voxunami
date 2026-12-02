@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use namespaced_id::NamespacedId;
-use protocol::{PROTOCOL_VERSION, RegistryAdditions, ServerMessage, Tick, Welcome};
+use protocol::{PROTOCOL_VERSION, RegistryAdditions, ServerMessage, ShownMaterial, Tick, Welcome};
 use region_octree::BrickCube;
 use voxel_grid::Brick;
 use voxel_grid::Grid;
@@ -46,12 +46,14 @@ pub enum ClientEvent {
         appended: Vec<RegistryAdditions>,
         package: Vec<u8>,
     },
-    /// The server told the materials of a planet (`ServerMessage::PlanetMaterials`): the material of each of its slots. The program finds the number of each
-    /// one's block and says it with [`ClientWorld::place_planet_materials`].
+    /// The server told the materials of a planet (`ServerMessage::PlanetMaterials`): the material of each of its slots, with its visible traits. The program finds
+    /// the number of each one's block and says it with [`ClientWorld::place_planet_materials`].
     PlanetMaterials {
         planet: NamespacedId,
-        materials: Vec<NamespacedId>,
+        materials: Vec<ShownMaterial>,
     },
+    /// The server told the visible traits of materials this client is shown away from their planet (`ServerMessage::MaterialsMet`).
+    MaterialsMet { materials: Vec<ShownMaterial> },
 }
 
 /// What a client asks of the program when the server appends entries to a registry: the numbers the program's own registry gives these entries (its own number for one
@@ -338,8 +340,11 @@ impl ClientWorld {
             ServerMessage::PlanetMaterials { planet, slots, .. } => {
                 Ok(Some(ClientEvent::PlanetMaterials {
                     planet,
-                    materials: slots.into_iter().map(|slot| slot.material).collect(),
+                    materials: slots,
                 }))
+            }
+            ServerMessage::MaterialsMet { materials, .. } => {
+                Ok(Some(ClientEvent::MaterialsMet { materials }))
             }
             // (The packs are no part of the picture of the world: `Client` takes them in as they arrive, and a view that is handed them has nothing to show of them.)
             ServerMessage::Packs { .. } | ServerMessage::PackChunk { .. } => Ok(None),

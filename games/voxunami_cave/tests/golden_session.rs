@@ -428,8 +428,10 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // Seen as predicted, length and saved world; the stream's hash is measured, 18_205_416_422_950_708_265.
 // A planet's materials told to a client (2026-11-30; protocol 17): only the stream's hash changed, for the version in the welcome; with the version put back to 16 the
 // old values passed. This session has no planet, so it is told none.
+// Materials met away from their planet (2026-12-01; protocol 18): only the stream's hash changed, for the version in the welcome; with the version put back to 17 the
+// old values passed. This session has no materials, so it is told none.
 const PINNED: (u64, usize, u64) = (
-    8_199_630_636_735_782_097,
+    16_668_739_485_196_888_815,
     7_228_067,
     10_072_587_723_607_525_272,
 );

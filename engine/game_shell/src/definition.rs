@@ -1,6 +1,6 @@
 //! What a game tells the shell about itself.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Debug;
 
 use block_models::BlockTable;
@@ -17,6 +17,9 @@ use world_view::ViewChannels;
 use crate::client_plugin::ClientPlugin;
 use crate::package_data::PackageData;
 use data_packs::{BodySupport, PackErrors, RawPack};
+
+/// The visible traits a client has been told of materials, by the material's id: each trait's name and value, in order of the names.
+pub type MaterialTraits = BTreeMap<NamespacedId, Vec<(NamespacedId, i64)>>;
 
 /// A game's plugins, as the shell needs them to show and build worlds. Both the server and every
 /// client have one.
@@ -92,9 +95,19 @@ pub trait GameContent: Debug + Send {
         None
     }
 
+    /// The visible traits a material is given, drawn from the world's secret (`docs/specs/procedural-materials-spec.md`, section 2), in order of their names: what
+    /// a server tells the clients it shows the material to. None by default.
+    fn visible_traits(
+        &self,
+        _draws: &secret_derivation::MaterialDraws,
+    ) -> Vec<(NamespacedId, i64)> {
+        Vec::new()
+    }
+
     /// What a program that shows the world does to the package a server sent before it draws with it: draws the pictures of the blocks that
-    /// are drawn from their names (materials), which a server does not send. The default does nothing.
-    fn draw_pictures(&self, _package: &mut PackageData) {}
+    /// are drawn from their names (materials), which a server does not send, with the visible traits it has been told (`traits`, which has only materials
+    /// it has been told of). The default does nothing.
+    fn draw_pictures(&self, _package: &mut PackageData, _traits: &MaterialTraits) {}
 
     /// The packs this content was made with that clients keep as files (`docs/specs/pack-archive-spec.md`): a server made from this content tells its clients of
     /// them and sends the archive of each one that asks. None for a game that takes no packs, or when none was loaded.

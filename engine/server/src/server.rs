@@ -19,7 +19,7 @@ use crate::game_logic::GameLogic;
 use crate::grid_replication::{self, EditedBrick, KnownGrids};
 use crate::interest::{Watch, newly_covered};
 use crate::packs::{PackTransfers, ServedPack};
-use crate::planet_materials::planet_materials_near;
+use crate::planet_materials::{ToldMaterials, materials_met, planet_materials_near};
 use crate::replication::{KnownEntities, ViewCache, entity_messages};
 use crate::server_world::{Audience, OutgoingGameMessage, ServerWorld};
 use crate::ship_settings::ShipSettings;
@@ -78,8 +78,8 @@ enum Phase {
         known_grids: KnownGrids,
         /// The packs it has asked for and is being sent.
         pack_transfers: PackTransfers,
-        /// The planets whose materials it has been told (it is told each once).
-        told_materials: BTreeSet<NamespacedId>,
+        /// What it has been told of materials (it is told each thing once).
+        told_materials: ToldMaterials,
     },
 }
 
@@ -428,6 +428,7 @@ impl Server {
         self.world.edits.clear();
         self.world.outgoing.clear();
         self.world.replies.clear();
+        self.world.shown.clear();
         report
     }
 
@@ -708,7 +709,7 @@ impl Server {
             known_entities: KnownEntities::new(),
             known_grids: KnownGrids::new(),
             pack_transfers: PackTransfers::default(),
-            told_materials: BTreeSet::new(),
+            told_materials: ToldMaterials::default(),
         };
         self.world.add_client(id, key);
         report.joined.push(id);
@@ -1013,6 +1014,16 @@ impl Server {
             }
         }
         messages.push(ServerMessage::TickCompleted { tick });
+        // The traits of the materials these show for the first time come before them.
+        if let Phase::Joined { told_materials, .. } = &mut self
+            .sessions
+            .get_mut(&id)
+            .expect("the session exists")
+            .phase
+        {
+            let met = materials_met(&self.world, id, &messages, told_materials);
+            messages.splice(0..0, met);
+        }
         messages.iter().map(ServerMessage::encode).collect()
     }
 

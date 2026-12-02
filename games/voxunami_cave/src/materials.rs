@@ -6,9 +6,10 @@
 //! right shape makes one, and it has a look and nothing else.
 
 pub mod look;
+pub mod traits;
 
 use block_models::{BlockDefinition, FacePictures};
-use game_shell::PackageData;
+use game_shell::{MaterialTraits, PackageData};
 use namespaced_id::NamespacedId;
 use world_storage::{GeneratorVersion, MaterialGenerator};
 
@@ -127,8 +128,8 @@ pub fn block_definition() -> BlockDefinition {
 
 /// Draws the picture of every material of a package that has none (a pack may give one its own), puts it on every face, and makes the
 /// average of it the material's flat colour, which is what is seen from far off and in the hotbar. A material past the pictures a renderer
-/// holds has the colour alone.
-pub fn draw_pictures(package: &mut PackageData) {
+/// holds has the colour alone. One whose visible traits are in `traits` is drawn with them, and another from its id alone.
+pub fn draw_pictures(package: &mut PackageData, traits: &MaterialTraits) {
     for index in 0..package.blocks.len() {
         let (identifier, definition) = &package.blocks[index];
         let wanted = is_material(identifier)
@@ -139,7 +140,14 @@ pub fn draw_pictures(package: &mut PackageData) {
             continue;
         }
         let identifier = identifier.clone();
-        let tile = look::Look::of(&identifier).picture();
+        let look = look::Look::of(&identifier);
+        let told = traits
+            .get(&identifier)
+            .and_then(|told| traits::VisibleTraits::from_message(told));
+        let tile = match told {
+            Some(told) => look.picture_with(&told),
+            None => look.picture(),
+        };
         let color =
             data_packs::average_color(&[(&tile, 1)]).expect("a material's picture is opaque");
         let place = package.add_picture(tile);

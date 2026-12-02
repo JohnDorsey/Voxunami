@@ -231,3 +231,13 @@ The owner asked for the prototypes, then changed their mind about their being in
 Readings I had to make, each the owner's to overrule: "post-processing of perlin noise output" puts the exponent after the minimum and maximum; "any item" with a typed id means any well-formed id makes a material, against the rule that a server accepts only ids it made, so the command is marked as a development one; "as if mining" gives a block that is there through the same event that breaking it sends.
 
 **The exponent of brightness moved the same day.** Asked whether the exponent should work before the minimum and maximum instead, the owner answered "just for luminosity": I read luminosity as the brightness channel, so brightness changed and hue and saturation stayed. Measured over 20,000 ids, nearly black pictures went from 11.2% to 2.7% and dim ones from 24.8% to 15.6%. **[measured]**
+
+## 14. The visible traits (2026-12-01)
+
+Asked about the gaps before the traits were built: what a colour family is, one roughness or patches, flecks of metal or a metal as a whole, and how a material met away from its planet gets its traits (without which a player rejoining far off would see the blocks on their ship in other colours; a problem found by reading the code). My picks were a named family, one roughness, flecks, and a new message.
+
+The owner answered: a **colour family is a favoured colour in one byte** (1 of 4 brightnesses, 1 of 4 saturations, 1 of 16 hues), the texture adjusted in hue, saturation and lightness until its average colour is in it; **one roughness**; **the whole material a metal or not**, because later they want finer control of flecks and variation across a texture, such as a mottled mixture of two textures chosen by a noise map at each pixel (in `future-goals.md`); and **yes** to the new message.
+
+One reading I made: "brightness" and "H, S, L" taken together as the hue, saturation and lightness of HSL (lightness, not the HSB brightness the generator's noise works in).
+
+**Brightness narrowed a little (the same day).** With the four brightnesses as quarters of the whole range, the darkest looked nearly black and the lightest nearly white. Asked whether to narrow them, the owner: "Yes, but only a little bit." They are now fifths from 10% to 90%.

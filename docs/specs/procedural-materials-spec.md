@@ -1,4 +1,4 @@
-# Procedural materials (decided by the owner, 2026-11-26 to 2026-11-30; secret, private file, records, a prototype texture generator and materials in planet terrain are built, section 10)
+# Procedural materials (decided by the owner, 2026-11-26 to 2026-12-01; secret, private file, records, a prototype texture generator, materials in planet terrain and their visible traits are built, section 10)
 
 What materials made for each planet are, who knows what about them, and what is kept. Sections 1 to 7 are **decided**. Section 8 is what the decisions mean for the engine. Section 9 is **not decided**. How this was reached, with the reasoning and the measurements, is `procedural-materials-discussion.md`; the research on secrets is `seed-secrecy-survey.md`.
 
@@ -15,7 +15,7 @@ A material is a block with a string id. It has **one seed: its id**.
 | Part | What it is | Who has it |
 |---|---|---|
 | **Id** | `my_generator_pack:m` and 32 hexadecimal digits (128 bits) from `keyed_hash(id key, generator, planet and slot)`. The namespace names the generator's pack; the digits mean nothing | public |
-| **Visible traits** | colour family, glow, roughness, metalness, chosen by the property generator | clients that are shown the material |
+| **Visible traits** | colour family, glow, roughness, metalness, chosen by the property generator (below) | clients that are shown the material |
 | **Look** | `texture_generator(id, visible traits)`; the id is the texture's seed | the client draws it |
 | **Properties** | `property_generator(keyed_hash(property key, id), terrain traits)` | the server; a client only on discovery |
 
@@ -24,6 +24,10 @@ A material is a block with a string id. It has **one seed: its id**.
 - The id key and the property key are derived from the **world's secret**, which never reaches a client. Derivation uses **BLAKE3**, never the engine's `mix` or noise, which can be run backwards.
 - **Each property and each visible trait is drawn separately**, by BLAKE3 over the material's derived value and the property's name, never through the engine's noise. Knowing one property then says nothing, through the arithmetic, about the derived value or any other property. What a generator ties together by design stays tied.
 - The look and the properties share only the public id, so a look says nothing about a property beyond what the visible traits are chosen to say. The texture generator only draws, so the server never runs client code to learn a number.
+- **The visible traits** (owner, 2026-12-01):
+  - **Colour family:** a favoured colour in one byte: 1 of 4 brightnesses, 1 of 4 saturations and 1 of 16 hues. No brightness is nearly black or white. The generated texture is adjusted in hue, saturation and lightness so that its **average colour** falls anywhere in the family.
+  - **Roughness:** one value for the whole material.
+  - **Metal:** the whole material is a metal or not. Finer flecks, and textures that mix two others by a noise map, are wished for later (`future-goals.md`).
 - The far colour of a material is the client's own average of the texture it drew. The server sends no colour for it.
 - **No generated material gives light until the owner says otherwise** (2026-11-30). The design keeps room for it: glow stays among the visible traits, and a material's block and pictures can carry light as any block's can.
 
@@ -41,7 +45,7 @@ A material is a block with a string id. It has **one seed: its id**.
 ## 4. What a client is told, and when
 
 - **A planet's material set**, before its ground is drawn: for each slot, the id, the visible traits, the texture generator version that draws it and any look override. The **server** sets the distance at which it goes; a client's view settings do not. It may be sent before the player lands.
-- **A material met away from its planet** (on a ship, in a trade) is sent the same way, for that material alone.
+- **A material met away from its planet** (on a ship, in a trade) is sent the same way, for that material alone, **the first time the server sends the client a block of it** (owner, 2026-12-01), and no planet is named.
 - **A property only when it is discovered**, one material and one property at a time. This is every server's default: density perhaps on picking the material up, conductivity only in a machine that measures it. An operator may choose to send more.
 - The server accepts **only ids it made**. It never takes a material id from a client, an imported build or a command without checking it. The one exception is the development command of section 7, which makes a material of any well-formed id, and which has to be gone or limited before others play.
 
@@ -134,4 +138,11 @@ The right column is **my proposal** only.
   - **On the wire** (protocol 17): `PlanetMaterials`, once, when a client's body is within 16,384 voxels of the planet's solid core (`ServerConfig::material_set_distance`); the client tells its own copy of the generator and makes the planet's meshes again. Recordings hold it.
 - **What I chose, for the owner to overrule:** four slots; the shape, size and number of the deposits; the 16,384 voxels; a planet is known by its terrain generator's name in the world's table; every planet's blocks are made when the world is opened, not when someone first comes near.
 - **Limits:** because the blocks are made at the start, **every player is welcomed with the definition of every planet's materials, and finds them all in their hotbar** (their looks, not which planet each is of; with one planet, as a new world has, that hides nothing). Distant views are drawn without deposits, so they appear as bricks are loaded. A planet from a pack's body with `planet_v1` has none. Planet materials count toward the pictures a client can hold.
-- **Not built:** the command that changes a secret after a leak; a record's finder and name; visible traits; properties; and the server does not yet refuse an id it did not make (the development command makes any).
+- **Visible traits (2026-12-01).**
+  - **Drawn** by the server for every material of a planet's slots and every one with a record, when the world is opened to be run, each on its own from the world's secret (names `voxunami_cave:color_family`, `:metal`, `:roughness`); not saved.
+  - **The byte of a colour family** is brightness (the L of hue, saturation, lightness) in the two highest bits, saturation in the next two, hue in the four lowest. A saturation is a quarter of its range; a brightness is a fifth, from a tenth to nine tenths of the range; a hue is a sixteenth of the circle with its middle at that many sixteenths from red. The average meant is the one the engine gives a block from far off (the mean in linear light). The picture is the id's own, its hues turned and its saturations and lightnesses moved, then its red, green and blue moved in linear light so that the average is exact (`materials/look/family.rs`).
+  - **Roughness** is a byte, 0 a mirror, 255 the roughest; **metal** is yes or no. Both go into the picture's specular companion (LabPBR `_s`), the same at every pixel.
+  - **On the wire** (protocol 18): in `PlanetMaterials` for a planet's set; `MaterialsMet` for a material shown away from it: in a brick or an edit, as a dropped item, or in a distant picture of the world. The client draws the material again when told.
+- **What I chose for the traits, for the owner to overrule:** every colour family, and every roughness, as likely as any other; 1 material in 4 a metal; where in its family an average lands comes from the id, anywhere but the outermost sixteenth at each side; a plain material reflects 4 in 100.
+- **What the traits do not do:** roughness and metal show **only as the sun's glint** (the engine has no reflections), so they make no difference in shade, at night or beyond the distance at which pictures are drawn, and little in most views: in a picture of the ground at noon, rough metal differed from rough plain stone-like material by at most 10 levels of 255, and a smooth surface shows its glint only where the sun mirrors into the eye. A quarter of materials are in the darkest brightness (10% to 30%) and a quarter in the lightest (70% to 90%), where hues are harder to tell apart than between. A material never shown to a client (one only listed in its hotbar, or held in its inventory) is drawn from its id alone, and changes when it is first shown. Another pack's generator would have to give its own looks; nothing yet picks a look by the generator's name and version, which the client is told and does not use.
+- **Not built:** the command that changes a secret after a leak; a record's finder and name; glow (no generated material gives light until the owner says otherwise); properties; and the server does not yet refuse an id it did not make (the development command makes any).

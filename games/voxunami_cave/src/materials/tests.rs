@@ -135,7 +135,7 @@ fn a_client_draws_every_material_on_all_faces_and_takes_the_average_for_its_flat
     let materials = [material(), id(&format!("voxunami_cave:m{:032x}", 5))];
     let sent = package_with(&materials);
     let mut drawn = sent.clone();
-    draw_pictures(&mut drawn);
+    draw_pictures(&mut drawn, &MaterialTraits::new());
     for identifier in &materials {
         let number = drawn.raw_of(identifier).expect("it is listed") as usize;
         let block = drawn.blocks[number].1.as_ref().expect("it is defined");
@@ -160,8 +160,58 @@ fn a_client_draws_every_material_on_all_faces_and_takes_the_average_for_its_flat
     // A table can be made of it, and drawing again changes nothing.
     drawn.block_table().expect("the blocks make a table");
     let mut again = drawn.clone();
-    draw_pictures(&mut again);
+    draw_pictures(&mut again, &MaterialTraits::new());
     assert_eq!(again, drawn);
+}
+
+#[test]
+fn a_material_whose_traits_were_told_is_drawn_with_them_and_another_from_its_id() {
+    let told = material();
+    let untold = id(&format!("voxunami_cave:m{:032x}", 5));
+    let sent = package_with(&[told.clone(), untold.clone()]);
+    let given = traits::VisibleTraits {
+        color_family: traits::ColorFamily::new(2, 3, 9),
+        metal: true,
+        roughness: 30,
+    };
+    let mut drawn = sent.clone();
+    draw_pictures(
+        &mut drawn,
+        &MaterialTraits::from([(told.clone(), given.to_message())]),
+    );
+    let drawn_of = |identifier: &NamespacedId| {
+        let number = drawn.raw_of(identifier).expect("it is listed") as usize;
+        let block = drawn.blocks[number].1.as_ref().expect("it is defined");
+        let place = block.pictures().expect("it is drawn").top;
+        (
+            block.color,
+            &drawn.tile_classes[place.class()][place.layer()],
+        )
+    };
+    let (color, tile) = drawn_of(&told);
+    assert_eq!(*tile, look::Look::of(&told).picture_with(&given));
+    assert_eq!(Some(color), data_packs::average_color(&[(tile, 1)]));
+    assert!(tile.specular().is_some());
+    let (_, plain) = drawn_of(&untold);
+    assert_eq!(*plain, look::Look::of(&untold).picture());
+    // Told while the world is drawn, it is only drawn again: the meshes there are stay.
+    let mut before = sent.clone();
+    draw_pictures(&mut before, &MaterialTraits::new());
+    let (before, after) = (
+        before.block_table().expect("a table"),
+        drawn.block_table().expect("a table"),
+    );
+    assert_ne!(before.palette(), after.palette());
+    assert!(after.keeps_the_meshes_of(&before));
+    // Traits that say nothing this generator can draw leave the id's own picture.
+    let mut other = sent.clone();
+    draw_pictures(
+        &mut other,
+        &MaterialTraits::from([(told.clone(), given.to_message()[..2].to_vec())]),
+    );
+    let mut plain = sent;
+    draw_pictures(&mut plain, &MaterialTraits::new());
+    assert_eq!(other, plain);
 }
 
 #[test]
@@ -171,7 +221,7 @@ fn materials_past_the_pictures_a_renderer_holds_keep_their_colour_and_have_no_pi
         .collect();
     let mut drawn = package_with(&materials);
     let before: usize = drawn.tile_classes.iter().map(Vec::len).sum();
-    draw_pictures(&mut drawn);
+    draw_pictures(&mut drawn, &MaterialTraits::new());
     let pictured = materials
         .iter()
         .filter(|identifier| {

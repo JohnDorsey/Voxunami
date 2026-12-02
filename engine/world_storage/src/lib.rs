@@ -39,7 +39,7 @@ pub use hull::HullBox;
 #[cfg(any(test, feature = "test-support"))]
 pub use moving_grids::RenumberError;
 pub use moving_grids::{GridStore, GridTerrain, GroupCentre, MovingGrid, ParkedGrid, PilotLogout};
-pub use planet_materials::PlanetWithSlots;
+pub use planet_materials::{DescribedMaterial, PlanetWithSlots};
 pub use private_world::{
     Fingerprint, GeneratorVersion, MaterialGenerator, MaterialOrigin, MaterialRecord, PrivateFile,
     PrivateFileError, PrivateWorld, WithoutPrivateFile, private_file_beside,

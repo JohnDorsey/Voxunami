@@ -15,7 +15,7 @@ use player_presence::{
     player_kind,
 };
 use plugin_host::{FormId, Prompt, PromptClosed, UiAction, UiClose, UiResponse, UiShow};
-use protocol::{ClientId, Message};
+use protocol::{ClientId, Message, ShownMaterial};
 use renderer::{Camera, SunOccluder};
 use transport::Connection;
 use voxel_grid::Grid;
@@ -38,7 +38,7 @@ use crate::client_plugin::{
     ClientContext, ClientHost, ClientPlugin, MouseButton, Outgoing, SessionView,
 };
 use crate::coarse_overrides::CoarseOverrides;
-use crate::definition::{CoarseDetail, GameContent, GameDefinition};
+use crate::definition::{CoarseDetail, GameContent, GameDefinition, MaterialTraits};
 use crate::host::{COARSE_WATCH_MARGIN_BRICKS, WATCH_MARGIN_BRICKS};
 use crate::orthographic_cut::{MapPicture, orthographic_cut};
 use crate::pack_check::{PackCheck, differences};
@@ -163,6 +163,10 @@ pub struct Session<C: Connection, G: GameDefinition> {
     package: PackageData,
     /// The same as the server sent it, which is what the check of the packs compares.
     sent_package: PackageData,
+    /// The visible traits the server has told of materials, which their pictures are drawn with.
+    material_traits: MaterialTraits,
+    /// Whether traits were told that the pictures are not yet drawn with.
+    materials_to_redraw: bool,
     block_table: Arc<BlockTable>,
     /// The seed of the world, which the program's content needs to grow its registries (`GameContent::load_context`).
     world_seed: u64,
@@ -301,7 +305,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             PackageData::decode(&welcomed.welcome().package).map_err(PackageError::from)?;
         let (client, _report) = welcomed.finish_with_packs(content.load_context(seed), packs)?;
         let mut package = sent_package.clone();
-        content.draw_pictures(&mut package);
+        content.draw_pictures(&mut package, &MaterialTraits::new());
 
         let join = G::join_message(start.position);
         let client_plugins = G::client_plugins(&content);
@@ -344,6 +348,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             content,
             package,
             sent_package,
+            material_traits: MaterialTraits::new(),
+            materials_to_redraw: false,
             block_table,
             world_seed: seed,
             package_replaced: false,
@@ -927,12 +933,20 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                     self.replace_package(&appended, &package)?;
                 }
                 ClientEvent::PlanetMaterials { planet, materials } => {
-                    self.place_planet_materials(&planet, &materials);
+                    self.learn_materials(&materials);
+                    let ids: Vec<NamespacedId> =
+                        materials.into_iter().map(|shown| shown.material).collect();
+                    self.place_planet_materials(&planet, &ids);
                 }
+                ClientEvent::MaterialsMet { materials } => self.learn_materials(&materials),
             }
         }
         if players_changed {
             self.players = self.players_among_the_entities();
+        }
+        // (Once, however many messages told of materials.)
+        if std::mem::take(&mut self.materials_to_redraw) {
+            self.redraw_materials()?;
         }
         let channels = self.client_host.view(self.view_channels.clone());
         self.terrain.mesher_mut().set_channels(channels.clone());
@@ -1043,6 +1057,27 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         std::mem::take(&mut self.package_replaced)
     }
 
+    /// Keeps the visible traits the server told, to draw the materials with.
+    fn learn_materials(&mut self, materials: &[ShownMaterial]) {
+        for shown in materials {
+            if !shown.traits.is_empty()
+                && self.material_traits.get(&shown.material) != Some(&shown.traits)
+            {
+                self.material_traits
+                    .insert(shown.material.clone(), shown.traits.clone());
+                self.materials_to_redraw = true;
+            }
+        }
+    }
+
+    /// Draws the pictures again, from the package as the server sent it and the traits there are now.
+    fn redraw_materials(&mut self) -> Result<(), ClientError> {
+        let mut package = self.sent_package.clone();
+        self.content
+            .draw_pictures(&mut package, &self.material_traits);
+        self.draw_with(package)
+    }
+
     /// The server told the materials of a planet: this program's copy of the planet's generator is told which blocks to put in its slots, so that the ground made
     /// here is the server's, and what was meshed of the planet is dropped to be made again. Materials whose blocks this program does not have, and a planet it
     /// cannot place them in, are said and left: the ground is drawn without them.
@@ -1101,7 +1136,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         let sent_package = PackageData::decode(bytes)
             .map_err(|error| refuse(format!("the package cannot be read: {error}")))?;
         let mut package = sent_package.clone();
-        self.content.draw_pictures(&mut package);
+        self.content
+            .draw_pictures(&mut package, &self.material_traits);
         if package.block_registry != self.package.block_registry {
             return Err(refuse(format!(
                 "the package is for the block registry {}, and the world's is {}",
@@ -1127,6 +1163,21 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 "the blocks the new package adds are not the ones appended to the registry ({difference} is in one and not the other)"
             )));
         }
+        let ambient_light = package.ambient_light;
+        self.draw_with(package)?;
+        if self.settings.ambient_light == self.settings.default_ambient_light {
+            self.settings.ambient_light = ambient_light;
+        }
+        self.settings.default_ambient_light = ambient_light;
+        self.sent_package = sent_package;
+        self.package_version += 1;
+        Ok(())
+    }
+
+    /// Draws with `package` (a server's, with this program's pictures in it) from now on: the table and the channels the meshes are made with are made from it, and
+    /// the meshes are made again unless it draws every block there was as before. Nothing changes if it cannot be drawn with.
+    fn draw_with(&mut self, package: PackageData) -> Result<(), ClientError> {
+        let refuse = |reason: String| ClientError::PackageReplacement(reason);
         let table = {
             let registries = self.content.registries();
             let numbering = registries
@@ -1148,13 +1199,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .map_err(|error| refuse(error.to_string()))?;
 
         // All of it is good: swap.
-        if self.settings.ambient_light == self.settings.default_ambient_light {
-            self.settings.ambient_light = package.ambient_light;
-        }
-        self.settings.default_ambient_light = package.ambient_light;
         self.package = package;
-        self.sent_package = sent_package;
-        self.package_version += 1;
         let keeps_the_meshes =
             view_channels == self.view_channels && table.keeps_the_meshes_of(&self.block_table);
         self.block_table = Arc::new(table);
