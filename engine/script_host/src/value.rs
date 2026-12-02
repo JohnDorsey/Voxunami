@@ -1,6 +1,9 @@
 //! The values that cross between a script and the game: plain data, and handles to things in the game.
 
-use monty_types::{MontyObject, MontyUuid};
+use monty_types::{
+    MontyObject, MontyUuid,
+    unstable::{self, MontyNode},
+};
 
 /// How many levels of list and tuple a value may nest, going either way. Deeper than this is refused rather than walked,
 /// so a script cannot make the game recurse.
@@ -145,6 +148,47 @@ pub(crate) fn from_monty(
                 ScriptValue::Tuple(converted)
             })
         }
-        other => Err(Refusal::Type(other.to_owned())),
+        other => handle_from_monty(value, depth)?.ok_or_else(|| Refusal::Type(other.to_owned())),
     }
+}
+
+/// A handle the game made, given back by the script: it arrives as it was made. `None` for anything else, an object of a
+/// class of the script's own among them, whatever that class is called: the interpreter says which classes are the host's.
+fn handle_from_monty(
+    value: monty_types::ObjectRef<'_>,
+    depth: usize,
+) -> Result<Option<ScriptValue>, Refusal> {
+    let MontyNode::ClassInstance {
+        class_type,
+        instance_id,
+        attrs,
+    } = unstable::node(value)
+    else {
+        return Ok(None);
+    };
+    let MontyNode::ClassType(class) = unstable::node(unstable::child(value, *class_type)) else {
+        return Ok(None);
+    };
+    if !class.host_defined {
+        return Ok(None);
+    }
+    let mut fixed = Vec::with_capacity(attrs.len());
+    for &(name, attribute) in attrs {
+        let name = unstable::child(value, name)
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        fixed.push((
+            name,
+            from_monty(unstable::child(value, attribute), depth + 1)?,
+        ));
+    }
+    Ok(Some(ScriptValue::Object(ScriptObject {
+        class: ScriptClass {
+            name: class.name.clone(),
+            id: id_of(class.id).0,
+        },
+        id: id_of(*instance_id),
+        fixed,
+    })))
 }

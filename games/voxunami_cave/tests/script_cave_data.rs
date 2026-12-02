@@ -184,3 +184,28 @@ fn what_cave_shows_of_a_player_or_a_ship_is_their_own_business_and_the_mode_is_a
     assert_eq!(seen(Subject::Ship, "pilot"), Seen::ByThoseItConcerns);
     assert_eq!(seen(Subject::Server, "game_mode"), Seen::ByAnyone);
 }
+
+#[test]
+fn help_in_cave_says_what_caves_plugins_declared() {
+    let (mut scene, mut player) = aboard();
+    let me = say(&mut scene, &mut player, ">help(me)");
+    for line in [
+        "a player has:",
+        "  flying: whether they fly rather than walk",
+        "  position_in_level: where they are in the level, aboard anything or not",
+        "  piloting: the ship their keys fly, or None",
+    ] {
+        assert!(me.contains(line), "{line}: {me}");
+    }
+    assert!(!me.contains("needs"), "{me}");
+    let server = say(&mut scene, &mut player, ">help(server)");
+    assert!(
+        server.contains("  game_mode: creative or survival"),
+        "{server}"
+    );
+    let command = say(&mut scene, &mut player, ">help(commands.gamemode.creative)");
+    assert_eq!(
+        command,
+        say(&mut scene, &mut player, "/help gamemode creative")
+    );
+}

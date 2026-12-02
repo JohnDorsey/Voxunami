@@ -2676,6 +2676,10 @@ mod script_commands;
 #[path = "host_parts/script_data.rs"]
 mod script_data;
 
+// `help()` in code
+#[path = "host_parts/script_help.rs"]
+mod script_help;
+
 /// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]
 struct Kept {

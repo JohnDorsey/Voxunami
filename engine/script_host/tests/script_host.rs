@@ -132,6 +132,20 @@ impl ScriptWorld for StandInWorld {
             (Some(ObjectId(PLAYERS)), "all", []) => {
                 Ok(ScriptValue::List(vec![player(1), player(2)]))
             }
+            (Some(ObjectId(PLAYERS)), "which", [ScriptValue::Object(handle)]) => {
+                let shown: Vec<String> = handle
+                    .fixed
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value:?}"))
+                    .collect();
+                Ok(ScriptValue::Text(format!(
+                    "{} {} {} {}",
+                    handle.class.name,
+                    handle.class.id,
+                    handle.id.0,
+                    shown.join(",")
+                )))
+            }
             (Some(ObjectId(PLAYERS)), "count_with", [ScriptValue::List(items)]) => Ok(
                 ScriptValue::Integer(i64::try_from(items.len()).unwrap_or(i64::MAX)),
             ),
@@ -675,6 +689,40 @@ fn a_value_nested_too_deeply_does_not_go_to_the_game() {
         message.starts_with("TypeError") && message.contains("nests"),
         "{message}"
     );
+}
+
+// === handles given back ===
+
+#[test]
+fn a_handle_given_back_to_the_game_is_the_handle_it_gave() {
+    let mut fixture = Fixture::new();
+    assert_eq!(
+        fixture.value("server.players.which(me)"),
+        "'Player 3 101 key=Text(\"key1\")'"
+    );
+    // also one kept from an earlier line, and one inside a list
+    fixture.run("kept = server.players.by_nickname('Blake')");
+    assert!(
+        fixture
+            .value("server.players.which(kept)")
+            .starts_with("'Player 3 102")
+    );
+    assert_eq!(fixture.value("server.players.count_with([me, kept])"), "2");
+}
+
+#[test]
+fn an_object_of_the_scripts_own_is_still_not_given_to_the_game() {
+    let mut fixture = Fixture::new();
+    // not even one that is named as a class of the game is
+    fixture.run("class Player:\n    key = 'key1'");
+    for code in [
+        "server.players.which(Player())",
+        "server.players.which(Player)",
+    ] {
+        let (kind, message) = fixture.failure(code);
+        assert_eq!(kind, FailureKind::Raised, "{code}");
+        assert!(message.starts_with("TypeError"), "{code}: {message}");
+    }
 }
 
 // === randomness ===

@@ -2,8 +2,8 @@
 # (docs/specs/scripting-spec.md S14, docs/specs/scripting-data-review.md D7). The lines that fill `commands` in are
 # written from the command tree when the server starts and follow this text.
 #
-# A name that begins with an underscore is the server's own. `_run_command` is answered by the server, which checks the
-# permission of the one running the script on every call, so reaching for it gains nothing.
+# A name that begins with an underscore is the server's own. `_run_command` and `_describe` are answered by the server,
+# which checks the permission of the one running the script on every command, so reaching for them gains nothing.
 
 
 class CommandResult:
@@ -111,6 +111,62 @@ def _hole_value(value):
             return value.message
         return given
     return str(value)
+
+
+# --- help
+
+_OVERVIEW = [
+    'server: the server and what is in it: help(server)',
+    'me: your own player: help(me)',
+    "commands: the server's commands as functions: help(commands), help(commands.NAME)",
+    'help(thing): what a thing the server gives has',
+]
+
+_SUCCESS = [
+    "a command's success has:",
+    '  ok: True',
+    '  value: what the command gave, or None',
+    '  message: what it said',
+    '  command: the command that was called',
+    '  unwrap(), unwrap_or(default): the value',
+]
+
+_FAILURE = [
+    "a command's failure has:",
+    '  ok: False',
+    '  reason: why, as an identifier such as engine:not_permitted',
+    '  message: why, in words',
+    '  command: the command that was called',
+    '  unwrap_or(default): the default; unwrap(), and using it as a success, raise',
+]
+
+
+def help(*things):
+    """Prints what a thing the server gives a script has: help(), help(me), help(server.ships), help(commands.ship)."""
+    if len(things) > 1:
+        raise TypeError('help() takes one thing')
+    if not things:
+        lines = _OVERVIEW
+    elif isinstance(things[0], _Group):
+        # what a command is and how it is called is what /help says of it
+        ok, value, message, reason = _run_command('help', *things[0]._path.split())
+        if not ok:
+            print(message)
+        return
+    elif isinstance(things[0], CommandSuccess):
+        lines = _SUCCESS
+    elif isinstance(things[0], CommandFailure):
+        lines = _FAILURE
+    else:
+        try:
+            lines = _describe(things[0])
+        except TypeError:
+            lines = [
+                'help() knows what the server gives a script (server, me, commands and what they hold); this is of type '
+                + type(things[0]).__name__
+            ]
+    for line in lines:
+        print(line)
 
 
 commands = _Group('')

@@ -64,6 +64,32 @@ pub(crate) fn permission_nodes() -> Vec<CommandNode> {
 /// The function a script's `commands` calls to have a command run (`commands.py`).
 pub(crate) const RUN_COMMAND_FUNCTION: &str = "_run_command";
 
+/// The function a script's `help()` asks what a handle or an object of three numbers has (`commands.py`).
+pub(crate) const DESCRIBE_FUNCTION: &str = "_describe";
+
+/// What follows a line of `help()` for what the one asking may not read of the thing.
+const NEEDS_TO_OBSERVE: &str = " (needs engine:script.observe_other_players)";
+
+/// The ways of finding things that each of `server`'s collections has, as `help()` says them.
+const PLAYER_WAYS: &[(&str, &str)] = &[
+    ("all()", "every player who is connected"),
+    ("by_nickname(name)", "the player of a nickname"),
+    ("by_key(key)", "the player of a key"),
+];
+const SHIP_WAYS: &[(&str, &str)] = &[
+    ("all()", "every ship"),
+    ("by_number(number)", "the ship of a number"),
+];
+const PLANET_WAYS: &[(&str, &str)] = &[
+    ("all()", "every planet"),
+    ("by_number(number)", "the planet of a number"),
+    ("by_name(name)", "the planet of the generator a name names"),
+];
+const LEVEL_WAYS: &[(&str, &str)] = &[
+    ("all()", "every level"),
+    ("by_name(name)", "the level of a name"),
+];
+
 /// The most commands one line of code may call. The step budget does not see what a command costs the server, so this is
 /// what bounds it.
 pub(crate) const MAXIMUM_COMMANDS_PER_RUN: u32 = 100;
@@ -358,6 +384,77 @@ impl<'world> ServerView<'world> {
         }
         let datum = read(&reading, thing).map_err(missing)?;
         Ok(Some(script_datum(&datum, self.world).map_err(missing)?))
+    }
+
+    /// What `help()` prints of a handle, or of an object of three numbers: its attributes in the words they were declared
+    /// with, those the reader may not read of that thing marked; a collection's ways of finding; what three numbers are.
+    pub(crate) fn describe(&self, value: &ScriptValue) -> Result<Vec<String>, ScriptError> {
+        let unknown = || ScriptError::new(ErrorKind::Type, "help() has nothing to say of that");
+        let ScriptValue::Object(described) = value else {
+            return Err(unknown());
+        };
+        let ways = |collection: &str, ways: &[(&str, &str)]| {
+            std::iter::once(format!("server.{collection} has:"))
+                .chain(ways.iter().map(|(way, does)| format!("  {way}: {does}")))
+                .collect::<Vec<_>>()
+        };
+        let numbers = |what: &str, unit: &str| {
+            vec![format!(
+                "a {what}: .x .y .z in {unit}; it has no arithmetic"
+            )]
+        };
+        Ok(match described.class.id {
+            SERVER_CLASS => {
+                let mut lines = vec!["server has:".to_owned()];
+                for (collection, what) in [
+                    ("players", "the players who are connected"),
+                    ("ships", "the ships"),
+                    ("planets", "the planets"),
+                    ("levels", "the levels"),
+                ] {
+                    lines.push(format!("  {collection}: {what}: help(server.{collection})"));
+                }
+                lines.extend(self.attribute_lines(Subject::Server, Some(Thing::Server)));
+                lines
+            }
+            PLAYERS_CLASS => ways("players", PLAYER_WAYS),
+            SHIPS_CLASS => ways("ships", SHIP_WAYS),
+            PLANETS_CLASS => ways("planets", PLANET_WAYS),
+            LEVELS_CLASS => ways("levels", LEVEL_WAYS),
+            POSITION_CLASS => numbers("position", "voxels"),
+            VELOCITY_CLASS => numbers("velocity", "voxels a second"),
+            SPIN_CLASS => numbers("spin", "radians a second"),
+            class => {
+                let subject = match class {
+                    PLAYER_CLASS => Subject::Player,
+                    SHIP_CLASS => Subject::Ship,
+                    PLANET_CLASS => Subject::Planet,
+                    LEVEL_CLASS => Subject::Level,
+                    _ => return Err(unknown()),
+                };
+                // (a thing that is gone has the attributes of its kind all the same; it is then nobody's own)
+                let thing = self.thing(described.id).ok().flatten();
+                let mut lines = vec![format!("a {} has:", subject.noun())];
+                lines.extend(self.attribute_lines(subject, thing));
+                lines
+            }
+        })
+    }
+
+    /// A line of `help()` for each attribute declared of a kind of thing, in order of name.
+    fn attribute_lines(&self, subject: Subject, thing: Option<Thing>) -> Vec<String> {
+        let reading = self.reading();
+        let own = thing.is_some_and(|thing| reading.concerns(thing));
+        self.registry
+            .script_attributes
+            .iter()
+            .filter(|((of, _), _)| *of == subject)
+            .map(|(_, (attribute, _))| {
+                let readable = attribute.seen == Seen::ByAnyone || self.observes || own;
+                let needs = if readable { "" } else { NEEDS_TO_OBSERVE };
+                format!("  {}: {}{needs}", attribute.name, attribute.summary)
+            })
+            .collect()
     }
 
     /// A call that reads: the ways to find things.

@@ -400,7 +400,7 @@ A line after `>` and a `{>}` hole run on the server, in `plugin_host`, as the pl
 - **Positions, velocities and spins** are objects with `.x .y .z` and no arithmetic (the data review's D4 as the owner answered it).
 - **Who reads what** (D3): anyone who may run code reads the list of players with `key` and `nickname`, ship numbers, everything of planets, level names and their planets, all of themselves and of the ship they are aboard. The rest needs `engine:script.observe_other_players` (a permission that is no command, class read, for ops): without it a read is a `PermissionError` that names it, remembered for `/perm why`, and `level.players` and `level.ships` hold only the reader and their ship.
 - **Reading changes nothing:** a ship in a file keeps only `number`, `level` and position readable and is not brought back; no read generates terrain.
-- **Not yet:** what Cave alone knows (a player's velocity, flying, thrusters, buckled, piloting; a ship's pilot; the game mode), `help()`, a step charge for a read, a measured cost of reading in a loop with many ships.
+- **Not yet** (then): what Cave alone knows and `help()` (both built after, see below), a step charge for a read, a measured cost of reading in a loop with many ships.
 
 ### As built (phase 5, fifth piece: what Cave knows, 2026-12-02)
 
@@ -408,6 +408,16 @@ A line after `>` and a `{>}` hole run on the server, in `plugin_host`, as the pl
 - **A speed says what it is against**, as a place does (my extension of the owner's naming of positions, not asked): the ship's and planet's `velocity` of the fourth piece is now `velocity_in_level`, and a ship also has `velocity_in_planet`. Against a ship or planet it is measured from the speed that grid gives the place one is at, turning included, and said in the grid's own axes. `spin` stays one, in the level's axes.
 - **The server is a kind of thing** a plugin can declare an attribute of (`Subject::Server`); its collections stay the host's.
 - **Open:** `/gamemode` alone, which says the mode, is still for ops, while `server.game_mode` is for anyone who may run code (the data review said the two should be answered the same way).
+
+### As built (phase 5, `help()`, 2026-12-02)
+
+`help()` prints what a script starts with; `help(thing)` prints what a thing the server gives has (data review section 3):
+
+- **A player, ship, planet or level:** a line for every attribute declared of its kind, in order of name, with the words of its declaration (so what a plugin declares is in `help` without more work). One the reader may not read **of that thing** is marked `(needs engine:script.observe_other_players)`: nothing is marked on `me` or the ship one is aboard, or for who may observe. A thing that is gone still lists what its kind has.
+- **`server`** and its collections (`help(server.ships)` lists `all()` and `by_number(number)`), a position, velocity or spin (what unit; no arithmetic), a command's success or failure (its fields).
+- **`help(commands)`** and **`help(commands.ship)`** are `/help` and `/help ship`, said by the server as typed (so a command one may not use is refused in the same words).
+- **Anything else** (a number, a list, an object of the script's own class) says what `help` knows, and names the type. It does not read docstrings.
+- It is a function of the session's prelude. To ask the server what a handle has, a script now **gives the handle back**, which the host did not allow before: `script_host` takes an instance of a class the host made as the handle it was, and still refuses an object of the script's own, whatever its class is called (the interpreter says which classes are the host's). Commands still refuse handles as arguments.
 
 ### 9.2 What the box can type
 

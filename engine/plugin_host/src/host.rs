@@ -681,6 +681,14 @@ impl ScriptWorld for RunningCode<'_, '_> {
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
         if call.receiver.is_none() && call.function == scripts::RUN_COMMAND_FUNCTION {
             self.command_for_script(call)
+        } else if call.receiver.is_none() && call.function == scripts::DESCRIBE_FUNCTION {
+            let [value] = call.arguments.as_slice() else {
+                return Err(ScriptError::new(ErrorKind::Type, "help() takes one thing"));
+            };
+            let lines = self.view().describe(value)?;
+            Ok(ScriptValue::List(
+                lines.into_iter().map(ScriptValue::Text).collect(),
+            ))
         } else {
             self.view().call(&call)
         }

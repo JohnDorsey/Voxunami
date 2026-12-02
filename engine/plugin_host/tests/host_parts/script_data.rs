@@ -20,7 +20,7 @@ fn body_kind() -> EntityKindSpec {
 /// `/make ship|planet X` makes one at (X, 100, 0) in the main level, weighing 500 kg, going 1 voxel a second along x and
 /// turning; `/park N` puts one in a file; `/remove N` removes one; `/board N` puts the caller's body aboard ship N; `/rail N`
 /// puts a planet on a rail that only turns it, a quarter turn round the upright from the start and then hardly at all.
-fn plugin_with_things() -> Box<dyn Plugin> {
+pub(super) fn plugin_with_things() -> Box<dyn Plugin> {
     plugin("test:things", |registrar| {
         registrar.entity_kind(body_kind());
         registrar.script_attribute(
@@ -128,12 +128,12 @@ fn plugin_with_things() -> Box<dyn Plugin> {
     })
 }
 
-fn grid_of_number(number: i64) -> GridId {
+pub(super) fn grid_of_number(number: i64) -> GridId {
     GridId::new(GridId::FIRST_ALLOCATED + u64::try_from(number).unwrap())
 }
 
 /// Root (`player`) and `player_2`, who has been allowed to run code but not to observe other players.
-fn reading() -> (Rig, Client, Client) {
+pub(super) fn reading() -> (Rig, Client, Client) {
     let game = game();
     let world = sample_world(&game);
     let host = PluginHost::new(vec![plugin_with_things()], &world)
@@ -172,12 +172,12 @@ fn reading() -> (Rig, Client, Client) {
     (rig, root, second)
 }
 
-fn run(rig: &mut Rig, client: &mut Client, line: &str) -> Vec<String> {
+pub(super) fn run(rig: &mut Rig, client: &mut Client, line: &str) -> Vec<String> {
     say(rig, client, line)
 }
 
 /// The one line a script line says.
-fn one(rig: &mut Rig, client: &mut Client, line: &str) -> String {
+pub(super) fn one(rig: &mut Rig, client: &mut Client, line: &str) -> String {
     let said = run(rig, client, line);
     assert_eq!(said.len(), 1, "{line}: {said:?}");
     said.into_iter().next().unwrap()
