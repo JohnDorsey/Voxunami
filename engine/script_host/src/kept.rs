@@ -258,8 +258,8 @@ fn read_value(reader: &mut ByteReader<'_>, depth: usize) -> Result<KeptValue, De
     })
 }
 
-/// What one value counts for in a limit on how much is kept, besides the bytes of a text.
-const VALUE_ROOM: usize = 16;
+/// What one value counts for in a limit on how much is kept or copied, besides the bytes of a text.
+pub(crate) const VALUE_ROOM: usize = 16;
 
 impl KeptValue {
     /// What the value counts for in a limit: 16 bytes for it and for each value in it, and the bytes of its texts, as the

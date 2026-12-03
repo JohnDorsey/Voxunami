@@ -698,6 +698,10 @@ impl Loan {
                     "the code asked the server more than {} times in one run and was stopped",
                     limits.game_requests_per_run
                 ),
+                FailureKind::TooMuchCopied => format!(
+                    "the code copied more than {} bytes between itself and the server in one run and was stopped",
+                    limits.copied_bytes_per_run
+                ),
                 FailureKind::Syntax | FailureKind::Raised | FailureKind::InterpreterLost => {
                     failure.message
                 }

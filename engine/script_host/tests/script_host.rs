@@ -7,6 +7,8 @@ use script_host::{
 
 #[path = "script_host_parts/asking_inside.rs"]
 mod asking_inside;
+#[path = "script_host_parts/copying.rs"]
+mod copying;
 #[path = "script_host_parts/keeping.rs"]
 mod keeping;
 #[path = "script_host_parts/offers_and_data.rs"]

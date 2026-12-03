@@ -1,11 +1,11 @@
 //! The values that cross between a script and the game: plain data, and handles to things in the game.
 
 use monty_types::{
-    MontyObject, MontyUuid,
+    CallArgs, MontyObject, MontyUuid,
     unstable::{self, MontyNode},
 };
 
-use crate::kept::KeptValue;
+use crate::kept::{KeptValue, VALUE_ROOM};
 
 /// How many levels of list and tuple a value may nest, going either way. Deeper than this is refused rather than walked,
 /// so a script cannot make the game recurse.
@@ -117,6 +117,26 @@ impl ScriptValue {
         Self::Text(text.to_owned())
     }
 
+    /// What handing the value to a script counts for in [`crate::ScriptLimits::copied_bytes_per_run`].
+    pub(crate) fn room(&self) -> usize {
+        let own = match self {
+            Self::None | Self::Boolean(_) | Self::Integer(_) | Self::Float(_) => 0,
+            // (the object offered is in the session already)
+            Self::Offered(_) => 0,
+            Self::Text(text) => text.len(),
+            Self::List(items) | Self::Tuple(items) => items.iter().map(Self::room).sum(),
+            Self::Object(object) => {
+                let fixed = object.fixed.iter();
+                object.class.name.len()
+                    + fixed
+                        .map(|(name, value)| name.len() + value.room())
+                        .sum::<usize>()
+            }
+            Self::Data(data) => return data.room(),
+        };
+        VALUE_ROOM + own
+    }
+
     pub(crate) fn to_monty(&self) -> MontyObject {
         match self {
             Self::None => MontyObject::none(),
@@ -157,6 +177,29 @@ pub(crate) fn uuid_of(id: u128) -> MontyUuid {
 /// The id the game made, from the interpreter's name for it.
 pub(crate) fn id_of(uuid: MontyUuid) -> ObjectId {
     ObjectId(u128::from_be_bytes(*uuid.as_bytes()))
+}
+
+/// What the arguments of a call count for in [`crate::ScriptLimits::copied_bytes_per_run`], by what the interpreter
+/// wrote out to hand them over: 16 for each argument and for each place in a collection among them, and the bytes of each
+/// text. For values that hold nothing twice this is [`KeptValue::room`]. A collection held in several places is written,
+/// and so counted, once.
+pub(crate) fn arguments_room(arguments: &CallArgs) -> usize {
+    let (graph, positional, keywords) = unstable::call_args_parts(arguments);
+    let mut places = positional.len() + 2 * keywords.len();
+    let mut bytes = 0;
+    for node in graph.nodes() {
+        node.for_each_child(|_| places += 1);
+        bytes += match node {
+            MontyNode::String(text) | MontyNode::Repr(text) | MontyNode::Cycle(text) => text.len(),
+            MontyNode::Bytes(held) => held.len(),
+            MontyNode::BigInt(number) => {
+                usize::try_from(number.bits() / 8 + 1).unwrap_or(usize::MAX)
+            }
+            MontyNode::ClassType(class) => class.name.len(),
+            _ => 0,
+        };
+    }
+    places.saturating_mul(VALUE_ROOM).saturating_add(bytes)
 }
 
 /// Why a value from a script could not be taken.

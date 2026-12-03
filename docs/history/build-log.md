@@ -2981,3 +2981,18 @@ The rest of phase 6, as the owner approved it (`docs/specs/scripting-sharing-rev
 **Measured** (release, Windows, the test server, over a line that costs about 130 us with its server step): `get()` of a 64 KiB value (4,000 numbers) +0.45 ms; **1,000 such reads in one line 0.40 s**, 1,000 writes 0.22 s (a run may ask 2,000 times, and the step budget does not see the copying); a session that holds 100 variables in its names +0.6 ms a line, 900 names +6 ms (about 7 us a name: the statement for each is asked of the prelude after every run).
 
 **Tests:** store 20, script host 10 (`script_host_parts/offers_and_data.rs`), through the server 24 (`host_parts/script_shared*.rs`). The new command is one more in every list of commands: the pinned lists were updated and the Cave recording repinned (46 bytes, cause checked, `golden_session.rs`). The whole workspace after: 5,018 passed, 8 ignored; clippy and the documentation build clean. Windows only.
+
+## Scripting: a bound on what a run copies (2026-12-03, branch `scripting-integration`)
+
+Taken up after the shared variables: reads and writes of them were not charged to the step budget. Spec "As built (phase 6, a bound on what a run copies)".
+
+- **Found while measuring** (release, Windows, a stand-in game): not only shared data. The arguments of every call were written out of the interpreter at no charge, also when the host then refused them as too large: a 400,000-number argument cost 15 ms a call, and a run may ask 2,000 times (about 30 s, computed from the per-call figure).
+- **Built in `script_host`:** `ScriptLimits::copied_bytes_per_run`, 4 MiB, counted in both directions; `FailureKind::TooMuchCopied`.
+- **After** (release, Windows, a stand-in game), lines that copy until they are stopped: 4,000-number values read 26 ms, written 20 ms; 4,000 empty dictionaries read 44 ms; 4,500 empty lists written 42 ms; one 64 KiB text read 3.6 ms; the one write of 400,000 numbers 16 ms. A step budget used up costs 3 to 34 ms, by what the steps do.
+- **Cost by the byte counted** is about 5 to 10 ns for ordinary shapes of answer, about 14 ns for handles of the game; values made to be slow for the interpreter to rebuild can cost much more.
+- **A test passed while its line failed:** the first boundary tests did not look at the line's result, which hid that an answer of `None` was counted, so that a write could be made and the run stopped after it. `None` answers count nothing now, and those tests assert the result.
+
+**Broken on purpose,** 16 ways: four went unnoticed (keyword names, answered texts and lists, what a handle carries), each now pinned to the byte.
+
+**Tests:** script host 14 (`script_host_parts/copying.rs`), through the server 2 (`host_parts/script_shared.rs`). Windows only.
+

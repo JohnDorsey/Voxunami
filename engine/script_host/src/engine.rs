@@ -21,7 +21,10 @@ use monty_types::{
 use self::keeping::Surroundings;
 use crate::{
     kept::{KeptSession, NotRestored},
-    value::{Allowance, ObjectId, Refusal, ScriptValue, data_from_monty, from_monty, id_of},
+    value::{
+        Allowance, ObjectId, Refusal, ScriptValue, arguments_room, data_from_monty, from_monty,
+        id_of,
+    },
     world::{ErrorKind, ScriptCall, ScriptError, ScriptWorld},
 };
 
@@ -58,6 +61,9 @@ pub struct ScriptLimits {
     pub game_requests_per_run: u32,
     /// What a run may print.
     pub printed_bytes: usize,
+    /// What a run may copy between the script and the game, in the arguments it gives and the answers it gets, counted
+    /// as [`KeptValue::room`](crate::KeptValue::room) counts. The steps do not see this work.
+    pub copied_bytes_per_run: usize,
     /// What a session's record may hold of values, and as much again of statements ([`ScriptSession::kept`]). Nought
     /// keeps no record.
     pub kept_bytes: usize,
@@ -71,6 +77,7 @@ impl Default for ScriptLimits {
             recursion_depth: MAXIMUM_RECURSION_DEPTH,
             game_requests_per_run: 2_000,
             printed_bytes: 16 * 1024,
+            copied_bytes_per_run: 4 * 1024 * 1024,
             kept_bytes: 256 * 1024,
         }
     }
@@ -103,6 +110,8 @@ pub enum FailureKind {
     OutOfMemory,
     /// The run asked the game more than its allowance.
     TooManyGameRequests,
+    /// The run copied more between itself and the game than its allowance.
+    TooMuchCopied,
     /// The interpreter stopped without an answer. The session is empty again.
     InterpreterLost,
 }
@@ -433,6 +442,7 @@ fn answer(world: &mut dyn ScriptWorld, request: Request) -> Answer {
 struct Allowances {
     printed_bytes: usize,
     game_requests: u32,
+    copied_bytes: usize,
 }
 
 fn spawn_worker() -> Worker {
@@ -485,9 +495,9 @@ fn summary(error: &MontyException) -> String {
         .to_owned()
 }
 
-fn classify(error: &MontyException, requests_refused: bool) -> FailureKind {
-    if requests_refused {
-        return FailureKind::TooManyGameRequests;
+fn classify(error: &MontyException, stopped_for: Option<FailureKind>) -> FailureKind {
+    if let Some(kind) = stopped_for {
+        return kind;
     }
     if summary(error).contains("step limit exceeded") {
         return FailureKind::OutOfSteps;
@@ -519,8 +529,10 @@ struct Ledger {
     /// How much of what the job printed the calling thread has been handed.
     told: usize,
     requests: u32,
-    /// Whether the snippet at hand was stopped for asking too often.
-    refused: bool,
+    /// What the job has copied between the script and the game.
+    copied: usize,
+    /// Why the host ended the snippet at hand, if it did.
+    stopped_for: Option<FailureKind>,
     /// Whether the calling thread went away: there is nobody to answer or to report to.
     abandoned: bool,
     /// What the prelude offers, by name.
@@ -537,10 +549,21 @@ impl Questions {
     /// Counts one more question, or says why the snippet ends here.
     fn count(&self, ledger: &mut Ledger) -> Result<(), MontyException> {
         if ledger.requests >= self.allowances.game_requests {
-            ledger.refused = true;
+            ledger.stopped_for = Some(FailureKind::TooManyGameRequests);
             return Err(too_many_requests(self.allowances));
         }
         ledger.requests += 1;
+        Ok(())
+    }
+
+    /// Counts `room` more as copied between the script and the game, or says why the snippet ends here.
+    fn copy(&self, room: usize) -> Result<(), MontyException> {
+        let mut ledger = self.ledger();
+        ledger.copied = ledger.copied.saturating_add(room);
+        if ledger.copied > self.allowances.copied_bytes {
+            ledger.stopped_for = Some(FailureKind::TooMuchCopied);
+            return Err(too_much_copied(self.allowances));
+        }
         Ok(())
     }
 
@@ -556,6 +579,15 @@ impl Questions {
                 Some("there is nobody left to answer".to_owned()),
             )
         })
+    }
+
+    /// Counts an answer of the game's as copied. `None` is nothing to copy, so a call that gives nothing back is
+    /// either not made or the run goes on.
+    fn copy_answer(&self, answer: &ScriptValue) -> Result<(), MontyException> {
+        match answer {
+            ScriptValue::None => Ok(()),
+            answer => self.copy(answer.room()),
+        }
     }
 
     /// A name the interpreter does not know, or an attribute of a thing of the game. The error ends the snippet.
@@ -577,6 +609,7 @@ impl Questions {
         };
         Ok(match self.put(request)? {
             Ok(Some(value)) => {
+                self.copy_answer(&value)?;
                 if object.is_none() {
                     self.ledger().answered.push(name.to_owned());
                 }
@@ -605,6 +638,8 @@ impl Questions {
             }
             self.count(&mut ledger)?;
         }
+        // (the interpreter has written the arguments out already, whatever becomes of them)
+        self.copy(arguments_room(arguments))?;
         let as_data = receiver.is_none() && self.data_functions.contains(function);
         let (arguments, keywords) = match convert_arguments(arguments, as_data) {
             Ok(converted) => converted,
@@ -620,10 +655,14 @@ impl Questions {
             keywords,
         });
         Ok(match self.put(request)? {
-            Ok(value) => match self.for_the_script(&value.unwrap_or(ScriptValue::None)) {
-                Ok(value) => ExtFunctionResult::Return(value),
-                Err(error) => ExtFunctionResult::Error(exception(error)),
-            },
+            Ok(value) => {
+                let value = value.unwrap_or(ScriptValue::None);
+                self.copy_answer(&value)?;
+                match self.for_the_script(&value) {
+                    Ok(value) => ExtFunctionResult::Return(value),
+                    Err(error) => ExtFunctionResult::Error(exception(error)),
+                }
+            }
             Err(error) => ExtFunctionResult::Error(exception(error)),
         })
     }
@@ -711,7 +750,7 @@ impl Drive {
     ) -> Fed {
         let questions = Arc::clone(&self.questions);
         let printed_bytes = questions.allowances.printed_bytes;
-        questions.ledger().refused = false;
+        questions.ledger().stopped_for = None;
         macro_rules! writer {
             () => {
                 PrintWriter::CollectString(&mut self.printed, Some(printed_bytes))
@@ -725,7 +764,7 @@ impl Drive {
             let current = match progress {
                 Ok(current) => current,
                 Err(failed) => {
-                    let kind = classify(&failed.error, questions.ledger().refused);
+                    let kind = classify(&failed.error, questions.ledger().stopped_for);
                     let failure = ScriptFailure {
                         kind,
                         message: summary(&failed.error),
@@ -887,6 +926,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         allowances: Allowances {
             printed_bytes: limits.printed_bytes,
             game_requests: limits.game_requests_per_run,
+            copied_bytes: limits.copied_bytes_per_run,
         },
         events: events.clone(),
         answers: Arc::clone(answers),
@@ -1023,6 +1063,16 @@ fn too_many_requests(allowances: Allowances) -> MontyException {
         Some(format!(
             "this run asked the game more than {} times",
             allowances.game_requests
+        )),
+    )
+}
+
+fn too_much_copied(allowances: Allowances) -> MontyException {
+    MontyException::new(
+        ExcType::RuntimeError,
+        Some(format!(
+            "this run copied more than {} bytes between the script and the game",
+            allowances.copied_bytes
         )),
     )
 }

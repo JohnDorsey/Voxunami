@@ -341,3 +341,75 @@ fn help_says_what_there_is() {
         );
     }
 }
+
+/// Reading a shared variable copies it, which the step budget does not see: a run has a bound of its own on what it
+/// copies between itself and the server (a line that read a large one 1,000 times held the server for 0.4 s).
+#[test]
+fn a_run_cannot_go_on_copying_large_shared_variables() {
+    let (mut rig, mut root, _second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">large = server.shared_variables.create('large', [0] * 4000)",
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">for i in range(60):
+    large.get()
+'read'"
+        ),
+        "'read'"
+    );
+    quietly(&mut rig, &mut root, ">reads = 0");
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">while reads < 1000:
+    large.get()
+    reads += 1"
+        ),
+        "the code copied more than 4194304 bytes between itself and the server in one run and was stopped"
+    );
+    // (64,016 bytes a read: sixty-five fit)
+    assert_eq!(one(&mut rig, &mut root, ">reads"), "65");
+    // a write is copied on the way in, and the one that does not fit is not made
+    quietly(
+        &mut rig,
+        &mut root,
+        ">writes = 0
+full = [1] * 4000",
+    );
+    let said = one(
+        &mut rig,
+        &mut root,
+        ">while writes < 1000:
+    large.set(full + [writes])
+    writes += 1",
+    );
+    assert!(said.starts_with("the code copied more than"), "{said}");
+    assert_eq!(
+        one(&mut rig, &mut root, ">large.get()[-1] == writes - 1"),
+        "True"
+    );
+}
+
+/// Small values, which is what scripts mostly share, are nowhere near the bound: a run runs out of questions first.
+#[test]
+fn small_shared_variables_are_read_and_written_as_often_as_a_run_may_ask() {
+    let (mut rig, mut root, _second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">score = server.shared_variables.create('score', 0)",
+    );
+    quietly(
+        &mut rig,
+        &mut root,
+        ">for i in range(999):
+    score.set(score.get() + 1)",
+    );
+    assert_eq!(one(&mut rig, &mut root, ">score.get()"), "999");
+}
