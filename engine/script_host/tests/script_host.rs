@@ -691,6 +691,92 @@ fn a_value_nested_too_deeply_does_not_go_to_the_game() {
     );
 }
 
+// === a value that repeats itself ===
+//
+// A few lines make a value that holds one list (or text) over and over. In the interpreter that costs almost nothing, but a
+// host that copied it out would build every repetition: found 2026-12-02, `[s] * 1000` of a 100 kB text made 100 MB for 2
+// steps, and a list nested once more would have taken all of the server's memory.
+
+const A_MILLION_ITEMS: &str = "x = [0] * 100\ny = [x] * 100\nz = [y] * 100";
+const A_HUNDRED_MEGABYTES: &str = "s = 'x' * 100000\nmany = [s] * 1000";
+
+#[test]
+fn a_value_that_repeats_itself_is_not_copied_out() {
+    for (setup, code) in [(A_MILLION_ITEMS, "z"), (A_HUNDRED_MEGABYTES, "many")] {
+        let mut fixture = Fixture::new();
+        fixture.run(setup);
+        // the session is asked for the text instead, under its own budget, which ends it or gives it
+        match fixture.run(code).result {
+            Ok(returned) => assert_eq!(returned.value, None, "{code}"),
+            Err(failure) => assert!(
+                matches!(
+                    failure.kind,
+                    FailureKind::OutOfSteps | FailureKind::OutOfMemory
+                ),
+                "{code}: {failure:?}"
+            ),
+        }
+        // and the session goes on
+        assert_eq!(fixture.value("1 + 1"), "2");
+    }
+}
+
+#[test]
+fn a_value_of_thousands_of_items_still_crosses() {
+    let mut fixture = Fixture::new();
+    let returned = fixture.run("[0] * 9000").result.unwrap();
+    assert!(
+        matches!(&returned.value, Some(ScriptValue::List(items)) if items.len() == 9000),
+        "{:?}",
+        returned.value.map(|_| "something else")
+    );
+    let returned = fixture.run("[0] * 11000").result.unwrap();
+    assert_eq!(returned.value, None);
+    assert!(returned.repr.starts_with("[0, 0,"));
+    let returned = fixture.run("'x' * 1000000").result.unwrap();
+    assert!(returned.value.is_some());
+    let returned = fixture.run("'x' * 1100000").result.unwrap();
+    assert_eq!(returned.value, None);
+}
+
+#[test]
+fn a_value_that_repeats_itself_is_not_given_to_a_call() {
+    for (setup, code) in [
+        (A_MILLION_ITEMS, "server.players.count_with(z)"),
+        (A_HUNDRED_MEGABYTES, "server.players.count_with(many)"),
+        // each argument within bounds, all of them together not
+        ("x = [0] * 4000", "server.players.which(x, x, x)"),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.run(setup);
+        let (kind, message) = fixture.failure(code);
+        assert_eq!(kind, FailureKind::Raised, "{code}: {message}");
+        assert!(
+            message.starts_with("TypeError") && message.contains("too large"),
+            "{code}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_value_that_repeats_itself_is_not_copied_out_of_the_function_values_are_asked_through() {
+    let mut fixture = Fixture::new();
+    fixture.run(A_MILLION_ITEMS);
+    fixture.run("class Box:\n    pass");
+    fixture.run("def opened(box):\n    return z");
+    fixture.settings.value_through = Some("opened".to_owned());
+    match fixture.run("Box()").result {
+        Ok(returned) => assert_eq!(returned.value, None),
+        Err(failure) => assert!(
+            matches!(
+                failure.kind,
+                FailureKind::OutOfSteps | FailureKind::OutOfMemory
+            ),
+            "{failure:?}"
+        ),
+    }
+}
+
 // === handles given back ===
 
 #[test]

@@ -19,5 +19,8 @@ pub use engine::{
     DENIED_MODULES, FailureKind, INTERPRETER_STACK_BYTES, MAXIMUM_RECURSION_DEPTH, Returned,
     RunOutcome, RunSettings, ScriptEngine, ScriptFailure, ScriptLimits, ScriptSession,
 };
-pub use value::{MAXIMUM_VALUE_DEPTH, ObjectId, ScriptClass, ScriptObject, ScriptValue};
+pub use value::{
+    MAXIMUM_VALUE_DEPTH, MAXIMUM_VALUE_ITEMS, MAXIMUM_VALUE_TEXT_BYTES, ObjectId, ScriptClass,
+    ScriptObject, ScriptValue,
+};
 pub use world::{ErrorKind, ScriptCall, ScriptError, ScriptWorld};

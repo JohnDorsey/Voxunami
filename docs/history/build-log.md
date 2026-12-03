@@ -2941,3 +2941,7 @@ Two things the owner asked for: a planet on no rail now counts as the planet som
 `help()` and `help(thing)` (spec "As built (phase 5, `help()`)"). It prints the words each declaration already carried. To make it, a script can give a handle back to the game; `script_host` recognises its own classes through the fork's `unstable` view of a value, so a script's class named `Player` is not taken for the game's.
 
 **Tests:** 2 more of the script host (handles given back; a script's own class refused), 12 through the stand-in server (`tests/host_parts/script_help.rs`), 1 through Cave. Five deliberate breakages, all caught.
+
+## Scripting: what a value may cost to copy out (2026-12-02, branch `scripting-integration`)
+
+A bug of phase 5, found while probing for phase 6: the host copied a script's value out of the interpreter without bound. A list that holds one text or list over and over is a few steps and little memory in the interpreter, and a copy builds every repetition: a thousand references to one 100 kB text made 100 MB on the server for 2 steps (measured, dev profile), and one more level of nesting would have taken all of its memory. It needed the permission to run code (ops by default). Now a crossing copies at most 10,000 values and 1 MiB of text; more is asked of the session as `repr`, or refused as an argument. Four regression tests, which failed before.

@@ -16,7 +16,7 @@ use monty_types::{
 };
 
 use crate::{
-    value::{ObjectId, Refusal, ScriptValue, from_monty, id_of},
+    value::{Allowance, ObjectId, Refusal, ScriptValue, from_monty, id_of},
     world::{ErrorKind, ScriptCall, ScriptError, ScriptWorld},
 };
 
@@ -579,49 +579,62 @@ impl Drive<'_> {
         self.events.send(Event::Printed(new)).is_ok()
     }
 
-    /// What a value that came of a line shows. Plain data shows as it is; for anything else the session is asked, with
-    /// `_` still naming the value.
+    /// What a value that came of a line shows. Plain data shows as it is; for anything else, and for data too large to
+    /// copy out, the session is asked, with `_` still naming the value.
     fn returned(
         &mut self,
         mut repl: Box<MontyRepl>,
         value: &MontyObject,
         value_through: Option<&str>,
     ) -> Looked {
-        let is_none = value.type_name() == "NoneType";
-        let plain = from_monty(value.as_ref(), 0).ok();
-        if is_none || plain.is_some() {
-            let returned = shown(value, plain);
+        if let Some(returned) = taken(value) {
             return Looked::Returned(repl, returned);
         }
-        let question = match value_through {
-            Some(function) => format!("{function}(_)"),
-            None => "repr(_)".to_owned(),
-        };
         repl.set_last_value_binding(false);
-        match self.feed(repl, &question) {
-            Fed::Value(mut repl, answer) => {
+        let looked = self.asked_about(repl, value_through);
+        match looked {
+            Looked::Returned(mut repl, returned) => {
                 repl.set_last_value_binding(true);
-                let returned = match value_through {
-                    Some(_) => {
-                        let plain = from_monty(answer.as_ref(), 0).ok();
-                        shown(&answer, plain)
-                    }
-                    None => {
-                        let repr = answer.as_ref().as_str().unwrap_or_default().to_owned();
-                        Returned {
-                            text: repr.clone(),
-                            repr,
-                            is_none: false,
-                            value: None,
-                        }
-                    }
-                };
                 Looked::Returned(repl, returned)
             }
-            Fed::Failed(mut repl, failure) => {
+            Looked::Failed(mut repl, failure) => {
                 repl.set_last_value_binding(true);
                 Looked::Failed(repl, failure)
             }
+            Looked::Abandoned => Looked::Abandoned,
+        }
+    }
+
+    /// Asks the session about the value `_`: through the function named, whose answer is then the value, or else for the
+    /// text a prompt shows, which the interpreter makes under the run's own budget.
+    fn asked_about(&mut self, repl: Box<MontyRepl>, value_through: Option<&str>) -> Looked {
+        let value_of_it = match value_through {
+            Some(function) => format!("{function}(_)"),
+            None => "_".to_owned(),
+        };
+        let repl = match value_through {
+            Some(_) => match self.feed(repl, &value_of_it) {
+                Fed::Value(repl, answer) => match taken(&answer) {
+                    Some(returned) => return Looked::Returned(repl, returned),
+                    None => repl,
+                },
+                Fed::Failed(repl, failure) => return Looked::Failed(repl, failure),
+                Fed::Abandoned => return Looked::Abandoned,
+            },
+            None => repl,
+        };
+        match self.feed(repl, &format!("repr({value_of_it})")) {
+            Fed::Value(repl, answer) => {
+                let repr = answer.as_ref().as_str().unwrap_or_default().to_owned();
+                let returned = Returned {
+                    text: repr.clone(),
+                    repr,
+                    is_none: false,
+                    value: None,
+                };
+                Looked::Returned(repl, returned)
+            }
+            Fed::Failed(repl, failure) => Looked::Failed(repl, failure),
             Fed::Abandoned => Looked::Abandoned,
         }
     }
@@ -634,19 +647,25 @@ enum Looked {
     Abandoned,
 }
 
-/// A value as the interpreter writes it for the host.
-fn shown(value: &MontyObject, plain: Option<ScriptValue>) -> Returned {
+/// A value that is `None` or plain data small enough to copy out, as the interpreter writes it for the host; `None` for
+/// anything else, of which nothing may be written here: writing a value that repeats itself builds every repetition.
+fn taken(value: &MontyObject) -> Option<Returned> {
+    let is_none = value.type_name() == "NoneType";
+    let plain = from_monty(value.as_ref(), 0, &mut Allowance::default()).ok();
+    if !is_none && plain.is_none() {
+        return None;
+    }
     let repr = value.py_repr();
     let text = value
         .as_ref()
         .as_str()
         .map_or_else(|| repr.clone(), str::to_owned);
-    Returned {
+    Some(Returned {
         repr,
         text,
-        is_none: value.type_name() == "NoneType",
+        is_none,
         value: plain,
-    }
+    })
 }
 
 fn not_while_preparing() -> MontyException {
@@ -762,14 +781,16 @@ type Arguments = (Vec<ScriptValue>, Vec<(String, ScriptValue)>);
 
 fn convert_arguments(call: &ReplFunctionCall) -> Result<Arguments, ScriptError> {
     let refuse = |refusal: Refusal| ScriptError::new(ErrorKind::Type, refusal.message());
+    // (one allowance for all of them: each may be within bounds and all of them together not)
+    let mut allowance = Allowance::default();
     let mut arguments = Vec::new();
     for argument in call.args.args() {
-        arguments.push(from_monty(argument, 0).map_err(refuse)?);
+        arguments.push(from_monty(argument, 0, &mut allowance).map_err(refuse)?);
     }
     let mut keywords = Vec::new();
     for (name, value) in call.args.kwargs() {
         let name = name.as_str().unwrap_or_default().to_owned();
-        keywords.push((name, from_monty(value, 0).map_err(refuse)?));
+        keywords.push((name, from_monty(value, 0, &mut allowance).map_err(refuse)?));
     }
     Ok((arguments, keywords))
 }

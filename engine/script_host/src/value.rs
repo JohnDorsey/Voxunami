@@ -9,6 +9,44 @@ use monty_types::{
 /// so a script cannot make the game recurse.
 pub const MAXIMUM_VALUE_DEPTH: usize = 16;
 
+/// How many values one crossing may copy out of the interpreter: a value and everything in it, or the arguments of a call
+/// together. A script can make a list that holds one list over and over for a handful of steps, and copying it out builds
+/// every repetition, so without a bound a few lines take all of the server's memory.
+pub const MAXIMUM_VALUE_ITEMS: usize = 10_000;
+
+/// How many bytes of text one crossing may copy out of the interpreter, for the same reason.
+pub const MAXIMUM_VALUE_TEXT_BYTES: usize = 1024 * 1024;
+
+/// What is left of what one crossing may copy.
+pub(crate) struct Allowance {
+    items: usize,
+    text_bytes: usize,
+}
+
+impl Default for Allowance {
+    fn default() -> Self {
+        Self {
+            items: MAXIMUM_VALUE_ITEMS,
+            text_bytes: MAXIMUM_VALUE_TEXT_BYTES,
+        }
+    }
+}
+
+impl Allowance {
+    fn item(&mut self) -> Result<(), Refusal> {
+        self.items = self.items.checked_sub(1).ok_or(Refusal::TooLarge)?;
+        Ok(())
+    }
+
+    fn text(&mut self, text: &str) -> Result<String, Refusal> {
+        self.text_bytes = self
+            .text_bytes
+            .checked_sub(text.len())
+            .ok_or(Refusal::TooLarge)?;
+        Ok(text.to_owned())
+    }
+}
+
 /// Which thing in the game an object stands for. The game makes it from the thing's identity (a player's key, a ship's
 /// number), never from a counter, so an object a script kept still names the same thing later, even after a restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -107,6 +145,8 @@ pub(crate) enum Refusal {
     Type(String),
     /// Lists nest deeper than [`MAXIMUM_VALUE_DEPTH`].
     TooDeep,
+    /// More than [`MAXIMUM_VALUE_ITEMS`] values or [`MAXIMUM_VALUE_TEXT_BYTES`] of text.
+    TooLarge,
 }
 
 impl Refusal {
@@ -114,17 +154,24 @@ impl Refusal {
         match self {
             Self::Type(name) => format!("a value of type '{name}' cannot be given to the game"),
             Self::TooDeep => format!("a value nests more than {MAXIMUM_VALUE_DEPTH} levels deep"),
+            Self::TooLarge => format!(
+                "a value is too large to give to the game (more than {MAXIMUM_VALUE_ITEMS} items or \
+                 {MAXIMUM_VALUE_TEXT_BYTES} bytes of text)"
+            ),
         }
     }
 }
 
+/// A value out of the interpreter. `allowance` is what the whole crossing may still copy.
 pub(crate) fn from_monty(
     value: monty_types::ObjectRef<'_>,
     depth: usize,
+    allowance: &mut Allowance,
 ) -> Result<ScriptValue, Refusal> {
     if depth > MAXIMUM_VALUE_DEPTH {
         return Err(Refusal::TooDeep);
     }
+    allowance.item()?;
     match value.type_name() {
         "NoneType" => Ok(ScriptValue::None),
         "bool" => Ok(ScriptValue::Boolean(value.as_bool().unwrap_or(false))),
@@ -134,13 +181,13 @@ pub(crate) fn from_monty(
             .ok_or_else(|| Refusal::Type("int too large".to_owned())),
         "float" => Ok(ScriptValue::Float(value.as_float().unwrap_or(f64::NAN))),
         "str" => Ok(ScriptValue::Text(
-            value.as_str().unwrap_or_default().to_owned(),
+            allowance.text(value.as_str().unwrap_or_default())?,
         )),
         "list" | "tuple" => {
             let items = value.items().unwrap_or_default();
-            let mut converted = Vec::with_capacity(items.len());
+            let mut converted = Vec::new();
             for item in items {
-                converted.push(from_monty(item, depth + 1)?);
+                converted.push(from_monty(item, depth + 1, allowance)?);
             }
             Ok(if value.type_name() == "list" {
                 ScriptValue::List(converted)
@@ -148,7 +195,8 @@ pub(crate) fn from_monty(
                 ScriptValue::Tuple(converted)
             })
         }
-        other => handle_from_monty(value, depth)?.ok_or_else(|| Refusal::Type(other.to_owned())),
+        other => handle_from_monty(value, depth, allowance)?
+            .ok_or_else(|| Refusal::Type(other.to_owned())),
     }
 }
 
@@ -157,6 +205,7 @@ pub(crate) fn from_monty(
 fn handle_from_monty(
     value: monty_types::ObjectRef<'_>,
     depth: usize,
+    allowance: &mut Allowance,
 ) -> Result<Option<ScriptValue>, Refusal> {
     let MontyNode::ClassInstance {
         class_type,
@@ -174,13 +223,10 @@ fn handle_from_monty(
     }
     let mut fixed = Vec::with_capacity(attrs.len());
     for &(name, attribute) in attrs {
-        let name = unstable::child(value, name)
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let name = allowance.text(unstable::child(value, name).as_str().unwrap_or_default())?;
         fixed.push((
             name,
-            from_monty(unstable::child(value, attribute), depth + 1)?,
+            from_monty(unstable::child(value, attribute), depth + 1, allowance)?,
         ));
     }
     Ok(Some(ScriptValue::Object(ScriptObject {
