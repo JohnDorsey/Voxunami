@@ -1,8 +1,10 @@
 # Sharing review: shared variables, and what they are called
 
-**Status: a proposal for the owner, 2026-12-03. Nothing is built.** `scripting-spec.md` 9.5 and S7 decided that there are shared variables with an owner and grants; this fixes how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed.
+**Status: answered by the owner on 2026-12-03 (see "Answers"). Not built yet.** `scripting-spec.md` 9.5 and S7 decided that there are shared variables with an owner and grants; this fixes how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed.
 
-**How to answer:** the questions are V1 to V10 below. "Yes to all" or "yes except V2 and V6" is enough.
+## Answers (the owner, 2026-12-03)
+
+**"I approve of all V1-V10."** So V3 is `get()`, `set(value)` and `change(function)`; the dictionary spelling that became possible after the questions were first put is not part of it.
 
 ## What it would look like
 

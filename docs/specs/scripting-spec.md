@@ -469,7 +469,7 @@ What a player or the console defines with `>` is there after a sign-off and afte
 
 ### 9.5 Shared variables
 
-The owner **wants real shared access to the same variables** (Q11). **[decided]** The design below is **[proposed, medium confidence, S7]**, because the owner has not answered the sharing decision in the survey (D11).
+The owner **wants real shared access to the same variables** (Q11). **[decided]** The design below was proposed with medium confidence (S7); how a script and a typed line say it, who may do what and where it is kept are in `scripting-sharing-review.md`, **[decided 2026-12-03: all of V1 to V10]**. Where the two differ, the review holds.
 
 - **Variables live in the server's store, never in a Monty heap**; many scripts, ships and blocks read and write the same ones.
 - A variable has an **owner** and **grants**: (subject, verb, object, optional expiry). The verbs are kept apart: `read`, `write`, `share`, `call` (a function with the caller's power) and `call as owner` (the marked kind). A revoked grant leaves a tombstone ("taken away by K on tick N"), so "why not?" has an answer. A group grant covers its members live, so a team is a group.
