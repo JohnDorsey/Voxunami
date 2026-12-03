@@ -420,6 +420,15 @@ A line after `>` and a `{>}` hole run on the server, in `plugin_host`, as the pl
 - **Anything else** (a number, a list, an object of the script's own class) says what `help` knows, and names the type. It does not read docstrings.
 - It is a function of the session's prelude. To ask the server what a handle has, a script now **gives the handle back**, which the host did not allow before: `script_host` takes an instance of a class the host made as the handle it was, and still refuses an object of the script's own, whatever its class is called (the interpreter says which classes are the host's). Commands still refuse handles as arguments.
 
+### As built (phase 5, asking from inside the interpreter's own work, 2026-12-03)
+
+A bug found while the sharing review was being written: `sorted(server.players.all(), key=lambda p: p.nickname)` failed with `'Player' object has no attribute 'nickname'`. Inside a sort key, the function given to `map`, `filter` or `max`, and a class's special methods, the interpreter is part way through its own work and cannot pause: a read of the game there was reported as missing, a call was `NotImplementedError`, and **`hasattr()` there answered `False`**.
+
+- **The fork** (eighth change) lets a host answer there on the spot (`MontyRepl::set_inline_host`).
+- **The script host** answers both ways through one piece of code, so those questions are counted against the run's allowance, refused to a prelude and to a record being put back, permission-checked and remembered for `/perm why` like any other; a command called there runs there, after what was printed before it. A name first used there (`me`) is the game's, so no part of what the session saves.
+- **So a script's own `__getitem__`, `__repr__`, `__eq__` and the like may now read the game and run commands.** That includes a `__repr__` run to show a line's value.
+- Still not possible: `@property`, and a class's own `__setattr__` and `__getattr__`, which the interpreter **silently ignores** (upstream's, not changed).
+
 ### 9.2 What the box can type
 
 One line, 1,024 bytes, and no Python indentation: indentation is only possible as spaces after a continuation prompt (Monty can tell when a line needs more, `detect_repl_continuation_mode`). Multi-line `def` entry is therefore **[open, S4]**: until text fields exist, a one-liner (`>def f(x): return x + 1`) works; a longer definition needs either a continuation prompt (the box stays open across lines until a blank one) or a script editor in a later interface. **I recommend the continuation prompt and no editor yet.**

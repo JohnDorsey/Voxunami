@@ -113,7 +113,7 @@ pub(super) struct Restored {
     pub(super) waiting: Vec<KeptGlobal>,
 }
 
-impl Drive<'_> {
+impl Drive {
     /// Puts a record back into a session: its values, then its imports and definitions, then its values again, so that a
     /// definition that changed one while being made leaves it as it was kept. The statements are tried until a pass
     /// brings back no more, since one may need another (a class its base, a definition its decorator), and share the

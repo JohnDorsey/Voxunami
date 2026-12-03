@@ -4,17 +4,17 @@ mod keeping;
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard,
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
 };
 
-use monty::{MontyRepl, ReplFunctionCall, ReplProgress};
+use monty::{InlineCall, InlineHost, MontyRepl, ReplProgress};
 use monty_types::{
-    CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, MontyException, MontyObject,
-    NameLookupResult, OsPolicy, PrintWriter, ProcessTime, RandomSeed, RandomStart, ResourceLimits,
-    ResourceTracker, SandboxTimeZone, SleepMode,
+    CallArgs, CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, MontyException,
+    MontyObject, MontyUuid, NameLookupResult, OsPolicy, PrintWriter, ProcessTime, RandomSeed,
+    RandomStart, ResourceLimits, ResourceTracker, SandboxTimeZone, SleepMode,
 };
 
 use self::keeping::Surroundings;
@@ -397,6 +397,7 @@ fn spawn_worker() -> Worker {
     let (jobs, job_receiver) = mpsc::channel::<Job>();
     let (event_sender, events) = mpsc::channel::<Event>();
     let (answers, answer_receiver) = mpsc::channel::<Answer>();
+    let answer_receiver = Arc::new(Mutex::new(answer_receiver));
     let handle = thread::Builder::new()
         .name("script-interpreter".to_owned())
         .stack_size(INTERPRETER_STACK_BYTES)
@@ -456,20 +457,171 @@ fn classify(error: &MontyException, requests_refused: bool) -> FailureKind {
     }
 }
 
-/// One job on the interpreter's thread: the line, the prelude before it if the session still needs it, and the question
-/// about its value after it, with what they print and ask counted together.
-struct Drive<'channels> {
+/// What one job asks of the game and what it may. The loop that feeds the interpreter puts its questions here, and so
+/// does the interpreter itself from where it cannot pause (a sort key, a special method of a script's class: the fork's
+/// `InlineHost`), so that both are answered, counted and refused alike.
+struct Questions {
     allowances: Allowances,
-    events: &'channels Sender<Event>,
-    answers: &'channels Receiver<Answer>,
+    events: Sender<Event>,
+    answers: Arc<Mutex<Receiver<Answer>>>,
+    ledger: Mutex<Ledger>,
+}
+
+#[derive(Default)]
+struct Ledger {
     /// False while the prelude runs and the record is put back, which may ask nothing.
     may_ask: bool,
     /// The globals the game has answered for.
     answered: Vec<String>,
-    printed: String,
-    /// How much of it the calling thread has been handed.
+    /// How much of what the job printed the calling thread has been handed.
     told: usize,
     requests: u32,
+    /// Whether the snippet at hand was stopped for asking too often.
+    refused: bool,
+    /// Whether the calling thread went away: there is nobody to answer or to report to.
+    abandoned: bool,
+}
+
+impl Questions {
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger
+            .lock()
+            .expect("nothing panics while it holds the ledger")
+    }
+
+    /// Counts one more question, or says why the snippet ends here.
+    fn count(&self, ledger: &mut Ledger) -> Result<(), MontyException> {
+        if ledger.requests >= self.allowances.game_requests {
+            ledger.refused = true;
+            return Err(too_many_requests(self.allowances));
+        }
+        ledger.requests += 1;
+        Ok(())
+    }
+
+    fn put(&self, request: Request) -> Result<Answer, MontyException> {
+        let answers = self
+            .answers
+            .lock()
+            .expect("only one question waits at a time");
+        ask(&self.events, &answers, request).ok_or_else(|| {
+            self.ledger().abandoned = true;
+            MontyException::new(
+                ExcType::RuntimeError,
+                Some("there is nobody left to answer".to_owned()),
+            )
+        })
+    }
+
+    /// A name the interpreter does not know, or an attribute of a thing of the game. The error ends the snippet.
+    fn look_up(
+        &self,
+        name: &str,
+        object: Option<MontyUuid>,
+    ) -> Result<NameLookupResult, MontyException> {
+        {
+            let mut ledger = self.ledger();
+            if !ledger.may_ask {
+                return Ok(NameLookupResult::Undefined);
+            }
+            self.count(&mut ledger)?;
+        }
+        let request = match object {
+            Some(object) => Request::Attribute(id_of(object), name.to_owned()),
+            None => Request::Global(name.to_owned()),
+        };
+        Ok(match self.put(request)? {
+            Ok(Some(value)) => {
+                if object.is_none() {
+                    self.ledger().answered.push(name.to_owned());
+                }
+                NameLookupResult::Value(value.to_monty())
+            }
+            Ok(None) => NameLookupResult::Undefined,
+            Err(error) => NameLookupResult::Error(exception(error)),
+        })
+    }
+
+    /// A call of a function or method of the game, with `printed` all the job has printed. The error ends the snippet.
+    fn call(
+        &self,
+        function: &str,
+        arguments: &CallArgs,
+        receiver: Option<MontyUuid>,
+        printed: &str,
+    ) -> Result<ExtFunctionResult, MontyException> {
+        {
+            let mut ledger = self.ledger();
+            if !ledger.may_ask {
+                return Err(not_while_preparing());
+            }
+            self.count(&mut ledger)?;
+        }
+        let (arguments, keywords) = match convert_arguments(arguments) {
+            Ok(converted) => converted,
+            Err(error) => return Ok(ExtFunctionResult::Error(exception(error))),
+        };
+        if !self.tell(printed) {
+            self.ledger().abandoned = true;
+        }
+        let request = Request::Call(ScriptCall {
+            receiver: receiver.map(id_of),
+            function: function.to_owned(),
+            arguments,
+            keywords,
+        });
+        Ok(match self.put(request)? {
+            Ok(value) => ExtFunctionResult::Return(value.unwrap_or(ScriptValue::None).to_monty()),
+            Err(error) => ExtFunctionResult::Error(exception(error)),
+        })
+    }
+
+    /// Hands the calling thread what has been printed and not yet handed over. False when it went away.
+    fn tell(&self, printed: &str) -> bool {
+        let mut ledger = self.ledger();
+        if ledger.told >= printed.len() {
+            return true;
+        }
+        let new = printed[ledger.told..].to_owned();
+        ledger.told = printed.len();
+        self.events.send(Event::Printed(new)).is_ok()
+    }
+}
+
+impl InlineHost for Questions {
+    fn look_up(
+        &self,
+        name: &str,
+        object_id: Option<MontyUuid>,
+        _print: &mut PrintWriter<'_>,
+    ) -> Result<NameLookupResult, MontyException> {
+        Questions::look_up(self, name, object_id)
+    }
+
+    fn call(
+        &self,
+        call: InlineCall,
+        print: &mut PrintWriter<'_>,
+    ) -> Result<ExtFunctionResult, MontyException> {
+        let printed = match print {
+            PrintWriter::CollectString(printed, _) => printed.as_str(),
+            _ => "",
+        };
+        Questions::call(
+            self,
+            &call.function_name,
+            &call.args,
+            call.object_id,
+            printed,
+        )
+    }
+}
+
+/// One job on the interpreter's thread: the line, the prelude before it if the session still needs it, and the question
+/// about its value after it, with what they print and ask counted together.
+struct Drive {
+    questions: Arc<Questions>,
+    printed: String,
 }
 
 /// How one snippet ended.
@@ -480,7 +632,7 @@ enum Fed {
     Abandoned,
 }
 
-impl Drive<'_> {
+impl Drive {
     /// Feeds one snippet, asking the calling thread for what it needs from the game.
     fn feed(&mut self, repl: Box<MontyRepl>, code: &str) -> Fed {
         self.feed_with(repl, code, Vec::new())
@@ -493,18 +645,23 @@ impl Drive<'_> {
         code: &str,
         inputs: Vec<(String, MontyObject)>,
     ) -> Fed {
-        let allowances = self.allowances;
-        let mut requests_refused = false;
-        let mut progress = repl.feed_start(
-            code,
-            inputs,
-            PrintWriter::CollectString(&mut self.printed, Some(allowances.printed_bytes)),
-        );
+        let questions = Arc::clone(&self.questions);
+        let printed_bytes = questions.allowances.printed_bytes;
+        questions.ledger().refused = false;
+        macro_rules! writer {
+            () => {
+                PrintWriter::CollectString(&mut self.printed, Some(printed_bytes))
+            };
+        }
+        let mut progress = repl.feed_start(code, inputs, writer!());
         loop {
+            if questions.ledger().abandoned {
+                return Fed::Abandoned;
+            }
             let current = match progress {
                 Ok(current) => current,
                 Err(failed) => {
-                    let kind = classify(&failed.error, requests_refused);
+                    let kind = classify(&failed.error, questions.ledger().refused);
                     let failure = ScriptFailure {
                         kind,
                         message: summary(&failed.error),
@@ -512,128 +669,42 @@ impl Drive<'_> {
                     return Fed::Failed(Box::new(failed.repl), failure);
                 }
             };
-            let over_allowance = self.requests >= allowances.game_requests;
             progress = match current {
                 ReplProgress::Complete { repl, value } => return Fed::Value(Box::new(repl), value),
-                ReplProgress::NameLookup(lookup) if !self.may_ask => {
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
-                    );
-                    lookup.resume(NameLookupResult::Undefined, print)
-                }
-                ReplProgress::FunctionCall(call) if !self.may_ask => {
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
-                    );
-                    call.abort(not_while_preparing(), print)
-                }
-                ReplProgress::NameLookup(lookup) if over_allowance => {
-                    requests_refused = true;
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
-                    );
-                    lookup.abort(too_many_requests(allowances), print)
-                }
-                ReplProgress::FunctionCall(call) if over_allowance => {
-                    requests_refused = true;
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
-                    );
-                    call.abort(too_many_requests(allowances), print)
-                }
                 ReplProgress::NameLookup(lookup) => {
-                    self.requests += 1;
-                    let request = match lookup.object_id() {
-                        Some(object) => Request::Attribute(id_of(object), lookup.name.clone()),
-                        None => Request::Global(lookup.name.clone()),
-                    };
-                    let global = lookup.object_id().is_none().then(|| lookup.name.clone());
-                    let result = match ask(self.events, self.answers, request) {
-                        Some(Ok(Some(value))) => {
-                            self.answered.extend(global);
-                            NameLookupResult::Value(value.to_monty())
-                        }
-                        Some(Ok(None)) => NameLookupResult::Undefined,
-                        Some(Err(error)) => NameLookupResult::Error(exception(error)),
-                        None => return Fed::Abandoned,
-                    };
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
-                    );
-                    lookup.resume(result, print)
+                    match questions.look_up(&lookup.name, lookup.object_id()) {
+                        Ok(result) => lookup.resume(result, writer!()),
+                        Err(stop) => lookup.abort(stop, writer!()),
+                    }
                 }
-                ReplProgress::FunctionCall(function_call) => {
-                    self.requests += 1;
-                    let result = match convert_arguments(&function_call) {
-                        Err(error) => ExtFunctionResult::Error(exception(error)),
-                        Ok((arguments, keywords)) => {
-                            let request = Request::Call(ScriptCall {
-                                receiver: function_call.object_id.map(id_of),
-                                function: function_call.function_name.clone(),
-                                arguments,
-                                keywords,
-                            });
-                            if !self.tell_printed() {
-                                return Fed::Abandoned;
-                            }
-                            match ask(self.events, self.answers, request) {
-                                Some(Ok(value)) => ExtFunctionResult::Return(
-                                    value.unwrap_or(ScriptValue::None).to_monty(),
-                                ),
-                                Some(Err(error)) => ExtFunctionResult::Error(exception(error)),
-                                None => return Fed::Abandoned,
-                            }
-                        }
-                    };
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
+                ReplProgress::FunctionCall(call) => {
+                    let answer = questions.call(
+                        &call.function_name,
+                        &call.args,
+                        call.object_id,
+                        &self.printed,
                     );
-                    function_call.resume(result, print)
+                    match answer {
+                        Ok(result) => call.resume(result, writer!()),
+                        Err(stop) => call.abort(stop, writer!()),
+                    }
                 }
-                ReplProgress::OsCall(call) => {
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
-                    );
-                    call.abort(
-                        MontyException::new(
-                            ExcType::NotImplementedError,
-                            Some("a script cannot reach the operating system".to_owned()),
-                        ),
-                        print,
-                    )
-                }
-                ReplProgress::ResolveFutures(futures) => {
-                    let print = PrintWriter::CollectString(
-                        &mut self.printed,
-                        Some(allowances.printed_bytes),
-                    );
-                    futures.abort(
-                        MontyException::new(
-                            ExcType::NotImplementedError,
-                            Some("a script cannot wait on futures".to_owned()),
-                        ),
-                        print,
-                    )
-                }
+                ReplProgress::OsCall(call) => call.abort(
+                    MontyException::new(
+                        ExcType::NotImplementedError,
+                        Some("a script cannot reach the operating system".to_owned()),
+                    ),
+                    writer!(),
+                ),
+                ReplProgress::ResolveFutures(futures) => futures.abort(
+                    MontyException::new(
+                        ExcType::NotImplementedError,
+                        Some("a script cannot wait on futures".to_owned()),
+                    ),
+                    writer!(),
+                ),
             };
         }
-    }
-
-    /// Hands the calling thread what has been printed and not yet handed over. False when it went away.
-    fn tell_printed(&mut self) -> bool {
-        if self.told == self.printed.len() {
-            return true;
-        }
-        let new = self.printed[self.told..].to_owned();
-        self.told = self.printed.len();
-        self.events.send(Event::Printed(new)).is_ok()
     }
 
     /// What a value that came of a line shows. Plain data shows as it is; for anything else, and for data too large to
@@ -733,7 +804,7 @@ fn not_while_preparing() -> MontyException {
 }
 
 /// Runs one job to its end.
-fn execute(job: Job, events: &Sender<Event>, answers: &Receiver<Answer>) -> Finished {
+fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer>>>) -> Finished {
     let Job {
         mut repl,
         limits,
@@ -745,22 +816,22 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Receiver<Answer>) -> Fini
         settings,
     } = job;
     repl.set_os_policy(pinned_policy(&settings));
-    let mut drive = Drive {
+    let questions = Arc::new(Questions {
         allowances: Allowances {
             printed_bytes: limits.printed_bytes,
             game_requests: limits.game_requests_per_run,
         },
-        events,
-        answers,
-        may_ask: true,
-        answered: Vec::new(),
+        events: events.clone(),
+        answers: Arc::clone(answers),
+        ledger: Mutex::default(),
+    });
+    repl.set_inline_host(Some(Arc::clone(&questions) as Arc<dyn InlineHost>));
+    let mut drive = Drive {
+        questions,
         printed: String::new(),
-        told: 0,
-        requests: 0,
     };
     let mut not_restored = Vec::new();
     if unprepared {
-        drive.may_ask = false;
         if let Some(prelude) = prelude {
             repl = match drive.feed(repl, &prelude) {
                 Fed::Value(repl, _) => repl,
@@ -781,10 +852,10 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Receiver<Answer>) -> Fini
         repl = restored.repl;
         not_restored = restored.not_restored;
         around.waiting = restored.waiting;
-        drive.may_ask = true;
         drive.printed.clear();
-        drive.told = 0;
+        drive.questions.ledger().told = 0;
     }
+    drive.questions.ledger().may_ask = true;
     let steps_before = repl.tracker().steps();
     let (repl, result) = match drive.feed(repl, &code) {
         Fed::Value(repl, value) => {
@@ -798,7 +869,9 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Receiver<Answer>) -> Fini
         Fed::Abandoned => return abandoned(),
     };
     let steps = repl.tracker().steps().saturating_sub(steps_before);
-    around.answered.extend(drive.answered.drain(..));
+    around
+        .answered
+        .extend(std::mem::take(&mut drive.questions.ledger().answered));
     let (now, newly_too_large) = if limits.kept_bytes == 0 {
         (Arc::clone(&kept), Vec::new())
     } else {
@@ -814,14 +887,20 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Receiver<Answer>) -> Fini
 }
 
 fn finish(
-    mut drive: Drive<'_>,
+    drive: Drive,
     repl: Option<Box<MontyRepl>>,
     unprepared: bool,
     result: Result<Returned, ScriptFailure>,
     steps: u64,
 ) -> Finished {
     // (a calling thread that went away hears nothing of this either way)
-    drive.tell_printed();
+    drive.questions.tell(&drive.printed);
+    // (a session that is not running holds no way to the game)
+    let repl = repl.map(|mut repl| {
+        repl.set_inline_host(None);
+        repl
+    });
+    let game_requests = drive.questions.ledger().requests;
     Finished {
         repl,
         unprepared,
@@ -830,7 +909,7 @@ fn finish(
             printed: drive.printed,
             result,
             steps,
-            game_requests: drive.requests,
+            game_requests,
             not_restored: Vec::new(),
             newly_too_large: Vec::new(),
         },
@@ -864,16 +943,16 @@ fn ask(events: &Sender<Event>, answers: &Receiver<Answer>, request: Request) -> 
 
 type Arguments = (Vec<ScriptValue>, Vec<(String, ScriptValue)>);
 
-fn convert_arguments(call: &ReplFunctionCall) -> Result<Arguments, ScriptError> {
+fn convert_arguments(call: &CallArgs) -> Result<Arguments, ScriptError> {
     let refuse = |refusal: Refusal| ScriptError::new(ErrorKind::Type, refusal.message());
     // (one allowance for all of them: each may be within bounds and all of them together not)
     let mut allowance = Allowance::default();
     let mut arguments = Vec::new();
-    for argument in call.args.args() {
+    for argument in call.args() {
         arguments.push(from_monty(argument, 0, &mut allowance).map_err(refuse)?);
     }
     let mut keywords = Vec::new();
-    for (name, value) in call.args.kwargs() {
+    for (name, value) in call.kwargs() {
         let name = name.as_str().unwrap_or_default().to_owned();
         keywords.push((name, from_monty(value, 0, &mut allowance).map_err(refuse)?));
     }

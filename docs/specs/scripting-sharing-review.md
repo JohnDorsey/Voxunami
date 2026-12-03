@@ -31,7 +31,7 @@ A member of the group `red`:
 |---|---|---|---|
 | **V1** | Where does a script find them? | `server.shared_variables`, with `all()`, `by_name(name)` and `create(name, value)`. Shorter choices: `server.variables`, or a name of its own, `shared`. | medium |
 | **V2** | Whose are the names? | **One set of names for the whole server;** who creates a name owns it. Letters, digits and `_`, a letter first, at most 32, lower case. | medium |
-| **V3** | How is a value read and written? | `get()`, `set(value)`, `change(function)`. | high that these are the right ones without more work on the interpreter |
+| **V3** | How is a value read and written? | `get()`, `set(value)`, `change(function)`. A dictionary spelling became possible later the same day (see V3 below). | medium |
 | **V4** | What can one hold? | What a session can save: `None`, bool, int, float, str, bytes, and lists, tuples, dicts, sets and frozensets of these. No players or ships (keep `me.key`, `ship.number`), no functions. | high |
 | **V5** | The verbs | `read`, `write`, `share`. `call` and `call_as_owner` come with marked functions (phase 7). | medium |
 | **V6** | Is writing a value a command? | **No: `create`, `set`, `change` and `delete` are methods. Who may do what is commands.** This is an exception to your data review's D1. | medium |
@@ -55,8 +55,9 @@ A member of the group `red`:
 - `change(function)` is `set(function(get()))` and gives the new value. It needs both `read` and `write`.
 - **No locks are needed:** a script's line runs whole on the server's thread, and nothing else runs in the middle of it (read in the code, not tested). A line that fails half way leaves what it had written, as it leaves the commands it ran.
 - **Why not `score.value += 1`:** the interpreter has no `@property` (checked: refused), and **silently ignores a class's own `__setattr__` and `__getattr__`** (checked), and objects the server hands out refuse assignment by your D6.
-- **Why not `shared["red_score"] += 1`:** a class's `__getitem__` and `__setitem__` cannot ask the server anything (checked: `NotImplementedError`). Making the server's own objects take `[...]` would be a change to the fork that I have not sized.
-- For the same reason a shared variable is not itself a value: `if score:`, `str(score)` and `score == 5` cannot read it. They would be refused, and `get()` is the way.
+- **`shared["red_score"] += 1` is possible since the fix below** (as first written, this said it was not: a class's `__getitem__` and `__setitem__` could not ask the server). It would be a name of its own, `shared`, made by the script's prelude and working like a dictionary: `shared["red_score"]`, `shared["red_score"] += 1`, `"red_score" in shared`. It cannot hang under `server`, whose objects do not take `[...]`.
+- **I still recommend `server.shared_variables` with methods:** a variable also has an owner, grants and `delete()`, which a dictionary has no place for (and the interpreter has no `del`); and `shared["names"].append("x")` looks even more like it changes something than `names.get().append("x")` does. The dictionary reads far better for counters, and could be added beside the methods. **Your call.**
+- A shared variable could now also act as its value (`if score:`, `str(score)`, `score == 5`). I recommend it does not: `get()` says that something is read, and a comparison of two variables stays a comparison of which variables they are.
 
 ## V5 and V6: who may do what
 
@@ -94,17 +95,17 @@ A member of the group `red`:
 - A section of the world file, `engine:shared_variables`. A variable's grants go with it.
 - **The catch, since you moved the ops out of the world file for a like reason:** a world brought from elsewhere brings its grants, and a grant to a group means whatever group of that name this server has. What a grant gives here is only data that came in the same file, so I think it is harmless. That changes with `call_as_owner` (phase 7), which should be looked at again then.
 
-## Found while testing this: a bug in what is built
+## Found while testing this: a bug in what was built (fixed 2026-12-03)
 
-**Reading anything of a player, ship or planet fails inside the function given to `sorted`, `list.sort`, `max`, `map` or `filter`**, and says the attribute does not exist:
+**Reading anything of a player, ship or planet failed inside the function given to `sorted`, `list.sort`, `max`, `map` or `filter`**, and said the attribute did not exist:
 
 ```
 >sorted(server.players.all(), key=lambda p: p.nickname)
 AttributeError: 'Player' object has no attribute 'nickname'
 ```
 
-A list comprehension, `any(...)` over a generator and `functools.reduce` work. What a handle carries with it (a player's `key`, a ship's `number`) needs no question and should work there too (not run). Run on the script host with a stand-in game; the game's handles are made the same way (read, not run in the game). The cause is the interpreter's: in those places it cannot stop to ask the server. It needs a fix whatever is decided here.
+The cause was the interpreter's: in those places, and in a class's special methods, it cannot pause to ask the server. The fork now lets the server answer there on the spot (spec, "As built (phase 5, asking from inside the interpreter's own work)").
 
 ## Not checked
 
-The probes used the script host with a stand-in game and were not kept. Nothing was run in the game or on Linux. The limits of V9 are guesses.
+The probes used the script host with a stand-in game and were not kept. Nothing about shared variables was run in the game or on Linux, and the `shared[...]` spelling was tried only as a class of a script's own. The limits of V9 are guesses.

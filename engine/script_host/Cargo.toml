@@ -9,8 +9,8 @@ description = "Runs Python lines in the Monty interpreter on behalf of a game: p
 [dependencies]
 binary_codec.workspace = true
 num-bigint = "0.4"
-monty = { git = "https://github.com/JohnDorsey/monty", rev = "1685e45b912ddbd391431c9f9d4a39921b096232" }
-monty-types = { git = "https://github.com/JohnDorsey/monty", rev = "1685e45b912ddbd391431c9f9d4a39921b096232" }
+monty = { git = "https://github.com/JohnDorsey/monty", rev = "8e3443f0d3452121db3c2e4ee7e5b36778223a1a" }
+monty-types = { git = "https://github.com/JohnDorsey/monty", rev = "8e3443f0d3452121db3c2e4ee7e5b36778223a1a" }
 
 [lints]
 workspace = true

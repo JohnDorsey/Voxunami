@@ -2959,3 +2959,12 @@ Bugs found by the new tests before anything shipped: command calls changed a pri
 **Measured** (release, Windows): cost of reading the record after a run, in the spec's "As built".
 
 **Tests:** fork 21 (`session_contents.rs`) and 1 of the tuple; script host 20 (`script_host_parts/keeping.rs` and one of the limits); plugin host 11 (`host_parts/script_saves.rs`); Cave 1 through a saved world file. The new code was broken on purpose one way at a time: two breakages went unnoticed at first, one because it was badly written (caught once corrected) and one for want of an assertion (a save could write over a record that cannot be read while its owner was on), now added. The whole workspace after: 4951 passed, 8 ignored.
+
+## Scripting: sort keys and special methods can read the game (2026-12-03, branch `scripting-integration`)
+
+A bug of phase 5, found while testing what the interpreter allows for the sharing review: inside a sort key, the function given to `map`, `filter` or `max`, and a class's special methods, a read of the game was reported as a missing attribute, a call was `NotImplementedError`, and `hasattr()` answered `False`. The interpreter cannot pause for its host there. None of phase 5's tests asked from such a place.
+
+- **Fork** (8e3443f0): `MontyRepl::set_inline_host`; the host answers on the spot. All such places end in one function.
+- **`script_host`:** the questions of the loop and of the interpreter go through one `Questions`, so the allowance, the prelude's silence, printing order and what the game answered for are the same both ways.
+
+**Tests:** script host 12 (`script_host_parts/asking_inside.rs`); of the first 11, all but the one that holds the prelude silent failed before the change, one of them wrongly (it took a method of the game as a value, which nothing offers; corrected). 1 through the server with its permissions; fork 15 (`inline_host.rs`). Fork: 1,561 passed under `memory-model-checks` and the one known slow failure (passes without the feature); `monty-datatest` 1,632 passed and the 2 known CPython-half failures.

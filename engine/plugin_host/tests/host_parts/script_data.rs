@@ -249,6 +249,50 @@ fn a_script_can_catch_a_read_it_may_not_make() {
     );
 }
 
+/// Where the interpreter is part way through its own work and cannot pause, it asks the server on the spot.
+#[test]
+fn a_sort_key_or_the_function_given_to_map_reads_the_game_with_the_same_permissions() {
+    let (mut rig, mut root, mut second) = reading();
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut second,
+            ">[p.nickname for p in sorted(server.players.all(), key=lambda p: p.nickname, reverse=True)]"
+        ),
+        "['player_2', 'player']"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">list(map(lambda p: p.mood, server.players.all()))"
+        ),
+        "['calm', 'calm']"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut second,
+            ">list(map(lambda p: p.mood, server.players.all()))"
+        ),
+        refused("the mood of another player")
+    );
+    let why = run(&mut rig, &mut root, "/perm why player_2");
+    assert!(
+        why.iter()
+            .any(|line| line.contains("observe_other_players")),
+        "{why:?}"
+    );
+    // and a command runs from there as from anywhere, its reply first
+    let said = run(
+        &mut rig,
+        &mut root,
+        ">list(map(lambda n: commands.help().ok, [1]))",
+    );
+    assert!(said.len() > 1, "{said:?}");
+    assert_eq!(said.last().map(String::as_str), Some("[True]"));
+}
+
 #[test]
 fn what_cannot_be_read_now_says_why_and_what_nobody_declared_is_no_attribute() {
     let (mut rig, _root, mut second) = reading();
