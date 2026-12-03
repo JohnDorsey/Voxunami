@@ -653,7 +653,7 @@ fn the_questions_say_who_may_what_a_player_may_and_what_was_refused_them() {
         say(&mut rig, &mut root, "/perm what player_3"),
         [
             format!(
-                "{third_name} may use: /help, /perm, /perm become_root, /ship push, /ship hold"
+                "{third_name} may use: /help, /perm, /perm become_root, /shared_variable grant, /shared_variable revoke, /shared_variable list, /shared_variable rules, /shared_variable why, /ship push, /ship hold, create_shared_variables"
             ),
             format!(
                 "{third_name} may not use: /build, /perm group add, /perm group remove, /perm group members, /perm group list, /perm group create, /perm group delete, /perm group manage, /perm group unmanage, /perm grant, /perm deny, /perm revoke, /perm ban, /perm unban, /perm why, /perm what, /perm who, /perm rules, /perm log, /vault, /warp, code, observe_other_players"

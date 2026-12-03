@@ -19,7 +19,7 @@ fn running_commands_leaves_nothing_of_the_preludes_own_in_the_record() {
     assert_eq!(run(&mut rig, &mut root, ">x"), ["1"]);
 }
 
-fn started(world: world_storage::WorldData) -> Rig {
+pub(super) fn started(world: world_storage::WorldData) -> Rig {
     build_in(
         world,
         |_, _| vec![plugin_with_access()],
@@ -28,17 +28,17 @@ fn started(world: world_storage::WorldData) -> Rig {
     .unwrap()
 }
 
-fn fresh() -> Rig {
+pub(super) fn fresh() -> Rig {
     started(sample_world(&game()))
 }
 
 /// The server stops, and starts again from the world it left.
-fn restarted(rig: Rig) -> Rig {
+pub(super) fn restarted(rig: Rig) -> Rig {
     started(rig.server.into_world())
 }
 
 /// The player of `identity` signs on.
-fn sign_on(rig: &mut Rig, identity: u8) -> Client {
+pub(super) fn sign_on(rig: &mut Rig, identity: u8) -> Client {
     let mut client = Client {
         connection: rig.connector.connect().unwrap(),
     };
@@ -53,17 +53,17 @@ fn sign_on(rig: &mut Rig, identity: u8) -> Client {
     client
 }
 
-fn sign_off(rig: &mut Rig, client: Client) {
+pub(super) fn sign_off(rig: &mut Rig, client: Client) {
     drop(client);
     rig.server.step();
     rig.server.step();
 }
 
-fn run(rig: &mut Rig, client: &mut Client, line: &str) -> Vec<String> {
+pub(super) fn run(rig: &mut Rig, client: &mut Client, line: &str) -> Vec<String> {
     say(rig, client, line)
 }
 
-fn quietly(rig: &mut Rig, client: &mut Client, line: &str) {
+pub(super) fn quietly(rig: &mut Rig, client: &mut Client, line: &str) {
     assert_eq!(run(rig, client, line), Vec::<String>::new(), "{line}");
 }
 

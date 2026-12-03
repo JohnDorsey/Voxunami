@@ -65,6 +65,12 @@ A **record** (`script_host::KeptSession`, version 1 in its first byte): a varint
 
 A section of another version, or one that does not read, is written back as it was; so is a single record that does not read, with the others saved beside it.
 
+## `engine:shared_variables`
+
+Written by `plugin_host`: the variables scripts share (`docs/specs/scripting-sharing-review.md`). Version 1: a varint of the serial of the newest variable ever made, a count, then per variable, in order of name: its name (text), its serial (varint, no greater than the newest), its owner (a byte, `0` the console, `1` a player followed by the 32 bytes of their public key), its value (as a value of a script record, above), and a count of what is written of grants. Each of those: the subject (`0` everyone; `1` a group, with its name; `2` a player, with the key), the verb (`0` read, `1` write, `2` share), then `0` held for good; `1` held until a time of the world (varint); `2` taken away, with who took it (text) and when (varint). Written once a variable has been made, and from then on. Not in a description.
+
+A section of another version, or one that does not read, is written back as it was, and the server shares nothing while it holds it.
+
 ## Descriptions
 
 `WorldData::describe` writes the same container with only `engine:header`, `engine:registries`, `engine:channels` and

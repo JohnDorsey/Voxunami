@@ -131,6 +131,23 @@ _SUCCESS = [
     '  unwrap(), unwrap_or(default): the value',
 ]
 
+_SHARED_VARIABLES = [
+    'server.shared_variables has:',
+    '  all(): the shared variables you own or may use',
+    '  by_name(name): the one of a name',
+    '  create(name, value): a new one, which is yours',
+]
+
+_SHARED_VARIABLE = [
+    'a shared variable has:',
+    "  name, and owner_key: its owner's key, None for the console's",
+    '  get(): a copy of its value',
+    '  set(value)',
+    '  change(function): writes what the function makes of the value, and gives it',
+    '  delete(): for its owner',
+    'who else may read, write or share it: /help shared_variable',
+]
+
 _FAILURE = [
     "a command's failure has:",
     '  ok: False',
@@ -157,6 +174,10 @@ def help(*things):
         lines = _SUCCESS
     elif isinstance(things[0], CommandFailure):
         lines = _FAILURE
+    elif isinstance(things[0], _SharedVariables):
+        lines = _SHARED_VARIABLES
+    elif isinstance(things[0], _SharedVariable):
+        lines = _SHARED_VARIABLE
     else:
         try:
             lines = _describe(things[0])

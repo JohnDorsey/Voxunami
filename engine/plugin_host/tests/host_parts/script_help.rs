@@ -108,6 +108,7 @@ fn help_of_the_server_and_of_its_collections() {
             "  ships: the ships: help(server.ships)",
             "  planets: the planets: help(server.planets)",
             "  levels: the levels: help(server.levels)",
+            "  shared_variables: variables the server keeps for scripts to share: help(server.shared_variables)",
             "  ticks: the world's clock, in ticks",
         ]
     );

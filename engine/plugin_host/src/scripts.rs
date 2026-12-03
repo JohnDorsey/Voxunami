@@ -26,6 +26,8 @@ use crate::script_data::{
     voxel_of,
 };
 use crate::script_saves::{self, SavedScripts};
+use crate::script_sharing;
+use crate::shared_variables::SharedVariables;
 
 /// Whose variables a script has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,9 +60,25 @@ pub(crate) fn observe_permission() -> CommandNode {
     }
 }
 
+/// To create shared variables: of who may run code, everyone, until an administrator says otherwise
+/// (`scripting-sharing-review.md` V7). Using one is a matter of its own grants.
+pub(crate) fn create_shared_permission() -> CommandNode {
+    CommandNode {
+        id: CommandId::new("engine", &["script", "create_shared_variables"]),
+        class: Some(CommandClass::Automation),
+        runs: true,
+        access: DefaultAccess::Everyone,
+        typed_as: Some("create_shared_variables"),
+    }
+}
+
 /// The permissions that are not commands, which the list of what can be granted holds besides the commands.
 pub(crate) fn permission_nodes() -> Vec<CommandNode> {
-    vec![run_permission(), observe_permission()]
+    vec![
+        run_permission(),
+        observe_permission(),
+        create_shared_permission(),
+    ]
 }
 
 /// The function a script's `commands` calls to have a command run (`commands.py`).
@@ -102,6 +120,7 @@ const HOLE_VALUE_FUNCTION: &str = "_hole_value";
 /// What every session starts with: `commands.py`, and a line for every command and subcommand there is.
 pub(crate) fn prelude(nodes: &[CommandNode]) -> Arc<str> {
     let mut source = include_str!("commands.py").replace("\r\n", "\n");
+    source.push_str(&include_str!("shared.py").replace("\r\n", "\n"));
     for node in nodes.iter().filter(|node| node.typed_as.is_none()) {
         let kind = if node.runs { "_Command" } else { "_Group" };
         // (the names of commands are letters, digits and `_`: they need no escaping)
@@ -357,6 +376,12 @@ impl<'world> ServerView<'world> {
                 "ships" => return Ok(collection("Ships", SHIPS_CLASS, SHIPS_ID)),
                 "planets" => return Ok(collection("Planets", PLANETS_CLASS, PLANETS_ID)),
                 "levels" => return Ok(collection("Levels", LEVELS_CLASS, LEVELS_ID)),
+                // an object of the script's own prelude, since it has behaviour of its own
+                "shared_variables" => {
+                    return Ok(Some(ScriptValue::Offered(
+                        script_sharing::OFFERED.to_owned(),
+                    )));
+                }
                 // anything else of the server is declared like an attribute of any thing
                 _ => Thing::Server,
             }
@@ -413,6 +438,10 @@ impl<'world> ServerView<'world> {
                     ("ships", "the ships"),
                     ("planets", "the planets"),
                     ("levels", "the levels"),
+                    (
+                        "shared_variables",
+                        "variables the server keeps for scripts to share",
+                    ),
                 ] {
                     lines.push(format!("  {collection}: {what}: help(server.{collection})"));
                 }
@@ -588,7 +617,7 @@ pub(crate) fn command_value(value: &ScriptValue) -> Option<CommandValue> {
                 .map(command_value)
                 .collect::<Option<Vec<_>>>()?,
         ),
-        ScriptValue::Object(_) => return None,
+        ScriptValue::Object(_) | ScriptValue::Data(_) | ScriptValue::Offered(_) => return None,
     })
 }
 
@@ -691,6 +720,8 @@ pub(crate) struct Scripts {
     sessions: BTreeMap<Owner, ScriptSession>,
     /// What is saved of the sessions that are not in memory.
     saved: SavedScripts,
+    /// The variables scripts share.
+    pub(crate) shared: SharedVariables,
     /// Whose connection is whose, because by the time a client has left the world no longer says.
     keys: BTreeMap<ClientId, PlayerKey>,
     secret: Option<[u8; 32]>,
@@ -703,6 +734,7 @@ impl Default for Scripts {
             engine: Some(ScriptEngine::new()),
             sessions: BTreeMap::new(),
             saved: SavedScripts::default(),
+            shared: SharedVariables::default(),
             keys: BTreeMap::new(),
             secret: None,
             prelude: prelude(&[]),
@@ -733,6 +765,7 @@ impl Scripts {
     /// Takes in what a world holds of scripts: each session begins with its record when it is first run.
     pub(crate) fn load(&mut self, sections: &[Section]) {
         self.saved = SavedScripts::read(sections);
+        self.shared = SharedVariables::load(sections);
     }
 
     /// The section a save of the world holds of scripts, if it is to be written.
@@ -791,7 +824,10 @@ impl Scripts {
         let mut notices = Vec::new();
         let session = self.sessions.remove(&owner).unwrap_or_else(|| {
             let session =
-                ScriptSession::with_prelude(ScriptLimits::default(), Arc::clone(&self.prelude));
+                ScriptSession::with_prelude(ScriptLimits::default(), Arc::clone(&self.prelude))
+                    .offering(&[script_sharing::OFFERED])
+                    .giving_data_to(&script_sharing::FUNCTIONS)
+                    .keeping_objects(&script_sharing::KEPT_KINDS, script_sharing::KEPT_AS);
             match self.saved.record(owner) {
                 Ok(Some(record)) => session.with_kept(record),
                 Ok(None) => session,

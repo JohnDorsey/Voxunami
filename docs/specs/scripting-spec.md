@@ -443,7 +443,7 @@ One line, 1,024 bytes, and no Python indentation: indentation is only possible a
 
 ### As built (phase 6, saving, 2026-12-02)
 
-What a player or the console defines with `>` is there after a sign-off and after the server stops. **Shared variables and grants (9.5), the rest of phase 6, are not built:** their names in a script have not been reviewed.
+What a player or the console defines with `>` is there after a sign-off and after the server stops. (Shared variables, the rest of phase 6, came the next day: see below.)
 
 - **What is saved** for each name the session binds: plain data (`None`, bool, int of any width, float, str, bytes, and lists, tuples, dicts, sets and frozensets of these) as it is; the statement for a function, class or import (the `def` or `class` at the top level of a line, decorators included, or an `import`); otherwise only the name and why. The interpreter says which (the fork's `global_contents`). The prelude's names are no part of it unless the player bound one anew (those beginning with `_` never), nor are the handles the game answered with (`me`, `server`).
 - **What is lost,** by saving source and values: objects, lambdas, closures, a function or class made inside an `if` or by `exec`, a second name for a function or class, handles to things in the game and command results; changes made to a class after it was defined; that two names held one list (each gets its own).
@@ -455,6 +455,19 @@ What a player or the console defines with `>` is there after a sign-off and afte
 - **What a world file now carries:** every saved variable and definition of every player who ran code, readable by whoever has the file. And **a world from someone else may hold definitions under your key**; they ask nothing while coming back, but a function you then call runs with your power.
 - **Not built:** dropping the sessions of owners who are idle but connected; a command to look at or clear what is saved (Monty has no `del`, so a name can be bound to `None` but not removed).
 - **Cost,** release build, Windows, over a line that costs 13 to 15 us by itself (the record is read from the session after every run): 30 functions +48 us, 300 functions +0.49 ms, 89 names from `import *` +0.11 ms, a list of 12,000 numbers +1.8 ms, the worst found (20,000 names of one list, which fills the session) +15 ms. Fine for typed lines; **command blocks that run every tick would need the record made only when the world is saved.**
+
+### As built (phase 6, shared variables, 2026-12-03)
+
+`server.shared_variables` and `/shared_variable`, as `scripting-sharing-review.md` has them (V1 to V10, approved). The store is `engine/plugin_host/src/shared_variables.rs`, the names a script has `shared.py` and `script_sharing.rs`, the command `shared_command.rs`. What the review did not say, or says differently:
+
+- **`server.shared_variables` and a variable are objects of the script's own prelude** (the server answers with the one the prelude made), so `change` can call the script's function. Every `get` and `set` asks the server, which checks who is asking at that moment.
+- **A variable a script holds is that one:** deleted and made anew under its name, the old holding says `that shared variable NAME is not there any more` (each variable has a serial number that is never given twice).
+- **Comparing** one with a number, a text, a list or the like raises, as its truth and its `str` do; with `None` or anything else it is unequal. Two holdings of one variable are equal.
+- **Grants** are `/perm`'s in two more ways: a timed grant does not take the place of one that lasts longer, and one who holds only for a while hands on and takes back only what ends no later. Taking back needs `share`; taking what is not held changes nothing and is no failure. `rules` and `why` are for the owner, whoever holds anything on the variable, root and the console. **A variable keeps at most 200 grants and notes** (the oldest that is over makes way).
+- **A value** nests at most 32 deep; one crossing copies at most 10,000 values and 1 MiB, as any crossing does, and reads and writes count against a run's 2,000 questions.
+- **A saved session keeps** a name that holds a variable, or `server.shared_variables` itself (the prelude writes the statement that makes it again, asking nothing). A list that holds one is not kept. For this the script host asks the prelude after each run about each such name, with the steps of one run for all of them.
+- **In the world file** the section `engine:shared_variables`. One this build cannot read is left as it is, and then nothing is shared and `/shared_variable` says why.
+- **Not built:** `call` and `call_as_owner` (phase 7).
 
 ### 9.4 Functions and who they run as
 
@@ -511,7 +524,7 @@ Tests first in each phase, the safest piece next, verify, continue (the project'
 | **P playtest** | the protocol in `docs/history/permissions-survey/notes-5-models-and-method.md` (five testers, three rounds, success criteria first) on tasks T3, T8, T11, T13 first; planned in `permissions-playtest.md` | **no later than the first prototype of 4b's two layers** (P10) |
 | **data review** | a document: what Monty sees, and its Python names, for the owner's yes | owner's review; no code |
 | **5 scripts** | the Monty host, `>` and `{>}`, budget and limits, `server.players.by_nickname`, `re` denied | budget cut-off at the same step every run; `{>1+1}` prints `2`; a runaway loop is stopped; a script cannot reach what the actor may not |
-| **6 persistence** *(saving built 2026-12-02, see "As built (phase 6, saving)" after 9.3; shared variables and grants not yet)* | `PerPlayer` scope, source plus store, restart and sign-off survival, shared variables and grants | restart round trip; data of a missing plugin kept byte for byte; a shared variable two scripts both see |
+| **6 persistence** *(built 2026-12-02 and 03, see the two "As built (phase 6, ...)" after 9.3)* | `PerPlayer` scope, source plus store, restart and sign-off survival, shared variables and grants | restart round trip; data of a missing plugin kept byte for byte; a shared variable two scripts both see |
 | **7 marked functions** | marks, ceilings, "on behalf of", clearing on edit, the caller-target check | the confused-deputy tests (a function with a caller's target) |
 | **8 command blocks** | after block data exists: ownership, claim, ownerless stand-in, ownerless listing | banned owner's block loses power at once; `{.}` refused in a block |
 

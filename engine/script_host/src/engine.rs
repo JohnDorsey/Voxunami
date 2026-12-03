@@ -3,6 +3,7 @@
 mod keeping;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard,
         mpsc::{self, Receiver, Sender},
@@ -20,7 +21,7 @@ use monty_types::{
 use self::keeping::Surroundings;
 use crate::{
     kept::{KeptSession, NotRestored},
-    value::{Allowance, ObjectId, Refusal, ScriptValue, from_monty, id_of},
+    value::{Allowance, ObjectId, Refusal, ScriptValue, data_from_monty, from_monty, id_of},
     world::{ErrorKind, ScriptCall, ScriptError, ScriptWorld},
 };
 
@@ -152,6 +153,12 @@ pub struct ScriptSession {
     prelude: Option<Arc<str>>,
     /// Whether the interpreter has still to run the prelude and be given back the record.
     unprepared: bool,
+    /// The prelude's globals the game may answer with.
+    offered: Arc<[String]>,
+    /// The functions of the game that are given plain data of every kind.
+    data_functions: Arc<BTreeSet<String>>,
+    /// How the record keeps objects of the prelude's, if it keeps any.
+    kept_objects: Option<Arc<keeping::KeptObjects>>,
     /// What the session held after its last run, in the form that lasts.
     kept: Arc<KeptSession>,
     around: Surroundings,
@@ -165,9 +172,26 @@ impl ScriptSession {
             repl: Some(Box::new(repl)),
             prelude: None,
             unprepared: false,
+            offered: Arc::from([]),
+            data_functions: Arc::default(),
+            kept_objects: None,
             kept: Arc::default(),
             around: Surroundings::default(),
         }
+    }
+
+    /// Lets the game answer with objects the prelude made ([`ScriptValue::Offered`]): each of these globals as the
+    /// prelude left it. The prelude has to go on holding them.
+    pub fn offering(mut self, globals: &[&str]) -> Self {
+        self.offered = globals.iter().map(|name| (*name).to_owned()).collect();
+        self
+    }
+
+    /// Gives these functions of the game their arguments as plain data of every kind a record keeps, dictionaries and
+    /// sets among them ([`ScriptValue::Data`]). Any other function is given only what [`ScriptValue`] otherwise holds.
+    pub fn giving_data_to(mut self, functions: &[&str]) -> Self {
+        self.data_functions = Arc::new(functions.iter().map(|name| (*name).to_owned()).collect());
+        self
     }
 
     /// A session that first runs `prelude`: the definitions the game wants every script to have (classes and functions).
@@ -178,6 +202,18 @@ impl ScriptSession {
         session.prelude = Some(prelude);
         session.unprepared = true;
         session
+    }
+
+    /// Keeps objects of the prelude's in the record: for a global holding an object of one of the `kinds` (by the name
+    /// of its type), the prelude's function `written_by` is called with the object and the global's name, and gives the
+    /// statement that makes it again, or `None`. The function may ask nothing of the game, and all such calls after a
+    /// run share the steps of one run.
+    pub fn keeping_objects(mut self, kinds: &[&str], written_by: &str) -> Self {
+        self.kept_objects = Some(Arc::new(keeping::KeptObjects {
+            kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+            written_by: written_by.to_owned(),
+        }));
+        self
     }
 
     /// A session that begins with what a record holds: before its first line, after the prelude, the values are handed
@@ -270,6 +306,9 @@ struct Job {
     /// Whether the prelude and the record are still to go into the interpreter.
     unprepared: bool,
     prelude: Option<Arc<str>>,
+    offered: Arc<[String]>,
+    data_functions: Arc<BTreeSet<String>>,
+    kept_objects: Option<Arc<keeping::KeptObjects>>,
     kept: Arc<KeptSession>,
     around: Surroundings,
     code: String,
@@ -327,6 +366,9 @@ impl ScriptEngine {
             limits: session.limits.clone(),
             unprepared: session.unprepared,
             prelude: session.prelude.clone(),
+            offered: Arc::clone(&session.offered),
+            data_functions: Arc::clone(&session.data_functions),
+            kept_objects: session.kept_objects.clone(),
             kept: Arc::clone(&session.kept),
             around: session.around.clone(),
             code: code.to_owned(),
@@ -464,6 +506,7 @@ struct Questions {
     allowances: Allowances,
     events: Sender<Event>,
     answers: Arc<Mutex<Receiver<Answer>>>,
+    data_functions: Arc<BTreeSet<String>>,
     ledger: Mutex<Ledger>,
 }
 
@@ -480,6 +523,8 @@ struct Ledger {
     refused: bool,
     /// Whether the calling thread went away: there is nobody to answer or to report to.
     abandoned: bool,
+    /// What the prelude offers, by name.
+    offered: Arc<BTreeMap<String, MontyObject>>,
 }
 
 impl Questions {
@@ -535,7 +580,10 @@ impl Questions {
                 if object.is_none() {
                     self.ledger().answered.push(name.to_owned());
                 }
-                NameLookupResult::Value(value.to_monty())
+                match self.for_the_script(&value) {
+                    Ok(value) => NameLookupResult::Value(value),
+                    Err(error) => NameLookupResult::Error(exception(error)),
+                }
             }
             Ok(None) => NameLookupResult::Undefined,
             Err(error) => NameLookupResult::Error(exception(error)),
@@ -557,7 +605,8 @@ impl Questions {
             }
             self.count(&mut ledger)?;
         }
-        let (arguments, keywords) = match convert_arguments(arguments) {
+        let as_data = receiver.is_none() && self.data_functions.contains(function);
+        let (arguments, keywords) = match convert_arguments(arguments, as_data) {
             Ok(converted) => converted,
             Err(error) => return Ok(ExtFunctionResult::Error(exception(error))),
         };
@@ -571,9 +620,24 @@ impl Questions {
             keywords,
         });
         Ok(match self.put(request)? {
-            Ok(value) => ExtFunctionResult::Return(value.unwrap_or(ScriptValue::None).to_monty()),
+            Ok(value) => match self.for_the_script(&value.unwrap_or(ScriptValue::None)) {
+                Ok(value) => ExtFunctionResult::Return(value),
+                Err(error) => ExtFunctionResult::Error(exception(error)),
+            },
             Err(error) => ExtFunctionResult::Error(exception(error)),
         })
+    }
+
+    /// An answer of the game's as the interpreter takes it.
+    fn for_the_script(&self, value: &ScriptValue) -> Result<MontyObject, ScriptError> {
+        match value {
+            ScriptValue::Offered(name) => {
+                self.ledger().offered.get(name).cloned().ok_or_else(|| {
+                    ScriptError::new(ErrorKind::Runtime, format!("nothing is offered as {name}"))
+                })
+            }
+            other => Ok(other.to_monty()),
+        }
     }
 
     /// Hands the calling thread what has been printed and not yet handed over. False when it went away.
@@ -810,6 +874,9 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         limits,
         unprepared,
         prelude,
+        offered,
+        data_functions,
+        kept_objects,
         kept,
         mut around,
         code,
@@ -823,8 +890,10 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         },
         events: events.clone(),
         answers: Arc::clone(answers),
+        data_functions,
         ledger: Mutex::default(),
     });
+    questions.ledger().offered = Arc::clone(&around.offered);
     repl.set_inline_host(Some(Arc::clone(&questions) as Arc<dyn InlineHost>));
     let mut drive = Drive {
         questions,
@@ -845,6 +914,28 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
                 Fed::Abandoned => return abandoned(),
             };
             around.prelude = Arc::new(keeping::as_the_prelude_left_it(&repl, limits.kept_bytes));
+            let mut made = BTreeMap::new();
+            for name in offered.iter() {
+                repl = match drive.feed(repl, name) {
+                    Fed::Value(repl, value) => {
+                        made.insert(name.clone(), value);
+                        repl
+                    }
+                    Fed::Failed(repl, failure) => {
+                        let failure = ScriptFailure {
+                            kind: failure.kind,
+                            message: format!(
+                                "the session could not be prepared: {}",
+                                failure.message
+                            ),
+                        };
+                        return finish(drive, Some(repl), true, Err(failure), 0);
+                    }
+                    Fed::Abandoned => return abandoned(),
+                };
+            }
+            around.offered = Arc::new(made);
+            drive.questions.ledger().offered = Arc::clone(&around.offered);
         }
         let Some(restored) = drive.restore(repl, &kept, limits.steps_per_run) else {
             return abandoned();
@@ -872,12 +963,22 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
     around
         .answered
         .extend(std::mem::take(&mut drive.questions.ledger().answered));
-    let (now, newly_too_large) = if limits.kept_bytes == 0 {
-        (Arc::clone(&kept), Vec::new())
+    let (repl, now, newly_too_large) = if limits.kept_bytes == 0 {
+        (repl, Arc::clone(&kept), Vec::new())
     } else {
-        let now = keeping::keep(&repl, &mut around, limits.kept_bytes);
+        let mut globals = repl.global_contents(limits.kept_bytes);
+        let repl = match &kept_objects {
+            Some(objects) => {
+                match drive.write_objects(repl, &mut globals, objects, limits.steps_per_run) {
+                    Some(repl) => repl,
+                    None => return abandoned(),
+                }
+            }
+            None => repl,
+        };
+        let now = keeping::keep(globals, &mut around, limits.kept_bytes);
         let newly = keeping::newly_too_large(&kept, &now);
-        (Arc::new(now), newly)
+        (repl, Arc::new(now), newly)
     };
     let mut finished = finish(drive, Some(repl), false, result, steps);
     finished.outcome.not_restored = not_restored;
@@ -943,18 +1044,25 @@ fn ask(events: &Sender<Event>, answers: &Receiver<Answer>, request: Request) -> 
 
 type Arguments = (Vec<ScriptValue>, Vec<(String, ScriptValue)>);
 
-fn convert_arguments(call: &CallArgs) -> Result<Arguments, ScriptError> {
+fn convert_arguments(call: &CallArgs, as_data: bool) -> Result<Arguments, ScriptError> {
     let refuse = |refusal: Refusal| ScriptError::new(ErrorKind::Type, refusal.message());
     // (one allowance for all of them: each may be within bounds and all of them together not)
     let mut allowance = Allowance::default();
+    let mut taken = |value| {
+        if as_data {
+            data_from_monty(value, 0, &mut allowance).map(ScriptValue::Data)
+        } else {
+            from_monty(value, 0, &mut allowance)
+        }
+    };
     let mut arguments = Vec::new();
     for argument in call.args() {
-        arguments.push(from_monty(argument, 0, &mut allowance).map_err(refuse)?);
+        arguments.push(taken(argument).map_err(refuse)?);
     }
     let mut keywords = Vec::new();
     for (name, value) in call.kwargs() {
         let name = name.as_str().unwrap_or_default().to_owned();
-        keywords.push((name, from_monty(value, 0, &mut allowance).map_err(refuse)?));
+        keywords.push((name, taken(value).map_err(refuse)?));
     }
     Ok((arguments, keywords))
 }

@@ -228,7 +228,10 @@ fn cuts_short(new: Option<u64>, old: Option<u64>) -> bool {
 }
 
 /// `[for TIME]`, as the words that are left of a call.
-fn for_how_long<'word>(words: &[&'word str], usage: &str) -> Result<Option<&'word str>, String> {
+pub(crate) fn for_how_long<'word>(
+    words: &[&'word str],
+    usage: &str,
+) -> Result<Option<&'word str>, String> {
     match words {
         [] => Ok(None),
         ["for", time] => Ok(Some(time)),

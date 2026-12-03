@@ -1,7 +1,7 @@
 //! What the script host promises, against a stand-in game with two players: Alex (key `key1`) and Blake (key `key2`).
 
 use script_host::{
-    ErrorKind, FailureKind, ObjectId, RunOutcome, RunSettings, ScriptCall, ScriptClass,
+    ErrorKind, FailureKind, KeptValue, ObjectId, RunOutcome, RunSettings, ScriptCall, ScriptClass,
     ScriptEngine, ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue, ScriptWorld,
 };
 
@@ -9,6 +9,8 @@ use script_host::{
 mod asking_inside;
 #[path = "script_host_parts/keeping.rs"]
 mod keeping;
+#[path = "script_host_parts/offers_and_data.rs"]
+mod offers_and_data;
 
 const SERVER: u128 = 10;
 const PLAYERS: u128 = 11;
@@ -70,6 +72,8 @@ struct StandInWorld {
     may_observe_others: bool,
     /// What was handed over as printed, a piece each, with the calls between them.
     heard: Vec<String>,
+    /// What the function that takes data was last given.
+    stored: Option<KeptValue>,
 }
 
 impl ScriptWorld for StandInWorld {
@@ -92,6 +96,7 @@ impl ScriptWorld for StandInWorld {
         Ok(match (object_id.0, name) {
             (SERVER, "players") => Some(object("Players", 2, PLAYERS, vec![])),
             (SERVER, "ticks") => Some(ScriptValue::Integer(1200)),
+            (SERVER, "box") => Some(ScriptValue::Offered("_box".to_owned())),
             (id, "nickname") if id > PLAYER_BASE && id < POSITION_BASE => {
                 Some(ScriptValue::text(nickname(number)))
             }
@@ -124,6 +129,14 @@ impl ScriptWorld for StandInWorld {
             call.function.as_str(),
             call.arguments.as_slice(),
         ) {
+            (None, "_put", [ScriptValue::Data(value)]) => {
+                self.stored = Some(value.clone());
+                Ok(ScriptValue::None)
+            }
+            (None, "_take", []) => Ok(self
+                .stored
+                .clone()
+                .map_or(ScriptValue::None, ScriptValue::Data)),
             (Some(ObjectId(PLAYERS)), "by_nickname", [ScriptValue::Text(wanted)]) => [1, 2]
                 .into_iter()
                 .find(|number| nickname(*number).eq_ignore_ascii_case(wanted))

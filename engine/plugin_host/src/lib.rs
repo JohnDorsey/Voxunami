@@ -28,7 +28,10 @@ mod registry;
 mod rules;
 mod script_data;
 mod script_saves;
+mod script_sharing;
 mod scripts;
+mod shared_command;
+mod shared_variables;
 mod spec;
 
 pub use command::{

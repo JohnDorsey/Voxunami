@@ -2968,3 +2968,16 @@ A bug of phase 5, found while testing what the interpreter allows for the sharin
 - **`script_host`:** the questions of the loop and of the interpreter go through one `Questions`, so the allowance, the prelude's silence, printing order and what the game answered for are the same both ways.
 
 **Tests:** script host 12 (`script_host_parts/asking_inside.rs`); of the first 11, all but the one that holds the prelude silent failed before the change, one of them wrongly (it took a method of the game as a value, which nothing offers; corrected). 1 through the server with its permissions; fork 15 (`inline_host.rs`). Fork: 1,561 passed under `memory-model-checks` and the one known slow failure (passes without the feature); `monty-datatest` 1,632 passed and the 2 known CPython-half failures.
+
+## Scripting: shared variables (2026-12-03, branch `scripting-integration`)
+
+The rest of phase 6, as the owner approved it (`docs/specs/scripting-sharing-review.md`, V1 to V10; spec "As built (phase 6, shared variables)").
+
+- **`script_host`:** a prelude can offer objects the game answers with, so that `server.shared_variables` and a variable have Python behaviour (no change to the fork: a sandbox instance handed back is the same object, tried first); functions the session names are given plain data of every kind; a record keeps objects of the prelude's by the statement the prelude writes.
+- **`plugin_host`:** the store (a plain data structure with its own tests), `shared.py`, `/shared_variable`, the permission `engine:script.create_shared_variables`, the section `engine:shared_variables`.
+
+**Broken on purpose,** 15 ways: one went unnoticed (without the need for `share` to take back, anyone could learn who holds what by trying), now asserted.
+
+**Measured** (release, Windows, the test server, over a line that costs about 130 us with its server step): `get()` of a 64 KiB value (4,000 numbers) +0.45 ms; **1,000 such reads in one line 0.40 s**, 1,000 writes 0.22 s (a run may ask 2,000 times, and the step budget does not see the copying); a session that holds 100 variables in its names +0.6 ms a line, 900 names +6 ms (about 7 us a name: the statement for each is asked of the prelude after every run).
+
+**Tests:** store 20, script host 10 (`script_host_parts/offers_and_data.rs`), through the server 24 (`host_parts/script_shared*.rs`). The new command is one more in every list of commands: the pinned lists were updated and the Cave recording repinned (46 bytes, cause checked, `golden_session.rs`). The whole workspace after: 5,018 passed, 8 ignored; clippy and the documentation build clean. Windows only.

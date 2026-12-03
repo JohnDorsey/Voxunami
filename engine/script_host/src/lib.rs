@@ -26,7 +26,7 @@ pub use kept::{
     Kept, KeptGlobal, KeptSession, KeptValue, MAXIMUM_KEPT_NAMES, NotRestored, Unkept, Unrestored,
 };
 pub use value::{
-    MAXIMUM_VALUE_DEPTH, MAXIMUM_VALUE_ITEMS, MAXIMUM_VALUE_TEXT_BYTES, ObjectId, ScriptClass,
-    ScriptObject, ScriptValue,
+    MAXIMUM_DATA_DEPTH, MAXIMUM_VALUE_DEPTH, MAXIMUM_VALUE_ITEMS, MAXIMUM_VALUE_TEXT_BYTES,
+    ObjectId, ScriptClass, ScriptObject, ScriptValue,
 };
 pub use world::{ErrorKind, ScriptCall, ScriptError, ScriptWorld};

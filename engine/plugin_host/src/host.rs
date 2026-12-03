@@ -30,7 +30,9 @@ use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
 use crate::script_data::ScriptAttribute;
+use crate::script_sharing;
 use crate::scripts::{self, Owner, ServerView, Unread};
+use crate::shared_command::{self, SHARED_COMMAND};
 use crate::spec::Phase;
 
 /// The most events delivered in one tick. A plugin whose handlers send events that make the same
@@ -404,6 +406,33 @@ impl CommandRunner<'_> {
             }
             return Ok(CommandValue::None);
         }
+        if call.name == SHARED_COMMAND && !registry.commands.is_empty() {
+            let spec = shared_command::spec();
+            let arguments = spec
+                .parse_items(&call.items)
+                .map_err(Fault::bad_arguments)?;
+            let subcommand = arguments.subcommand();
+            let asked = spec.asked(HELP_PACK, subcommand);
+            caller
+                .check_and_remember(
+                    &mut queue.permissions,
+                    &asked,
+                    &typed(&spec, subcommand),
+                    now,
+                )
+                .map_err(Fault::not_permitted)?;
+            let replies = shared_command::run(
+                &mut queue.scripts.shared,
+                &queue.permissions,
+                &caller.actor,
+                &arguments,
+                world,
+            )?;
+            for reply in replies {
+                caller.tell(world, &reply);
+            }
+            return Ok(CommandValue::None);
+        }
         let Some(entry) = registry.commands.get(call.name.as_str()) else {
             let usages: Vec<String> = commands_seen_by(registry, &queue.permissions, caller, now)
                 .iter()
@@ -469,6 +498,7 @@ impl CommandRunner<'_> {
         let spec = match name {
             HELP_COMMAND if !registry.commands.is_empty() => Some(help_spec()),
             PERM_COMMAND if !registry.commands.is_empty() => Some(perm_command::spec(true)),
+            SHARED_COMMAND if !registry.commands.is_empty() => Some(shared_command::spec()),
             _ => registry.commands.get(name).map(|entry| entry.spec.clone()),
         };
         let Some(spec) = spec else {
@@ -623,6 +653,33 @@ impl RunningCode<'_, '_> {
         )
     }
 
+    /// A call of `server.shared_variables` or of a variable it gave, as the one the script runs as.
+    fn shared_variables(&mut self, call: &ScriptCall) -> Result<ScriptValue, ScriptError> {
+        let now = self.runner.world.world_tick();
+        let caller = &self.runner.caller;
+        let queue = &mut *self.runner.queue;
+        let permissions = &mut queue.permissions;
+        let asker = shared_command::asker(permissions, &caller.actor);
+        script_sharing::answer(&mut queue.scripts.shared, &asker, call, now, || {
+            let create = scripts::create_shared_permission();
+            caller
+                .check_and_remember(permissions, &create.asked(), &create.typed(), now)
+                .map_err(|refusal| {
+                    let reason = caller
+                        .check(permissions, &create.asked(), now)
+                        .err()
+                        .unwrap_or(refusal);
+                    ScriptError::new(
+                        ErrorKind::Permission,
+                        format!(
+                            "you may not create shared variables: {reason} ({})",
+                            create.id
+                        ),
+                    )
+                })
+        })
+    }
+
     /// `_run_command(path, ...)`: runs a command for the script and gives `(ok, value, message, reason)`.
     fn command_for_script(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
         let wrong = |message: &str| ScriptError::new(ErrorKind::Type, message);
@@ -680,7 +737,9 @@ impl ScriptWorld for RunningCode<'_, '_> {
     }
 
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
-        if call.receiver.is_none() && call.function == scripts::RUN_COMMAND_FUNCTION {
+        if call.receiver.is_none() && script_sharing::FUNCTIONS.contains(&call.function.as_str()) {
+            self.shared_variables(&call)
+        } else if call.receiver.is_none() && call.function == scripts::RUN_COMMAND_FUNCTION {
             self.command_for_script(call)
         } else if call.receiver.is_none() && call.function == scripts::DESCRIBE_FUNCTION {
             let [value] = call.arguments.as_slice() else {
@@ -812,6 +871,7 @@ fn command_list(registry: &Registry) -> Vec<CommandSpec> {
         .collect();
     specs.push(help_spec());
     specs.push(perm_command::spec(true));
+    specs.push(shared_command::spec());
     specs.sort_by_key(CommandSpec::name);
     specs
 }
@@ -1274,6 +1334,7 @@ impl GameLogic for PluginHost {
             .flat_map(|entry| (entry.write)())
             .collect();
         sections.extend(self.queue.scripts.section());
+        sections.extend(self.queue.scripts.shared.section());
         sections.sort_by(|first, second| first.identifier.cmp(&second.identifier));
         sections
     }

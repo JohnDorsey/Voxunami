@@ -6,7 +6,8 @@ use std::{
     sync::Arc,
 };
 
-use monty::{GlobalContent, MontyRepl};
+use monty::{GlobalContent, MontyRepl, SessionGlobal};
+use monty_types::MontyObject;
 
 use super::{Drive, Fed};
 use crate::kept::{
@@ -18,6 +19,8 @@ use crate::kept::{
 pub(super) struct Surroundings {
     /// What every global the prelude bound held after it.
     pub(super) prelude: Arc<BTreeMap<String, GlobalContent>>,
+    /// What the prelude offers the game to answer with, by name.
+    pub(super) offered: Arc<BTreeMap<String, MontyObject>>,
     /// The names the game has answered for, which the interpreter then holds as globals.
     pub(super) answered: BTreeSet<String>,
     /// What came from the record and could not be put back. It stays in the record until its name is bound again.
@@ -34,14 +37,25 @@ pub(super) fn as_the_prelude_left_it(
         .collect()
 }
 
-/// The record of what the session holds now: the globals that are neither the prelude's nor the game's, and what is still
-/// waiting to come back.
-pub(super) fn keep(repl: &MontyRepl, around: &mut Surroundings, room: usize) -> KeptSession {
+/// Objects of the prelude's that a record keeps (see [`super::ScriptSession::keeping_objects`]).
+#[derive(Debug)]
+pub(super) struct KeptObjects {
+    pub(super) kinds: Vec<String>,
+    pub(super) written_by: String,
+}
+
+/// The record of what the session holds now, `globals`: those that are neither the prelude's nor the game's, and what is
+/// still waiting to come back.
+pub(super) fn keep(
+    globals: Vec<SessionGlobal>,
+    around: &mut Surroundings,
+    room: usize,
+) -> KeptSession {
     let mut entries = Vec::new();
     let mut left_out = 0u32;
     let mut statement_room = room;
     let mut bound = BTreeSet::new();
-    for global in repl.global_contents(room) {
+    for global in globals {
         // `_` is what the last line gave; a name of the prelude's that begins with `_` is the prelude's own whatever it
         // has come to hold, and any other is the player's once it holds something else
         let preludes = around
@@ -204,6 +218,46 @@ impl Drive {
         })
     }
 
+    /// For each global that holds an object of the prelude's that is kept, asks the prelude for the statement that
+    /// makes it again, which then stands as what the global holds. `None` when the calling thread went away.
+    pub(super) fn write_objects(
+        &mut self,
+        mut repl: Box<MontyRepl>,
+        globals: &mut [SessionGlobal],
+        objects: &KeptObjects,
+        steps: u64,
+    ) -> Option<Box<MontyRepl>> {
+        let started = repl.tracker().steps();
+        let printed = self.printed.len();
+        // (a script can bind the function anew, so it is given no way to the game and no steps without end)
+        let asked_before = std::mem::replace(&mut self.questions.ledger().may_ask, false);
+        repl.set_last_value_binding(false);
+        for global in globals {
+            let kept = matches!(&global.content, GlobalContent::Other(kind) if objects.kinds.contains(kind));
+            if !kept || global.name.starts_with('_') || !is_a_name(&global.name) {
+                continue;
+            }
+            if repl.tracker().steps().saturating_sub(started) >= steps {
+                break;
+            }
+            let question = format!("{}({}, '{}')", objects.written_by, global.name, global.name);
+            repl = match self.feed(repl, &question) {
+                Fed::Value(repl, statement) => {
+                    if let Some(statement) = statement.as_ref().as_str() {
+                        global.content = GlobalContent::Source(statement.to_owned());
+                    }
+                    repl
+                }
+                Fed::Failed(repl, _) => repl,
+                Fed::Abandoned => return None,
+            };
+        }
+        repl.set_last_value_binding(true);
+        self.printed.truncate(printed);
+        self.questions.ledger().may_ask = asked_before;
+        Some(repl)
+    }
+
     /// Hands values to the session, all at once; should that fail, one at a time, to bring back all that can be.
     fn hand_in<'record>(
         &mut self,
@@ -236,4 +290,12 @@ impl Drive {
         }
         Some(repl)
     }
+}
+
+/// Whether a global's name can be written into a line of code as it is.
+fn is_a_name(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_alphabetic() || first == '_')
+        && name
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '_')
 }

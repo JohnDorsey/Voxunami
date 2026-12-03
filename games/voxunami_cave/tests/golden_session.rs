@@ -413,8 +413,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// The cave's commands as trees (2026-11-29): the list of commands in the reply to `/nonsense` names their subcommands (`/gamemode [creative|survival]`, `/joint lock|unlock|...`, `/light [classic|multiscale]`, `/ship create|push|...`), 10 + 24 + 5 + 46 = 85 bytes more, 7,222,907 to 7,222,992; the sum of the four strings is what the run gave. The saved world's hash did not move.
 /// `/perm` (2026-11-29, scripting phase 4a): the player of this session is root, being in the process, so the list of commands in the reply to `/nonsense` names `/perm [group]`, `, ` and 13 bytes, 15 in all, 7,222,992 to 7,223,007, as predicted. The saved world's hash did not move (a world with no op saves nothing of permissions).
 /// Rules (2026-11-30, scripting phase 4b): that entry names ten more subcommands, `|grant|deny|revoke|ban|unban|why|what|who|rules|log`, 51 bytes, 7,223,007 to 7,223,058, as predicted; with those 51 taken out of the reply again the old hashes came back. The saved world's hash did not move (rules are the server's, not the world's).
+/// `/shared_variable` (2026-12-03, scripting phase 6): the list of commands in the reply to `/nonsense` names it and its subcommands, `, /shared_variable grant|revoke|list|rules|why`, 46 bytes, 7,223,058 to 7,223,104, as counted. **Control:** with the command left out of the list (that one line), this test and `play.rs` passed with the old numbers. The saved world's hash did not move (no shared variable is made). Windows only.
 const PINNED: (u64, usize, u64) = (
-    17_307_868_603_911_528_628,
-    7_223_058,
+    16_933_509_186_098_749_568,
+    7_223_104,
     10_072_587_723_607_525_272,
 );

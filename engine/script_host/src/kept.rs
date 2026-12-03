@@ -258,7 +258,38 @@ fn read_value(reader: &mut ByteReader<'_>, depth: usize) -> Result<KeptValue, De
     })
 }
 
+/// What one value counts for in a limit on how much is kept, besides the bytes of a text.
+const VALUE_ROOM: usize = 16;
+
 impl KeptValue {
+    /// What the value counts for in a limit: 16 bytes for it and for each value in it, and the bytes of its texts, as the
+    /// limit on a session's record counts.
+    pub fn room(&self) -> usize {
+        let own = match self {
+            Self::None | Self::Boolean(_) | Self::Integer(_) | Self::Float(_) => 0,
+            Self::WideInteger(bytes) | Self::Bytes(bytes) => bytes.len(),
+            Self::Text(text) => text.len(),
+            Self::List(items) | Self::Tuple(items) | Self::Set(items) | Self::FrozenSet(items) => {
+                items.iter().map(Self::room).sum()
+            }
+            Self::Dictionary(pairs) => pairs
+                .iter()
+                .map(|(key, value)| key.room() + value.room())
+                .sum(),
+        };
+        VALUE_ROOM + own
+    }
+
+    /// Writes the value as a record holds one, for [`KeptValue::read`].
+    pub fn write(&self, writer: &mut ByteWriter) {
+        write_value(writer, self);
+    }
+
+    /// Reads a value, with every length and depth checked.
+    pub fn read(reader: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        read_value(reader, 0)
+    }
+
     /// Plain data as the interpreter gives it. `None` for anything else.
     pub(crate) fn from_monty(value: ObjectRef<'_>) -> Option<Self> {
         let items = |ids: &[_]| {

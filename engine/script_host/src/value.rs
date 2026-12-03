@@ -5,9 +5,15 @@ use monty_types::{
     unstable::{self, MontyNode},
 };
 
+use crate::kept::KeptValue;
+
 /// How many levels of list and tuple a value may nest, going either way. Deeper than this is refused rather than walked,
 /// so a script cannot make the game recurse.
 pub const MAXIMUM_VALUE_DEPTH: usize = 16;
+
+/// How deep plain data given to a function that takes data may nest ([`ScriptValue::Data`]): as deep as a session's
+/// record gives a value.
+pub const MAXIMUM_DATA_DEPTH: usize = 32;
 
 /// How many values one crossing may copy out of the interpreter: a value and everything in it, or the arguments of a call
 /// together. A script can make a list that holds one list over and over for a handful of steps, and copying it out builds
@@ -39,11 +45,16 @@ impl Allowance {
     }
 
     fn text(&mut self, text: &str) -> Result<String, Refusal> {
+        self.bytes(text.len())?;
+        Ok(text.to_owned())
+    }
+
+    fn bytes(&mut self, length: usize) -> Result<(), Refusal> {
         self.text_bytes = self
             .text_bytes
-            .checked_sub(text.len())
+            .checked_sub(length)
             .ok_or(Refusal::TooLarge)?;
-        Ok(text.to_owned())
+        Ok(())
     }
 }
 
@@ -81,7 +92,8 @@ pub struct ScriptObject {
     pub fixed: Vec<(String, ScriptValue)>,
 }
 
-/// A value a script and the game hand to each other. Only plain data and handles: no function, no class, no mapping.
+/// A value a script and the game hand to each other. Only plain data and handles: no function, no class, and mappings
+/// and sets only as [`ScriptValue::Data`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptValue {
     None,
@@ -92,6 +104,12 @@ pub enum ScriptValue {
     List(Vec<ScriptValue>),
     Tuple(Vec<ScriptValue>),
     Object(ScriptObject),
+    /// Plain data of every kind a session's record keeps. A function the session gives data to
+    /// ([`crate::ScriptSession::giving_data_to`]) gets all its arguments so, and the game may answer anything with it.
+    Data(KeptValue),
+    /// The object the session's prelude made and offers under this name ([`crate::ScriptSession::offering`]). Only the
+    /// game answers with it, and only as the whole answer.
+    Offered(String),
 }
 
 impl ScriptValue {
@@ -124,6 +142,9 @@ impl ScriptValue {
                     }),
                 )
             }
+            Self::Data(data) => data.to_monty(),
+            // (inside another value there is no session to take it from)
+            Self::Offered(_) => MontyObject::none(),
         }
     }
 }
@@ -143,8 +164,8 @@ pub(crate) fn id_of(uuid: MontyUuid) -> ObjectId {
 pub(crate) enum Refusal {
     /// The value has a type the game does not accept (a function, a dictionary, ...).
     Type(String),
-    /// Lists nest deeper than [`MAXIMUM_VALUE_DEPTH`].
-    TooDeep,
+    /// Values nest deeper than this.
+    TooDeep(usize),
     /// More than [`MAXIMUM_VALUE_ITEMS`] values or [`MAXIMUM_VALUE_TEXT_BYTES`] of text.
     TooLarge,
 }
@@ -152,8 +173,13 @@ pub(crate) enum Refusal {
 impl Refusal {
     pub(crate) fn message(&self) -> String {
         match self {
+            // (all the interpreter says of a function, a module or a value that holds itself)
+            Self::Type(name) if name == "repr" || name == "cycle" => {
+                "a function, a module or a value that holds itself cannot be given to the game"
+                    .to_owned()
+            }
             Self::Type(name) => format!("a value of type '{name}' cannot be given to the game"),
-            Self::TooDeep => format!("a value nests more than {MAXIMUM_VALUE_DEPTH} levels deep"),
+            Self::TooDeep(deepest) => format!("a value nests more than {deepest} levels deep"),
             Self::TooLarge => format!(
                 "a value is too large to give to the game (more than {MAXIMUM_VALUE_ITEMS} items or \
                  {MAXIMUM_VALUE_TEXT_BYTES} bytes of text)"
@@ -169,7 +195,7 @@ pub(crate) fn from_monty(
     allowance: &mut Allowance,
 ) -> Result<ScriptValue, Refusal> {
     if depth > MAXIMUM_VALUE_DEPTH {
-        return Err(Refusal::TooDeep);
+        return Err(Refusal::TooDeep(MAXIMUM_VALUE_DEPTH));
     }
     allowance.item()?;
     match value.type_name() {
@@ -198,6 +224,55 @@ pub(crate) fn from_monty(
         other => handle_from_monty(value, depth, allowance)?
             .ok_or_else(|| Refusal::Type(other.to_owned())),
     }
+}
+
+/// Plain data out of the interpreter for a function that takes data, copied within `allowance`.
+pub(crate) fn data_from_monty(
+    value: monty_types::ObjectRef<'_>,
+    depth: usize,
+    allowance: &mut Allowance,
+) -> Result<KeptValue, Refusal> {
+    if depth > MAXIMUM_DATA_DEPTH {
+        return Err(Refusal::TooDeep(MAXIMUM_DATA_DEPTH));
+    }
+    allowance.item()?;
+    let within = |ids: &[_], allowance: &mut Allowance| {
+        ids.iter()
+            .map(|&id| data_from_monty(unstable::child(value, id), depth + 1, allowance))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(match unstable::node(value) {
+        MontyNode::None => KeptValue::None,
+        MontyNode::Bool(value) => KeptValue::Boolean(*value),
+        MontyNode::Int(number) => KeptValue::Integer(*number),
+        MontyNode::BigInt(number) => {
+            let digits = number.to_signed_bytes_le();
+            allowance.bytes(digits.len())?;
+            KeptValue::WideInteger(digits)
+        }
+        MontyNode::Float(number) => KeptValue::Float(number.to_bits()),
+        MontyNode::String(text) => KeptValue::Text(allowance.text(text)?),
+        MontyNode::Bytes(bytes) => {
+            allowance.bytes(bytes.len())?;
+            KeptValue::Bytes(bytes.clone())
+        }
+        MontyNode::List(ids) => KeptValue::List(within(ids, allowance)?),
+        MontyNode::Tuple(ids) => KeptValue::Tuple(within(ids, allowance)?),
+        MontyNode::Set(ids) => KeptValue::Set(within(ids, allowance)?),
+        MontyNode::FrozenSet(ids) => KeptValue::FrozenSet(within(ids, allowance)?),
+        MontyNode::Dict(pairs) => KeptValue::Dictionary(
+            pairs
+                .iter()
+                .map(|&(key, held)| {
+                    Ok((
+                        data_from_monty(unstable::child(value, key), depth + 1, allowance)?,
+                        data_from_monty(unstable::child(value, held), depth + 1, allowance)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, Refusal>>()?,
+        ),
+        _ => return Err(Refusal::Type(value.type_name().to_owned())),
+    })
 }
 
 /// A handle the game made, given back by the script: it arrives as it was made. `None` for anything else, an object of a

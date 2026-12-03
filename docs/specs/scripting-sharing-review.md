@@ -1,6 +1,6 @@
 # Sharing review: shared variables, and what they are called
 
-**Status: answered by the owner on 2026-12-03 (see "Answers"). Not built yet.** `scripting-spec.md` 9.5 and S7 decided that there are shared variables with an owner and grants; this fixes how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed.
+**Status: answered by the owner on 2026-12-03 (see "Answers") and built the same day** (what differs: `scripting-spec.md`, "As built (phase 6, shared variables)"). `scripting-spec.md` 9.5 and S7 decided that there are shared variables with an owner and grants; this fixes how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed.
 
 ## Answers (the owner, 2026-12-03)
 

@@ -1,0 +1,343 @@
+//! Shared variables as code uses them: `server.shared_variables` and what it gives
+//! (`docs/specs/scripting-sharing-review.md`).
+//!
+//! `root` is the first player and root; `second` has been allowed to run code and nothing more.
+
+use super::script_data::{one, reading, run};
+use super::*;
+
+const CREATE: &str = "engine:script.create_shared_variables";
+
+fn short_key(number: u8) -> String {
+    key_of(number).to_string()[..8].to_owned()
+}
+
+fn quietly(rig: &mut Rig, client: &mut Client, line: &str) {
+    assert_eq!(run(rig, client, line), Vec::<String>::new(), "{line}");
+}
+
+#[test]
+fn one_creates_a_shared_variable_and_reads_writes_and_changes_it() {
+    let (mut rig, mut root, _second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">score = server.shared_variables.create('red_score', 0)",
+    );
+    quietly(&mut rig, &mut root, ">score.set(score.get() + 1)");
+    assert_eq!(one(&mut rig, &mut root, ">score.get()"), "1");
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">score.change(lambda points: points + 10)"
+        ),
+        "11"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.shared_variables.by_name('red_score').get()"
+        ),
+        "11"
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">score"),
+        "SharedVariable('red_score')"
+    );
+    assert_eq!(one(&mut rig, &mut root, ">score.name"), "'red_score'");
+    assert_eq!(
+        one(&mut rig, &mut root, ">score.owner_key == me.key"),
+        "True"
+    );
+}
+
+#[test]
+fn get_gives_a_copy_and_any_plain_data_goes_in_and_comes_out() {
+    let (mut rig, mut root, _second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">kept = server.shared_variables.create('kept', {'names': ['a'], ('p', 1): {2, 3}, 'b': b'xy', 'n': 2 ** 80})",
+    );
+    quietly(&mut rig, &mut root, ">kept.get()['names'].append('lost')");
+    assert_eq!(one(&mut rig, &mut root, ">kept.get()['names']"), "['a']");
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">kept.change(lambda old: {**old, 'names': old['names'] + ['b']})['names']"
+        ),
+        "['a', 'b']"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">v = kept.get()\nv[('p', 1)], v['b'], v['n'] == 2 ** 80"
+        ),
+        "({2, 3}, b'xy', True)"
+    );
+}
+
+#[test]
+fn no_handle_and_no_function_goes_in() {
+    let (mut rig, mut root, _second) = reading();
+    for line in [
+        ">server.shared_variables.create('who', me)",
+        ">server.shared_variables.create('how', lambda: 1)",
+    ] {
+        let said = one(&mut rig, &mut root, line);
+        assert!(said.starts_with("TypeError"), "{line}: {said}");
+    }
+    assert_eq!(
+        one(&mut rig, &mut root, ">server.shared_variables.all()"),
+        "[]"
+    );
+}
+
+#[test]
+fn another_finds_it_by_name_and_may_do_nothing_with_it() {
+    let (mut rig, mut root, mut second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">score = server.shared_variables.create('score', 1)",
+    );
+    quietly(
+        &mut rig,
+        &mut second,
+        ">score = server.shared_variables.by_name('score')",
+    );
+    let owner = short_key(1);
+    for (line, doing) in [
+        (">score.get()", "read"),
+        (">score.set(2)", "write"),
+        (">score.delete()", "delete"),
+    ] {
+        assert_eq!(
+            one(&mut rig, &mut second, line),
+            format!("PermissionError: you may not {doing} score: it is {owner}'s")
+        );
+    }
+    assert_eq!(
+        one(&mut rig, &mut second, ">server.shared_variables.all()"),
+        "[]"
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">server.shared_variables.all()"),
+        "[SharedVariable('score')]"
+    );
+    assert_eq!(one(&mut rig, &mut root, ">score.get()"), "1");
+}
+
+#[test]
+fn root_and_the_console_may_use_what_others_made() {
+    let (mut rig, mut root, mut second) = reading();
+    quietly(
+        &mut rig,
+        &mut second,
+        ">x = server.shared_variables.create('theirs', 'x')",
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.shared_variables.by_name('theirs').get()"
+        ),
+        "'x'"
+    );
+    assert_eq!(
+        rig.server.run_console_command(
+            ">server.shared_variables.by_name('theirs').change(lambda v: v * 2)"
+        ),
+        ["'xx'"]
+    );
+    assert_eq!(
+        rig.server
+            .run_console_command(">server.shared_variables.create('mine', 1).owner_key"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn what_cannot_be_found_made_or_named_says_so() {
+    let (mut rig, mut root, _second) = reading();
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.shared_variables.by_name('none')"
+        ),
+        "LookupError: there is no shared variable none"
+    );
+    quietly(
+        &mut rig,
+        &mut root,
+        ">first = server.shared_variables.create('once', 1)",
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.shared_variables.create('once', 2)"
+        ),
+        "ValueError: there is already a shared variable once"
+    );
+    let said = one(
+        &mut rig,
+        &mut root,
+        ">server.shared_variables.create('No', 2)",
+    );
+    assert!(said.starts_with("ValueError: 'No' cannot name"), "{said}");
+    quietly(&mut rig, &mut root, ">first.delete()");
+    quietly(
+        &mut rig,
+        &mut root,
+        ">second = server.shared_variables.create('once', 3)",
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">first.get()"),
+        "LookupError: that shared variable once is not there any more"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.shared_variables.create('big', 'x' * 70_000)"
+        ),
+        "ValueError: that is too large for big: a shared variable holds at most 64 KiB"
+    );
+}
+
+#[test]
+fn binding_the_preludes_names_anew_takes_nothing_of_the_servers_away() {
+    let (mut rig, mut root, _second) = reading();
+    quietly(&mut rig, &mut root, ">_shared_variables = 5");
+    quietly(&mut rig, &mut root, ">SharedVariable = None");
+    quietly(
+        &mut rig,
+        &mut root,
+        ">x = server.shared_variables.create('x', 1)",
+    );
+    assert_eq!(one(&mut rig, &mut root, ">x.get()"), "1");
+}
+
+#[test]
+fn a_shared_variable_is_not_its_value() {
+    let (mut rig, mut root, _second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">zero = server.shared_variables.create('zero', 0)",
+    );
+    for line in [
+        ">bool(zero)",
+        ">not zero",
+        ">str(zero)",
+        ">print(zero)",
+        ">zero == 0",
+        ">zero != 0",
+        ">zero + 1",
+    ] {
+        let said = one(&mut rig, &mut root, line);
+        assert!(said.starts_with("TypeError"), "{line}: {said}");
+    }
+    assert_eq!(
+        one(&mut rig, &mut root, ">zero == None, [zero]"),
+        "(False, [SharedVariable('zero')])"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">zero == server.shared_variables.by_name('zero'), len({zero, server.shared_variables.by_name('zero')})"
+        ),
+        "(True, 1)"
+    );
+    // a hole of a line wants a value, and says how to give one
+    let said = run(&mut rig, &mut root, "/help {>zero}");
+    assert!(
+        said.iter().any(|line| line.contains("get() reads it")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn who_may_create_is_a_permission_that_can_be_taken_away() {
+    let (mut rig, mut root, mut second) = reading();
+    quietly(
+        &mut rig,
+        &mut second,
+        ">x = server.shared_variables.create('before', 1)",
+    );
+    run(
+        &mut rig,
+        &mut root,
+        &format!("/perm deny everyone {CREATE}"),
+    );
+    let _ = second.replies();
+    let said = one(
+        &mut rig,
+        &mut second,
+        ">server.shared_variables.create('after', 1)",
+    );
+    assert!(
+        said.starts_with("PermissionError: you may not create shared variables:")
+            && said.contains(CREATE),
+        "{said}"
+    );
+    // what they have stays theirs to use
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut second,
+            ">server.shared_variables.by_name('before').get()"
+        ),
+        "1"
+    );
+    let why = run(&mut rig, &mut root, "/perm why player_2");
+    assert!(
+        why.iter()
+            .any(|line| line.contains("create_shared_variables")),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn help_says_what_there_is() {
+    let (mut rig, mut root, _second) = reading();
+    let server = run(&mut rig, &mut root, ">help(server)");
+    assert!(
+        server
+            .iter()
+            .any(|line| line.contains("help(server.shared_variables)")),
+        "{server:?}"
+    );
+    let collection = run(&mut rig, &mut root, ">help(server.shared_variables)");
+    for way in ["all()", "by_name(name)", "create(name, value)"] {
+        assert!(
+            collection.iter().any(|line| line.contains(way)),
+            "{way}: {collection:?}"
+        );
+    }
+    quietly(
+        &mut rig,
+        &mut root,
+        ">v = server.shared_variables.create('v', 1)",
+    );
+    let variable = run(&mut rig, &mut root, ">help(v)");
+    for way in [
+        "get()",
+        "set(value)",
+        "change(function)",
+        "delete()",
+        "owner_key",
+    ] {
+        assert!(
+            variable.iter().any(|line| line.contains(way)),
+            "{way}: {variable:?}"
+        );
+    }
+}
