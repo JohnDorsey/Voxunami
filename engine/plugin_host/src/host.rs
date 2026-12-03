@@ -86,6 +86,7 @@ impl PluginHost {
         queue
             .scripts
             .set_prelude(scripts::prelude(&all_nodes(&registry)));
+        queue.scripts.load(world.opaque_sections());
         Ok(Self {
             registry,
             queue,
@@ -733,7 +734,11 @@ impl HoleRunner for CommandRunner<'_> {
             commands_called: 0,
         };
         let gave = loan.run(code, in_a_hole, &mut running);
+        let notices = loan.take_notices();
         self.queue.scripts.take_back(loan);
+        for line in notices {
+            self.caller.tell(self.world, &line);
+        }
         let (value, shown) = gave?;
         self.shown = shown;
         Ok(value)
@@ -1259,8 +1264,8 @@ impl GameLogic for PluginHost {
         }))
     }
 
-    /// What the plugins save, in the order of the sections' identifiers: the bytes of a saved world must
-    /// not depend on the order the plugins were listed or registered in.
+    /// What the plugins save, and what is saved of scripts, in the order of the sections' identifiers: the bytes of a saved
+    /// world must not depend on the order the plugins were listed or registered in.
     fn save_sections(&self) -> Vec<Section> {
         let mut sections: Vec<Section> = self
             .registry
@@ -1268,6 +1273,7 @@ impl GameLogic for PluginHost {
             .iter()
             .flat_map(|entry| (entry.write)())
             .collect();
+        sections.extend(self.queue.scripts.section());
         sections.sort_by(|first, second| first.identifier.cmp(&second.identifier));
         sections
     }

@@ -1,5 +1,7 @@
 //! The interpreter's thread, the sessions it runs, and the loop that answers a script's questions.
 
+mod keeping;
+
 use std::{
     sync::{
         Arc,
@@ -15,7 +17,9 @@ use monty_types::{
     ResourceTracker, SandboxTimeZone, SleepMode,
 };
 
+use self::keeping::Surroundings;
 use crate::{
+    kept::{KeptSession, NotRestored},
     value::{Allowance, ObjectId, Refusal, ScriptValue, from_monty, id_of},
     world::{ErrorKind, ScriptCall, ScriptError, ScriptWorld},
 };
@@ -53,6 +57,9 @@ pub struct ScriptLimits {
     pub game_requests_per_run: u32,
     /// What a run may print.
     pub printed_bytes: usize,
+    /// What a session's record may hold of values, and as much again of statements ([`ScriptSession::kept`]). Nought
+    /// keeps no record.
+    pub kept_bytes: usize,
 }
 
 impl Default for ScriptLimits {
@@ -63,6 +70,7 @@ impl Default for ScriptLimits {
             recursion_depth: MAXIMUM_RECURSION_DEPTH,
             game_requests_per_run: 2_000,
             printed_bytes: 16 * 1024,
+            kept_bytes: 256 * 1024,
         }
     }
 }
@@ -129,6 +137,10 @@ pub struct RunOutcome {
     pub steps: u64,
     /// Questions the run put to the game.
     pub game_requests: u32,
+    /// What of the session's record did not come back, in the run that put the record back.
+    pub not_restored: Vec<NotRestored>,
+    /// Names that this run made too large for the record.
+    pub newly_too_large: Vec<String>,
 }
 
 /// One player's (or one block's) interpreter state: its variables and definitions, kept between lines.
@@ -136,9 +148,13 @@ pub struct RunOutcome {
 pub struct ScriptSession {
     limits: ScriptLimits,
     repl: Option<Box<MontyRepl>>,
-    /// What every session of this kind starts with, and whether this one still has to run it.
+    /// What every session of this kind starts with.
     prelude: Option<Arc<str>>,
+    /// Whether the interpreter has still to run the prelude and be given back the record.
     unprepared: bool,
+    /// What the session held after its last run, in the form that lasts.
+    kept: Arc<KeptSession>,
+    around: Surroundings,
 }
 
 impl ScriptSession {
@@ -149,6 +165,8 @@ impl ScriptSession {
             repl: Some(Box::new(repl)),
             prelude: None,
             unprepared: false,
+            kept: Arc::default(),
+            around: Surroundings::default(),
         }
     }
 
@@ -160,6 +178,20 @@ impl ScriptSession {
         session.prelude = Some(prelude);
         session.unprepared = true;
         session
+    }
+
+    /// A session that begins with what a record holds: before its first line, after the prelude, the values are handed
+    /// in and the statements run, asking nothing of the game. The run says what did not come back.
+    pub fn with_kept(mut self, record: KeptSession) -> Self {
+        self.unprepared = self.unprepared || !record.is_empty();
+        self.kept = Arc::new(record);
+        self
+    }
+
+    /// What the session holds, in the form that lasts, as its last run left it (or as it was given, before the first).
+    /// What the prelude and the game bound is no part of it.
+    pub fn kept(&self) -> &KeptSession {
+        &self.kept
     }
 
     pub fn limits(&self) -> &ScriptLimits {
@@ -227,12 +259,19 @@ struct Finished {
     repl: Option<Box<MontyRepl>>,
     /// Whether the session still has its prelude to run.
     unprepared: bool,
+    /// What the run learnt of the session, when it got that far.
+    learnt: Option<(Arc<KeptSession>, Surroundings)>,
     outcome: RunOutcome,
 }
 
 struct Job {
     repl: Box<MontyRepl>,
+    limits: ScriptLimits,
+    /// Whether the prelude and the record are still to go into the interpreter.
+    unprepared: bool,
     prelude: Option<Arc<str>>,
+    kept: Arc<KeptSession>,
+    around: Surroundings,
     code: String,
     settings: RunSettings,
 }
@@ -276,20 +315,20 @@ impl ScriptEngine {
         settings: &RunSettings,
         world: &mut dyn ScriptWorld,
     ) -> RunOutcome {
+        // (a session whose interpreter was lost starts again from its record)
         let repl = session.repl.take().unwrap_or_else(|| {
-            session.unprepared = session.prelude.is_some();
+            session.unprepared = session.prelude.is_some() || !session.kept.is_empty();
+            session.around = Surroundings::default();
             Box::new(fresh_repl(&session.limits))
         });
-        let prelude = session.prelude.clone().filter(|_| session.unprepared);
-        let worker = self.worker.get_or_insert_with(|| {
-            spawn_worker(
-                session.limits.printed_bytes,
-                session.limits.game_requests_per_run,
-            )
-        });
+        let worker = self.worker.get_or_insert_with(spawn_worker);
         let job = Job {
             repl,
-            prelude,
+            limits: session.limits.clone(),
+            unprepared: session.unprepared,
+            prelude: session.prelude.clone(),
+            kept: Arc::clone(&session.kept),
+            around: session.around.clone(),
             code: code.to_owned(),
             settings: settings.clone(),
         };
@@ -310,6 +349,10 @@ impl ScriptEngine {
                 Ok(Event::Finished(finished)) => {
                     session.repl = finished.repl;
                     session.unprepared = finished.unprepared;
+                    if let Some((kept, around)) = finished.learnt {
+                        session.kept = kept;
+                        session.around = around;
+                    }
                     return finished.outcome;
                 }
                 Err(_) => {
@@ -330,6 +373,8 @@ fn lost() -> RunOutcome {
         }),
         steps: 0,
         game_requests: 0,
+        not_restored: Vec::new(),
+        newly_too_large: Vec::new(),
     }
 }
 
@@ -348,11 +393,7 @@ struct Allowances {
     game_requests: u32,
 }
 
-fn spawn_worker(printed_bytes: usize, game_requests: u32) -> Worker {
-    let allowances = Allowances {
-        printed_bytes,
-        game_requests,
-    };
+fn spawn_worker() -> Worker {
     let (jobs, job_receiver) = mpsc::channel::<Job>();
     let (event_sender, events) = mpsc::channel::<Event>();
     let (answers, answer_receiver) = mpsc::channel::<Answer>();
@@ -361,7 +402,7 @@ fn spawn_worker(printed_bytes: usize, game_requests: u32) -> Worker {
         .stack_size(INTERPRETER_STACK_BYTES)
         .spawn(move || {
             while let Ok(job) = job_receiver.recv() {
-                let finished = execute(job, allowances, &event_sender, &answer_receiver);
+                let finished = execute(job, &event_sender, &answer_receiver);
                 if event_sender
                     .send(Event::Finished(Box::new(finished)))
                     .is_err()
@@ -421,8 +462,10 @@ struct Drive<'channels> {
     allowances: Allowances,
     events: &'channels Sender<Event>,
     answers: &'channels Receiver<Answer>,
-    /// False while the prelude runs, which may ask nothing.
+    /// False while the prelude runs and the record is put back, which may ask nothing.
     may_ask: bool,
+    /// The globals the game has answered for.
+    answered: Vec<String>,
     printed: String,
     /// How much of it the calling thread has been handed.
     told: usize,
@@ -440,11 +483,21 @@ enum Fed {
 impl Drive<'_> {
     /// Feeds one snippet, asking the calling thread for what it needs from the game.
     fn feed(&mut self, repl: Box<MontyRepl>, code: &str) -> Fed {
+        self.feed_with(repl, code, Vec::new())
+    }
+
+    /// Feeds one snippet with values bound under names before it runs.
+    fn feed_with(
+        &mut self,
+        repl: Box<MontyRepl>,
+        code: &str,
+        inputs: Vec<(String, MontyObject)>,
+    ) -> Fed {
         let allowances = self.allowances;
         let mut requests_refused = false;
         let mut progress = repl.feed_start(
             code,
-            vec![],
+            inputs,
             PrintWriter::CollectString(&mut self.printed, Some(allowances.printed_bytes)),
         );
         loop {
@@ -498,8 +551,12 @@ impl Drive<'_> {
                         Some(object) => Request::Attribute(id_of(object), lookup.name.clone()),
                         None => Request::Global(lookup.name.clone()),
                     };
+                    let global = lookup.object_id().is_none().then(|| lookup.name.clone());
                     let result = match ask(self.events, self.answers, request) {
-                        Some(Ok(Some(value))) => NameLookupResult::Value(value.to_monty()),
+                        Some(Ok(Some(value))) => {
+                            self.answered.extend(global);
+                            NameLookupResult::Value(value.to_monty())
+                        }
                         Some(Ok(None)) => NameLookupResult::Undefined,
                         Some(Err(error)) => NameLookupResult::Error(exception(error)),
                         None => return Fed::Abandoned,
@@ -676,42 +733,54 @@ fn not_while_preparing() -> MontyException {
 }
 
 /// Runs one job to its end.
-fn execute(
-    job: Job,
-    allowances: Allowances,
-    events: &Sender<Event>,
-    answers: &Receiver<Answer>,
-) -> Finished {
+fn execute(job: Job, events: &Sender<Event>, answers: &Receiver<Answer>) -> Finished {
     let Job {
         mut repl,
+        limits,
+        unprepared,
         prelude,
+        kept,
+        mut around,
         code,
         settings,
     } = job;
     repl.set_os_policy(pinned_policy(&settings));
     let mut drive = Drive {
-        allowances,
+        allowances: Allowances {
+            printed_bytes: limits.printed_bytes,
+            game_requests: limits.game_requests_per_run,
+        },
         events,
         answers,
         may_ask: true,
+        answered: Vec::new(),
         printed: String::new(),
         told: 0,
         requests: 0,
     };
-    if let Some(prelude) = prelude {
+    let mut not_restored = Vec::new();
+    if unprepared {
         drive.may_ask = false;
-        repl = match drive.feed(repl, &prelude) {
-            Fed::Value(repl, _) => repl,
-            Fed::Failed(repl, failure) => {
-                let failure = ScriptFailure {
-                    kind: failure.kind,
-                    message: format!("the session could not be prepared: {}", failure.message),
-                };
-                let steps = 0;
-                return finish(drive, Some(repl), true, Err(failure), steps);
-            }
-            Fed::Abandoned => return abandoned(),
+        if let Some(prelude) = prelude {
+            repl = match drive.feed(repl, &prelude) {
+                Fed::Value(repl, _) => repl,
+                Fed::Failed(repl, failure) => {
+                    let failure = ScriptFailure {
+                        kind: failure.kind,
+                        message: format!("the session could not be prepared: {}", failure.message),
+                    };
+                    return finish(drive, Some(repl), true, Err(failure), 0);
+                }
+                Fed::Abandoned => return abandoned(),
+            };
+            around.prelude = Arc::new(keeping::as_the_prelude_left_it(&repl, limits.kept_bytes));
+        }
+        let Some(restored) = drive.restore(repl, &kept, limits.steps_per_run) else {
+            return abandoned();
         };
+        repl = restored.repl;
+        not_restored = restored.not_restored;
+        around.waiting = restored.waiting;
         drive.may_ask = true;
         drive.printed.clear();
         drive.told = 0;
@@ -729,7 +798,19 @@ fn execute(
         Fed::Abandoned => return abandoned(),
     };
     let steps = repl.tracker().steps().saturating_sub(steps_before);
-    finish(drive, Some(repl), false, result, steps)
+    around.answered.extend(drive.answered.drain(..));
+    let (now, newly_too_large) = if limits.kept_bytes == 0 {
+        (Arc::clone(&kept), Vec::new())
+    } else {
+        let now = keeping::keep(&repl, &mut around, limits.kept_bytes);
+        let newly = keeping::newly_too_large(&kept, &now);
+        (Arc::new(now), newly)
+    };
+    let mut finished = finish(drive, Some(repl), false, result, steps);
+    finished.outcome.not_restored = not_restored;
+    finished.outcome.newly_too_large = newly_too_large;
+    finished.learnt = Some((now, around));
+    finished
 }
 
 fn finish(
@@ -744,11 +825,14 @@ fn finish(
     Finished {
         repl,
         unprepared,
+        learnt: None,
         outcome: RunOutcome {
             printed: drive.printed,
             result,
             steps,
             game_requests: drive.requests,
+            not_restored: Vec::new(),
+            newly_too_large: Vec::new(),
         },
     }
 }
@@ -768,6 +852,7 @@ fn abandoned() -> Finished {
     Finished {
         repl: None,
         unprepared: false,
+        learnt: None,
         outcome: lost(),
     }
 }

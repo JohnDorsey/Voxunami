@@ -27,6 +27,7 @@ mod registrar;
 mod registry;
 mod rules;
 mod script_data;
+mod script_saves;
 mod scripts;
 mod spec;
 

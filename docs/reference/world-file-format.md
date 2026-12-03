@@ -57,6 +57,14 @@ dense (32768 `u32`s). Storage is always written in its minimal form, so equal co
 Terrain that the generator reproduces is **not** stored. A brick in `engine:override_bricks` replaces the generated
 one completely, and is only stored if it differs from what the generator makes (`WorldData::prune_unmodified_overrides`).
 
+## `engine:scripts`
+
+Written by `plugin_host`, not by `world_storage`, to which it is a section like any other it does not know: what players and the console have defined in code (`docs/specs/scripting-spec.md` section 9.3). Version 1: a count, then per owner a byte (`0` the console, `1` a player, followed by the 32 bytes of their public key) and the owner's record as length-prefixed bytes. The console comes first and players in the order of their keys; no owner is there twice. Written only when something has been saved, and from then on even with a count of 0. Not in a description.
+
+A **record** (`script_host::KeptSession`, version 1 in its first byte): a varint of the names left out beyond the limit, a count, then per name its text and a byte: `0` a value, `1` a statement (text) that binds the name, `2` nothing, being too large, `3` nothing, with the name of its type (text). A **value** is a byte and what follows it: `0` none; `1` false; `2` true; `3` an integer (zigzag varint); `4` a wider integer (length-prefixed, two's complement, least byte first); `5` a float (`u64` bits); `6` text; `7` bytes; `8` list, `9` tuple, `10` set, `11` frozenset (a count, then the values); `12` dict (a count, then key and value in turn). Values nest at most 40 deep.
+
+A section of another version, or one that does not read, is written back as it was; so is a single record that does not read, with the others saved beside it.
+
 ## Descriptions
 
 `WorldData::describe` writes the same container with only `engine:header`, `engine:registries`, `engine:channels` and

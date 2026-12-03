@@ -153,7 +153,7 @@ fn what_a_player_defines_stays_for_their_next_line_and_is_theirs_alone() {
 }
 
 #[test]
-fn a_session_ends_when_its_player_leaves() {
+fn a_player_who_says_goodbye_finds_their_variables_on_return() {
     let (mut rig, mut root, _second, _third) = scripted();
     assert_eq!(run(&mut rig, &mut root, ">kept = 1"), Vec::<String>::new());
     root.send(&ClientMessage::Goodbye);
@@ -163,8 +163,7 @@ fn a_session_ends_when_its_player_leaves() {
     let mut root_again = rig.join();
     rig.server.step();
     let _ = root_again.replies();
-    let said = run(&mut rig, &mut root_again, ">kept");
-    assert!(said[0].starts_with("NameError"), "{said:?}");
+    assert_eq!(run(&mut rig, &mut root_again, ">kept"), ["1"]);
 }
 
 // === what a script sees ===

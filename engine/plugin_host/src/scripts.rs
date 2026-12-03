@@ -17,6 +17,7 @@ use script_host::{
 };
 use server::ServerWorld;
 use voxel_space::{GridId, LevelIndex};
+use world_storage::Section;
 
 use crate::command::{CommandClass, CommandId, CommandNode, DefaultAccess};
 use crate::registry::Registry;
@@ -24,6 +25,7 @@ use crate::script_data::{
     Datum, Reading, Seen, Subject, Thing, grid_number, grids_of, is_planet, is_ship, planet_name,
     voxel_of,
 };
+use crate::script_saves::{self, SavedScripts};
 
 /// Whose variables a script has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -622,6 +624,8 @@ pub(crate) struct Loan {
     engine: ScriptEngine,
     session: ScriptSession,
     random_seed: Vec<u8>,
+    /// What the owner is to be told about what is saved of their script.
+    notices: Vec<String>,
 }
 
 impl Loan {
@@ -638,7 +642,15 @@ impl Loan {
             value_through: in_a_hole.then(|| HOLE_VALUE_FUNCTION.to_owned()),
         };
         let limits = self.session.limits().clone();
+        let left_out_before = self.session.kept().left_out();
         let outcome = self.engine.run(&mut self.session, code, &settings, world);
+        self.notices
+            .extend(script_saves::not_restored_lines(&outcome.not_restored));
+        self.notices.extend(script_saves::not_saved_lines(
+            self.owner,
+            &outcome.newly_too_large,
+            left_out_before == 0 && self.session.kept().left_out() > 0,
+        ));
         match outcome.result {
             Ok(returned) => {
                 let shown = (!returned.is_none).then(|| returned.repr.clone());
@@ -665,11 +677,20 @@ impl Loan {
     }
 }
 
+impl Loan {
+    /// The lines the owner is to be told, each once.
+    pub(crate) fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+}
+
 /// The sessions, and the interpreter that runs them.
 pub(crate) struct Scripts {
     /// `None` while it is lent out.
     engine: Option<ScriptEngine>,
     sessions: BTreeMap<Owner, ScriptSession>,
+    /// What is saved of the sessions that are not in memory.
+    saved: SavedScripts,
     /// Whose connection is whose, because by the time a client has left the world no longer says.
     keys: BTreeMap<ClientId, PlayerKey>,
     secret: Option<[u8; 32]>,
@@ -681,6 +702,7 @@ impl Default for Scripts {
         Self {
             engine: Some(ScriptEngine::new()),
             sessions: BTreeMap::new(),
+            saved: SavedScripts::default(),
             keys: BTreeMap::new(),
             secret: None,
             prelude: prelude(&[]),
@@ -708,15 +730,33 @@ impl Scripts {
         self.prelude = prelude;
     }
 
+    /// Takes in what a world holds of scripts: each session begins with its record when it is first run.
+    pub(crate) fn load(&mut self, sections: &[Section]) {
+        self.saved = SavedScripts::read(sections);
+    }
+
+    /// The section a save of the world holds of scripts, if it is to be written.
+    pub(crate) fn section(&self) -> Option<Section> {
+        // (a session lent out for a run is saved as it was before the run)
+        self.saved.section(
+            self.sessions
+                .iter()
+                .map(|(owner, session)| (*owner, session.kept())),
+        )
+    }
+
     /// A client has joined as this player.
     pub(crate) fn joined(&mut self, client: ClientId, key: PlayerKey) {
         self.keys.insert(client, key);
     }
 
-    /// A client has left: its player's session ends, and what they defined is gone.
+    /// A client has left: its player's session ends, and what is saved of it waits for their return.
     pub(crate) fn left(&mut self, client: ClientId) {
         if let Some(key) = self.keys.remove(&client) {
-            self.sessions.remove(&Owner::Player(key));
+            let owner = Owner::Player(key);
+            if let Some(session) = self.sessions.remove(&owner) {
+                self.saved.put(owner, session.kept());
+            }
         }
     }
 
@@ -748,18 +788,29 @@ impl Scripts {
             .take()
             .ok_or_else(|| "code cannot run while code is running".to_owned())?;
         let random_seed = self.seed(&owner, tick);
+        let mut notices = Vec::new();
         let session = self.sessions.remove(&owner).unwrap_or_else(|| {
-            ScriptSession::with_prelude(ScriptLimits::default(), Arc::clone(&self.prelude))
+            let session =
+                ScriptSession::with_prelude(ScriptLimits::default(), Arc::clone(&self.prelude));
+            match self.saved.record(owner) {
+                Ok(Some(record)) => session.with_kept(record),
+                Ok(None) => session,
+                Err(script_saves::Unreadable) => {
+                    notices.push(script_saves::CANNOT_BE_READ.to_owned());
+                    session
+                }
+            }
         });
         Ok(Loan {
             owner,
             engine,
             session,
             random_seed,
+            notices,
         })
     }
 
-    /// Takes back what was lent. The session of a player who has meanwhile gone is dropped.
+    /// Takes back what was lent. The session of a player who has meanwhile gone ends.
     pub(crate) fn take_back(&mut self, loan: Loan) {
         self.engine = Some(loan.engine);
         let here = match loan.owner {
@@ -768,6 +819,8 @@ impl Scripts {
         };
         if here {
             self.sessions.insert(loan.owner, loan.session);
+        } else {
+            self.saved.put(loan.owner, loan.session.kept());
         }
     }
 }

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Player, Rig, SEED};
+use common::{Player, Rig, SEED, Scene};
 use plugin_host::PluginHost;
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::plugins::cave_plugins;
@@ -147,4 +147,34 @@ fn a_command_of_cave_called_from_code_does_what_the_typed_one_does() {
     );
     assert_eq!(typed(&mut rig, &mut player, ">r.ok"), ["True"]);
     assert_eq!(typed(&mut rig, &mut player, ">r.message == ''"), ["False"]);
+}
+
+#[test]
+fn what_a_player_defined_is_there_after_the_world_is_saved_and_loaded() {
+    let mut scene = Scene::new();
+    let mut player = joined(&mut scene.rig);
+    for line in [
+        ">from math import sqrt",
+        ">side = 12",
+        ">def diagonal():
+    return round(sqrt(2) * side, 3)",
+        ">ships = server.ships",
+    ] {
+        assert_eq!(
+            typed(&mut scene.rig, &mut player, line),
+            Vec::<String>::new(),
+            "{line}"
+        );
+    }
+    // saved as a server that goes on running saves it, to a world file that another server loads
+    let mut scene = scene.restarted();
+    let mut player = joined(&mut scene.rig);
+    assert_eq!(
+        typed(&mut scene.rig, &mut player, ">diagonal()"),
+        ["not saved from last time: `ships` (Ships)", "16.971"]
+    );
+    assert_eq!(
+        typed(&mut scene.rig, &mut player, ">me.nickname"),
+        ["'player'"]
+    );
 }

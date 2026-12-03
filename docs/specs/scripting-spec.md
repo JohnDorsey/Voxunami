@@ -432,6 +432,21 @@ One line, 1,024 bytes, and no Python indentation: indentation is only possible a
 - A script's owner's session loads **on demand** (a command block runs while its owner is offline).
 - A new save scope, `PerPlayer`, beside `Global` and `PerGrid`, keyed by the public key, in a part of the world file the world file format records; data of a missing plugin is preserved byte for byte like all other data. **[proposed]** The exact layout belongs to `world-file-format.md` when built.
 
+### As built (phase 6, saving, 2026-12-02)
+
+What a player or the console defines with `>` is there after a sign-off and after the server stops. **Shared variables and grants (9.5), the rest of phase 6, are not built:** their names in a script have not been reviewed.
+
+- **What is saved** for each name the session binds: plain data (`None`, bool, int of any width, float, str, bytes, and lists, tuples, dicts, sets and frozensets of these) as it is; the statement for a function, class or import (the `def` or `class` at the top level of a line, decorators included, or an `import`); otherwise only the name and why. The interpreter says which (the fork's `global_contents`). The prelude's names are no part of it unless the player bound one anew (those beginning with `_` never), nor are the handles the game answered with (`me`, `server`).
+- **What is lost,** by saving source and values: objects, lambdas, closures, a function or class made inside an `if` or by `exec`, a second name for a function or class, handles to things in the game and command results; changes made to a class after it was defined; that two names held one list (each gets its own).
+- **Coming back** happens at the owner's first run, on demand, after the prelude: the values are handed in, then the imports and definitions run, tried again while a pass brings back more (a class may need its base), then the values are handed in again so that a definition that changed one leaves it as saved. It **may ask nothing of the game**, and all the statements share the steps of one run. The first run says what did not come back: one line naming what was never saved (`` not saved from last time: `friend` (Player), `quick` (function) ``), and a line for each definition that failed. **A definition that failed stays saved** and is tried again at the next load, until its name is bound anew.
+- **Limits:** 256 KiB of values (16 bytes a value and the bytes of the texts) and 256 KiB of statements for each owner, and 1,000 names. What does not fit is said when it first does not: `` too large to be saved: `big` lasts only until you sign off ``.
+- **In the world file** the section `engine:scripts` (`docs/reference/world-file-format.md`), written by `plugin_host`. A section or a record this build cannot read goes back byte for byte, and its owner is told that nothing they define will be saved. It is no part of what a client is sent.
+- **No `PerPlayer` scope in the plugin API** (the line proposed above): only the engine saves anything by player so far, so the section is the engine's own; a scope can be made when a plugin needs one.
+- **The interpreter's dump is not used:** loading one trusts every byte of it, and a world file can come from anybody. A record is read with every length and depth checked, and goes back in the way a script would put it there.
+- **What a world file now carries:** every saved variable and definition of every player who ran code, readable by whoever has the file. And **a world from someone else may hold definitions under your key**; they ask nothing while coming back, but a function you then call runs with your power.
+- **Not built:** dropping the sessions of owners who are idle but connected; a command to look at or clear what is saved (Monty has no `del`, so a name can be bound to `None` but not removed).
+- **Cost,** release build, Windows, over a line that costs 13 to 15 us by itself (the record is read from the session after every run): 30 functions +48 us, 300 functions +0.49 ms, 89 names from `import *` +0.11 ms, a list of 12,000 numbers +1.8 ms, the worst found (20,000 names of one list, which fills the session) +15 ms. Fine for typed lines; **command blocks that run every tick would need the record made only when the world is saved.**
+
 ### 9.4 Functions and who they run as
 
 - An **unmarked** function runs with the **caller's power** and the owner's data. A **marked** function runs with **the owner's power, and only the owner can mark it**. **[decided]**
@@ -487,7 +502,7 @@ Tests first in each phase, the safest piece next, verify, continue (the project'
 | **P playtest** | the protocol in `docs/history/permissions-survey/notes-5-models-and-method.md` (five testers, three rounds, success criteria first) on tasks T3, T8, T11, T13 first; planned in `permissions-playtest.md` | **no later than the first prototype of 4b's two layers** (P10) |
 | **data review** | a document: what Monty sees, and its Python names, for the owner's yes | owner's review; no code |
 | **5 scripts** | the Monty host, `>` and `{>}`, budget and limits, `server.players.by_nickname`, `re` denied | budget cut-off at the same step every run; `{>1+1}` prints `2`; a runaway loop is stopped; a script cannot reach what the actor may not |
-| **6 persistence** | `PerPlayer` scope, source plus store, restart and sign-off survival, shared variables and grants | restart round trip; data of a missing plugin kept byte for byte; a shared variable two scripts both see |
+| **6 persistence** *(saving built 2026-12-02, see "As built (phase 6, saving)" after 9.3; shared variables and grants not yet)* | `PerPlayer` scope, source plus store, restart and sign-off survival, shared variables and grants | restart round trip; data of a missing plugin kept byte for byte; a shared variable two scripts both see |
 | **7 marked functions** | marks, ceilings, "on behalf of", clearing on edit, the caller-target check | the confused-deputy tests (a function with a caller's target) |
 | **8 command blocks** | after block data exists: ownership, claim, ownerless stand-in, ownerless listing | banned owner's block loses power at once; `{.}` refused in a block |
 

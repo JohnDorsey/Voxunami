@@ -2677,6 +2677,9 @@ mod script_commands;
 mod script_data;
 
 // `help()` in code
+#[path = "host_parts/script_saves.rs"]
+mod script_saves;
+
 #[path = "host_parts/script_help.rs"]
 mod script_help;
 

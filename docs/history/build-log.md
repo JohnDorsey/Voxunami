@@ -2945,3 +2945,17 @@ Two things the owner asked for: a planet on no rail now counts as the planet som
 ## Scripting: what a value may cost to copy out (2026-12-02, branch `scripting-integration`)
 
 A bug of phase 5, found while probing for phase 6: the host copied a script's value out of the interpreter without bound. A list that holds one text or list over and over is a few steps and little memory in the interpreter, and a copy builds every repetition: a thousand references to one 100 kB text made 100 MB on the server for 2 steps (measured, dev profile), and one more level of nesting would have taken all of its memory. It needed the permission to run code (ops by default). Now a crossing copies at most 10,000 values and 1 MiB of text; more is asked of the session as `repr`, or refused as an argument. Four regression tests, which failed before.
+
+## Scripting: what code defines is saved (2026-12-02, branch `scripting-integration`)
+
+Phase 6's first piece (spec "As built (phase 6, saving)"). Three layers:
+
+- **Fork** (1685e45b): `MontyRepl::global_contents` says for each global whether it is plain data, a statement, too large or something else. Its room for data is shared by all globals and bounds the work: `exec` can put one list under thousands of names. Found on the way and fixed there: the host's `repr` wrote a tuple of one as `(4)`.
+- **`script_host`:** `KeptSession` (own encoding; never the interpreter's dump, which trusts its bytes), read after each run and put back before a session's first line.
+- **`plugin_host`:** the section `engine:scripts`.
+
+Bugs found by the new tests before anything shipped: command calls changed a private dictionary of the prelude, which was then reported as unsaved (the prelude's `_` names are now never listed). Fixed on the way, older: every session on one interpreter was held to the printing and request limits of whichever ran first (all of a game's sessions have the same limits, so nothing showed).
+
+**Measured** (release, Windows): cost of reading the record after a run, in the spec's "As built".
+
+**Tests:** fork 21 (`session_contents.rs`) and 1 of the tuple; script host 20 (`script_host_parts/keeping.rs` and one of the limits); plugin host 11 (`host_parts/script_saves.rs`); Cave 1 through a saved world file. The new code was broken on purpose one way at a time: two breakages went unnoticed at first, one because it was badly written (caught once corrected) and one for want of an assertion (a save could write over a record that cannot be read while its owner was on), now added. The whole workspace after: 4951 passed, 8 ignored.

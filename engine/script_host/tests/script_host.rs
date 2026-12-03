@@ -5,6 +5,9 @@ use script_host::{
     ScriptEngine, ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue, ScriptWorld,
 };
 
+#[path = "script_host_parts/keeping.rs"]
+mod keeping;
+
 const SERVER: u128 = 10;
 const PLAYERS: u128 = 11;
 const PLAYER_BASE: u128 = 100;
@@ -975,4 +978,16 @@ fn a_prelude_cannot_ask_the_game() {
         "{message}"
     );
     assert!(fixture.world.asked.is_empty(), "{:?}", fixture.world.asked);
+}
+
+#[test]
+fn each_session_is_held_to_its_own_limits() {
+    let mut fixture = Fixture::with_limits(ScriptLimits {
+        printed_bytes: 4,
+        ..ScriptLimits::default()
+    });
+    assert_eq!(fixture.run("print('abc')").printed, "abc\n");
+    // another session on the same engine, with room for more
+    fixture.session = ScriptSession::new(ScriptLimits::default());
+    assert_eq!(fixture.run("print('abcdefgh')").printed, "abcdefgh\n");
 }
