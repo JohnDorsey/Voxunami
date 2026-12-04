@@ -66,7 +66,7 @@ pub use definition::{
 pub use foreground::in_the_foreground;
 pub use identity::Identity;
 pub use package::{ContentPackage, FamilyFactory, GeneratorFactory, PackageSpec, no_families};
-pub use package_data::{PackageData, PackageError, check_materials};
+pub use package_data::{PackageData, PackageError, ServerOnly, check_materials};
 pub use package_reload::{ReloadError, Reloaded, add_blocks, reload_packs};
 pub use planet_materials::place_planet_materials;
 pub use player_presence::{PlayerPose, Presence};

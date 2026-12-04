@@ -249,3 +249,7 @@ The owner asked whether contrast and colour variety within textures had fallen u
 Prototyped on the generator's own channels, it kept contrast (-1%) and variety (+1%). Inverting the lightness of HSL instead was shown for comparison and washed light textures out toward white. The owner chose to build it, and with it protocol 19 (the byte of a family means something else). Given up, and said before they chose: nearly black materials come back, families are looser, dim ones look alike, and a bright saturated family is vivid and not pale.
 
 In building: correcting the turn of the hues alone left 9 of 4,096 outside their hue, two of them strongly coloured (the correction swung to and fro), so a miss is now searched for all round the circle, which leaves the 2 whose average is all but grey. **[measured]**
+
+## 16. Density, the first hidden property (2026-12-04)
+
+The owner: "Density first please. I'm thinking maybe a triangular distribution ranging from half the density of aerogel to twice the density of tungsten. And a peak at the density of water." Worked out both ways, a triangle on an ordinary scale made only 2% of materials lighter than water and the middle one as heavy as lead, since the range above water is 39 times as wide as that below; a triangle over the logarithm gave a spread on both sides. Asked to choose the scale, the lowest density, how a player learns it and whether the planet bears on it, the owner answered: the logarithm, 20, a chat line on first mining or placing, and no planet effect. **[computed]**

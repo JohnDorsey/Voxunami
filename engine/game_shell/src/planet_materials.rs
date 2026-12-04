@@ -1,7 +1,8 @@
 //! The materials of a world's planets, made when the world is opened to be run (`docs/specs/procedural-materials-spec.md`, sections 2, 3 and 7): the world's secret is
 //! started if it has none, each planet keeps the generator of materials it was first given, the secret says the id of each slot, the game makes a block of each, and
 //! the planet's terrain generator is told which blocks to place. The visible traits of each, and of every material that has a record, are drawn from the secret too,
-//! for the server to tell. Done before the server is made, so that the blocks are in the package every client is welcomed with.
+//! for the server to tell, and so are their hidden properties, which the server keeps. Done before the server is made, so that the blocks are in the package every
+//! client is welcomed with and in the table the server's rules read.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use world_storage::{
 };
 
 use crate::definition::GameContent;
+use crate::package_data::ServerOnly;
 
 /// Makes and places the materials of every planet of `world` whose terrain generator has slots, and returns how many planets have them now. None are made by a game
 /// that has no generator of materials, in a world without its private file, or for a planet whose own generator of materials this program does not have.
@@ -34,6 +36,8 @@ pub fn place_planet_materials<Content: GameContent>(
     // What is told of each material: of those that have a record (wherever they are now), and of those of the planets' slots.
     let mut described: BTreeMap<NamespacedId, (MaterialGenerator, Vec<(NamespacedId, i64)>)> =
         BTreeMap::new();
+    // What each of the same materials is like and no client is sent.
+    let mut hidden = ServerOnly::new();
     for (id, record) in private.records() {
         // (Another pack's generator draws its own materials' traits.)
         if record.generator.name != generator.name {
@@ -44,6 +48,7 @@ pub fn place_planet_materials<Content: GameContent>(
             id.clone(),
             (record.generator.clone(), content.visible_traits(&draws)),
         );
+        hidden.insert(id.clone(), content.hidden_properties(&draws));
     }
     for planet in planets {
         let kept = private.pin_generator(&planet.planet, &generator);
@@ -63,6 +68,9 @@ pub fn place_planet_materials<Content: GameContent>(
                 described
                     .entry(id.clone())
                     .or_insert_with(|| (kept.clone(), content.visible_traits(&draws)));
+                hidden
+                    .entry(id.clone())
+                    .or_insert_with(|| content.hidden_properties(&draws));
                 id
             })
             .collect();
@@ -77,6 +85,8 @@ pub fn place_planet_materials<Content: GameContent>(
     every.sort();
     every.dedup();
     content.define_blocks(&every);
+    hidden.retain(|_, values| !values.is_empty());
+    content.keep_on_the_server(hidden);
 
     let data = content.package_data();
     let channels = data

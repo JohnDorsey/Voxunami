@@ -27,7 +27,7 @@ use world_storage::{
 use world_view::ViewChannels;
 
 use crate::definition::GameContent;
-use crate::package_data::{PackageData, check_materials};
+use crate::package_data::{PackageData, ServerOnly, check_materials};
 use data_packs::{
     Around, Body, BodyRail, BodySupport, GameTexture, OrbitData, PackErrors, RawPack, Textures,
     Weight, load_packs, read_body, read_family_parameters, settle_game_pictures,
@@ -112,6 +112,8 @@ pub struct ContentPackage {
     replicated: Vec<ServedPack>,
     /// The ids of the packs that were applied, whether or not they are replicated.
     applied: Vec<String>,
+    /// The values of properties that blocks have on the server alone.
+    server_only: ServerOnly,
 }
 
 /// The game's own blocks (with their pictures settled) and bodies, before any pack.
@@ -195,6 +197,7 @@ impl ContentPackage {
             base,
             replicated: Vec::new(),
             applied: Vec::new(),
+            server_only: ServerOnly::new(),
         }
     }
 
@@ -530,6 +533,12 @@ impl ContentPackage {
         wanted.len()
     }
 
+    /// Gives blocks values of properties that are **kept on the server** ([`PackageData::server_only`]): by block, each property and its value in every state. What a block
+    /// was given before is replaced. A block keeps them whatever happens to its definition (packs applied or read again).
+    pub fn keep_on_the_server(&mut self, values: ServerOnly) {
+        self.server_only.extend(values);
+    }
+
     /// Adds the blocks of data packs and applies their patches (see the `data_packs` crate). The game's own blocks
     /// keep their numbers and the packs' blocks follow them. Returns what was skipped on purpose, one line each.
     /// Nothing changes if there is an error: the packs are not loaded at all. Call it before a world is loaded,
@@ -614,6 +623,7 @@ impl ContentPackage {
             base: self.base.clone(),
             replicated: self.replicated.clone(),
             applied: packs.iter().map(|pack| pack.folder.clone()).collect(),
+            server_only: self.server_only.clone(),
         };
         // The renderer cannot draw more colours than it has: say so now, not when a window opens.
         let table = candidate
@@ -678,6 +688,10 @@ fn pack_problem(message: String) -> PackErrors {
 }
 
 impl GameContent for ContentPackage {
+    fn keep_on_the_server(&mut self, values: ServerOnly) {
+        ContentPackage::keep_on_the_server(self, values);
+    }
+
     fn view_channels(&self) -> ViewChannels {
         ViewChannels::new(
             self.block_channel(),
@@ -720,6 +734,7 @@ impl GameContent for ContentPackage {
                 .into_iter()
                 .map(|(_, tiles)| tiles.into_iter().cloned().collect())
                 .collect(),
+            server_only: self.server_only.clone(),
         }
     }
 

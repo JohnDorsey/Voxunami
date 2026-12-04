@@ -10,7 +10,7 @@ use block_models::{BlockDefinition, Shape, ShapeBox};
 use content_registry::{IdentifierRegistry, Registry};
 use game_shell::{
     BodySupport, ContentPackage, GameContent, GameDefinition, MaterialTraits, PackErrors,
-    PackageData, PackageSpec, RawPack,
+    PackageData, PackageSpec, RawPack, ServerOnly,
 };
 use namespaced_id::NamespacedId;
 use secret_derivation::MaterialDraws;
@@ -446,6 +446,14 @@ impl GameContent for CaveContent {
 
     fn visible_traits(&self, draws: &MaterialDraws) -> Vec<(NamespacedId, i64)> {
         crate::materials::traits::VisibleTraits::drawn(draws).to_message()
+    }
+
+    fn hidden_properties(&self, draws: &MaterialDraws) -> Vec<(NamespacedId, i64)> {
+        crate::materials::properties::MaterialProperties::drawn(draws).for_the_server()
+    }
+
+    fn keep_on_the_server(&mut self, values: ServerOnly) {
+        self.package.keep_on_the_server(values);
     }
 
     fn draw_pictures(&self, package: &mut PackageData, traits: &MaterialTraits) {

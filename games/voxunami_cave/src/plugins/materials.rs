@@ -1,4 +1,5 @@
-//! The materials in play (`docs/specs/procedural-materials-spec.md`, sections 5 and 10): a planet's material that is mined or placed is recorded, and
+//! The materials in play (`docs/specs/procedural-materials-spec.md`, sections 4, 5 and 10): a planet's material that is mined or placed is recorded, its player is
+//! told what it weighs the first time, and
 //! `/dev_discover_material ID`, for testing, gives a block as if its player had mined it, making a material that does not exist yet first.
 //!
 //! It takes **any** id of the right shape, which nothing else may: a server otherwise accepts only the ids it made itself (the spec,
@@ -6,6 +7,9 @@
 //!
 //! A rule cannot add a block from inside a tick, so a new material is only asked for here ([`server::ServerWorld::request_block`]): the host
 //! that runs the server makes it between this tick and the next and tells every player (`game_shell::add_blocks`).
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use game_shell::{PackageData, SharedPackage};
 use namespaced_id::NamespacedId;
@@ -16,6 +20,7 @@ use protocol::ClientId;
 use super::block_editing::{BlockBroken, BlockPlaced};
 use crate::items::{CREATIVE_ONLY, PLACEABLE, voxel_of};
 use crate::materials::{hint, is_material};
+use block_models::engine::DENSITY;
 
 /// The command `/dev_discover_material`.
 #[derive(Debug)]
@@ -52,14 +57,18 @@ impl Plugin for MaterialsPlugin {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) {
-        // A planet's material that someone takes is recorded from then on (a block that is no planet's material is not).
+        // A planet's material that someone takes is recorded from then on (a block that is no planet's material is not), which is also what lets its player be told
+        // something of it. What each player has been told is kept while the server runs and not saved.
+        let told = Arc::new(Mutex::new(Told::default()));
+        let (package, mined) = (self.package.clone(), Arc::clone(&told));
         registrar.on::<BlockBroken>(
             HandlerSpec::new("voxunami_cave:record_a_mined_material"),
-            |event, context| context.world().record_material_block(event.block),
+            move |event, context| taken(context, &package, &mined, event.client, event.block),
         );
+        let package = self.package.clone();
         registrar.on::<BlockPlaced>(
             HandlerSpec::new("voxunami_cave:record_a_placed_material"),
-            |event, context| context.world().record_material_block(event.block),
+            move |event, context| taken(context, &package, &told, event.client, event.block),
         );
         let package = self.package.clone();
         let players = std::sync::Arc::clone(&self.players);
@@ -77,6 +86,46 @@ impl Plugin for MaterialsPlugin {
             },
         );
     }
+}
+
+/// The players and the blocks of materials whose density each has been told.
+type Told = BTreeSet<(ClientId, u32)>;
+
+/// What follows from `client` having mined or placed a block of the number `block`: if it is a planet's material it is recorded, and if it is a material whose
+/// density the server has, they are told it, the first time.
+fn taken(
+    context: &mut Context<'_>,
+    package: &SharedPackage,
+    told: &Mutex<Told>,
+    client: ClientId,
+    block: u32,
+) {
+    context.world().record_material_block(block);
+    let package = package.package();
+    let Some((identifier, density)) = density_of(&package, block) else {
+        return;
+    };
+    let new = told
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((client, block));
+    if new {
+        context.reply(
+            client,
+            &format!("{identifier} has a density of {density} kilograms a cubic metre"),
+        );
+    }
+}
+
+/// The id and the density of the block of the number `block`, if the server keeps one for it to itself: if it is a generated material.
+fn density_of(package: &PackageData, block: u32) -> Option<(&NamespacedId, i64)> {
+    let (identifier, _) = package.blocks.get(block as usize)?;
+    let density = package
+        .server_only
+        .get(identifier)?
+        .iter()
+        .find(|(property, _)| property.as_str() == DENSITY.id())?;
+    Some((identifier, density.1))
 }
 
 /// Does what `/dev_discover_material TYPED` asks of `client` and returns what they are told. `blocks` is the server's package now.

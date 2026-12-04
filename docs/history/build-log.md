@@ -2949,3 +2949,13 @@ A family is bright or dim, saturated or greyish, and 1 of 16 hues (the spec, sec
 - `materials/look/family.rs` is rewritten: a channel is inverted when its mean is in the wrong half, and the hues are turned until the average colour's hue is in the family. The HSL conversions and the last step in linear light are gone.
 - **Measured** (4,096 textures, against the same without a family): light-and-dark contrast -0.9%, colour variety +1.4%, nearly flat 9.9% (9.4% without); before, -40%, -17% and 19.8%. The built pictures differ from the script prototype the owner was shown by 0.015 byte steps on average (0.29% of textures by more than 3 steps somewhere, where the further search turns the hues otherwise).
 - **Checked:** every pixel's greatest and least byte are those of the channels or their inverses, for 200 materials in four families; hues are all turned alike; over 4,096 materials in all 64 families the hue of the average is in the family but for 2 that are all but grey.
+
+## Procedural materials: density, the first hidden property (2026-12-04, branch `graphics-world-painting`)
+
+Each planet material weighs between 20 and 38,600 kilograms a voxel, which only the server knows until a player mines or places it (the spec, sections 2 and 10).
+
+- `materials/properties.rs`: the draw, a triangle over the logarithm, in whole numbers (square roots, and two to a power by repeated square roots).
+- `game_shell`: `PackageData::server_only`, values of block properties that are in the tables made of a package and not in its bytes; `GameContent::hidden_properties` and `keep_on_the_server`; `place_planet_materials` gives them. A content package keeps them through packs applied or read again.
+- `plugins/materials.rs`: the chat line.
+- **Checked:** the whole numbers against the same triangle in floating point; the spread of 20,000; each planet material's weight through a reload and a reopening; the packages in a recording give the default; a ship of a material weighs three of its densities; who is told what and when; light and heavy blocks in one ship, on one another and joined (`tests/densities.rs`). Replay pins did not move.
+- **Found:** very heavy on very light presses in (0.13 of a voxel at 1,400 to 1), where bodies of one density do not.

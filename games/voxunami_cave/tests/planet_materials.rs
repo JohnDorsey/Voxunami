@@ -6,14 +6,15 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
-use common::{SEED, Scene, VIEW_RADIUS, say, tick_and_follow, tick_until};
+use common::{SEED, Scene, VIEW_RADIUS, pose_at, say, tick_and_follow, tick_until};
 use game_shell::files::{
     PrivateFileUse, open_recording, open_world, open_world_with, record_connection, save_world,
 };
 use game_shell::session::{Mode, Session};
 use game_shell::view::camera_at;
-use game_shell::{GameContent, Identity};
+use game_shell::{GameContent, Identity, PackageData};
 use namespaced_id::NamespacedId;
 use protocol::{Message, ServerMessage};
 use server::GridView;
@@ -24,6 +25,7 @@ use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
 use voxunami_cave::materials::is_material;
 use voxunami_cave::materials::look::Look;
+use voxunami_cave::materials::properties::MaterialProperties;
 use voxunami_cave::materials::traits::VisibleTraits;
 use voxunami_cave::messages::SetBlock;
 use world_storage::{MaterialOrigin, WorldData, private_file_beside};
@@ -640,5 +642,220 @@ fn a_material_seen_only_in_a_distant_picture_of_the_world_is_told_too() {
             .overrides
             .brick(brick)
             .is_none()
+    );
+}
+
+// ---- density ----
+
+/// The density the secret of this world gives the material of a slot of its planet.
+fn density_of_slot(world: &WorldData, slot: u32) -> u32 {
+    let private = world.private_world().expect("a secret was started");
+    let (_, draws) = private
+        .material(&MaterialOrigin {
+            planet: planet(),
+            slot,
+        })
+        .unwrap();
+    MaterialProperties::drawn(&draws).density
+}
+
+/// What a block weighs in the table made of a package.
+fn weight_in(package: &PackageData, block: &NamespacedId) -> u32 {
+    let table = package.block_table().unwrap();
+    let density = table.handle::<u32>(&block_models::engine::DENSITY).unwrap();
+    table.get_of(density, package.raw_of(block).unwrap(), 0)
+}
+
+/// The densities of the materials of the slots of the planet in the table of a package, which are checked to be what the secret says.
+fn assert_weighs_as_the_secret_says(package: &PackageData, world: &WorldData) -> Vec<u32> {
+    materials(world)
+        .iter()
+        .zip(0..)
+        .map(|(material, slot)| {
+            let density = density_of_slot(world, slot);
+            assert_eq!(weight_in(package, material), density, "slot {slot}");
+            density
+        })
+        .collect()
+}
+
+#[test]
+fn each_planet_material_weighs_on_the_server_what_the_secret_says_through_a_reload_and_a_reopening()
+{
+    let directory = scratch_directory();
+    let path = directory.join("cave.vox");
+    let mut content = CaveContent::new();
+    let mut world = open_world(&mut content, Some(&path), SEED).unwrap();
+    let densities = assert_weighs_as_the_secret_says(&content.package_data(), &world);
+    // (Four draws that all came out the default would show nothing; no two worlds' secrets are alike, but this is as good as sure.)
+    assert!(
+        densities.iter().any(|&density| density != 1_000),
+        "{densities:?}"
+    );
+
+    content.reload_packs(&[]).unwrap();
+    assert_eq!(
+        assert_weighs_as_the_secret_says(&content.package_data(), &world),
+        densities
+    );
+
+    save_world(&content, &mut world, &path).unwrap();
+    let mut later = CaveContent::new();
+    let opened = open_world(&mut later, Some(&path), SEED).unwrap();
+    assert_eq!(
+        assert_weighs_as_the_secret_says(&later.package_data(), &opened),
+        densities
+    );
+
+    // Without the private file there is nothing to say what they weigh: they are unknown blocks of the default.
+    let mut without = CaveContent::new();
+    open_world_with(&mut without, Some(&path), SEED, PrivateFileUse::RunWithout).unwrap();
+    assert!(without.package_data().server_only.is_empty());
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn no_package_a_client_is_sent_says_what_a_material_weighs() {
+    let directory = scratch_directory();
+    let recording = directory.join("weights.voxreplay");
+    let (mut scene, material, _) = scene_with_materials();
+    let connection = record_connection(scene.rig.connector.connect().unwrap(), &recording).unwrap();
+    let mut player = scene
+        .rig
+        .join_with(connection, [30.5, 205.0, 30.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+    // A new block makes the server send its package again.
+    let discovered = "voxunami_cave:m00112233445566778899aabbccddeeff";
+    say(
+        &mut scene,
+        &mut player,
+        &format!("/dev_discover_material {discovered}"),
+    );
+    assert_eq!(common::host_between_ticks(&mut scene), 1);
+    tick_and_follow(&mut scene, &mut player, 3);
+    assert_ne!(weight_in(&scene.package.package(), &material), 1_000);
+    drop(player);
+
+    let bytes = fs::read(&recording).unwrap();
+    let mut reader = replay::ReplayReader::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut packages = 0;
+    while let Some(frame) = reader.next_frame().unwrap() {
+        let sent = match ServerMessage::decode(&frame).unwrap() {
+            ServerMessage::Welcome(welcome) => welcome.package,
+            ServerMessage::PackageReplaced { package, .. } => package,
+            _ => continue,
+        };
+        packages += 1;
+        let sent = PackageData::decode(&sent).unwrap();
+        assert_eq!(weight_in(&sent, &material), 1_000, "the default");
+    }
+    assert_eq!(packages, 2, "the welcome and the replacement");
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_ship_of_a_material_weighs_what_the_material_does() {
+    let (mut scene, material, number) = scene_with_materials();
+    let density = density_of_slot(scene.rig.server.world(), 2);
+    assert_eq!(weight_in(&scene.package.package(), &material), density);
+    let channel = CaveContent::new().block_channel();
+    let made = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&made);
+    scene.run(move |world| {
+        let grid = world
+            .create_grid(LevelIndex::MAIN, pose_at(30.0, 260.0, 30.0))
+            .unwrap();
+        *slot.lock().unwrap() = Some(grid);
+        world.set_grid_held(grid, true).unwrap();
+        let mut view = world.grid(grid).unwrap();
+        for x in 0..3 {
+            view.set(channel, VoxelCoordinate::new(x, 0, 0), number)
+                .unwrap();
+        }
+    });
+    scene.ticks(5);
+    let mass = scene
+        .rig
+        .server
+        .world()
+        .grids()
+        .get(made.lock().unwrap().expect("a ship was made"))
+        .unwrap()
+        .mass;
+    assert_eq!(mass, 3.0 * f64::from(density));
+}
+
+/// The replies that say what a material weighs.
+fn weights_told(replies: &[String]) -> Vec<&String> {
+    replies
+        .iter()
+        .filter(|reply| reply.contains("density"))
+        .collect()
+}
+
+fn told_line(material: &NamespacedId, density: u32) -> String {
+    format!("{material} has a density of {density} kilograms a cubic metre")
+}
+
+#[test]
+fn a_player_is_told_what_a_material_weighs_the_first_time_they_place_or_mine_it() {
+    let (mut scene, material, number) = scene_with_materials();
+    let other = materials(scene.rig.server.world())[0].clone();
+    let (density, other_density) = (
+        density_of_slot(scene.rig.server.world(), 2),
+        density_of_slot(scene.rig.server.world(), 0),
+    );
+    let channel = CaveContent::new().block_channel();
+    // A block of the material that nobody placed, to be mined.
+    scene.run(move |world| {
+        world
+            .grid(GridId::root(LevelIndex::MAIN))
+            .unwrap()
+            .set(channel, VoxelCoordinate::new(30, 205, 34), number)
+            .unwrap();
+    });
+    let mut first = scene.rig.join([30.5, 205.0, 30.5], 0.0, 0.0);
+    let mut second = scene.rig.join([32.5, 205.0, 30.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut first, &mut second]);
+    first.take_command_replies();
+    second.take_command_replies();
+
+    // A block that is no material says nothing.
+    ask_for(
+        &mut scene,
+        &mut first,
+        &named("base_blocks:stone"),
+        [30, 205, 36],
+    );
+    assert!(weights_told(&first.take_command_replies()).is_empty());
+
+    // Mined: told, and once.
+    ask_for(
+        &mut scene,
+        &mut first,
+        &named("base_blocks:air"),
+        [30, 205, 34],
+    );
+    assert_eq!(
+        weights_told(&first.take_command_replies()),
+        [&told_line(&material, density)]
+    );
+    // Placed after that: nothing more.
+    ask_for(&mut scene, &mut first, &material, [30, 205, 35]);
+    assert!(weights_told(&first.take_command_replies()).is_empty());
+    // Another material is another thing to learn.
+    ask_for(&mut scene, &mut first, &other, [30, 205, 37]);
+    assert_eq!(
+        weights_told(&first.take_command_replies()),
+        [&told_line(&other, other_density)]
+    );
+
+    // The other player has been told nothing of what the first did, and is told on placing it themselves.
+    tick_and_follow(&mut scene, &mut second, 2);
+    assert!(weights_told(&second.take_command_replies()).is_empty());
+    ask_for(&mut scene, &mut second, &material, [32, 205, 35]);
+    assert_eq!(
+        weights_told(&second.take_command_replies()),
+        [&told_line(&material, density)]
     );
 }

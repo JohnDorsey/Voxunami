@@ -15,7 +15,7 @@ use world_storage::{LoadContext, WorldData};
 use world_view::ViewChannels;
 
 use crate::client_plugin::ClientPlugin;
-use crate::package_data::PackageData;
+use crate::package_data::{PackageData, ServerOnly};
 use data_packs::{BodySupport, PackErrors, RawPack};
 
 /// The visible traits a client has been told of materials, by the material's id: each trait's name and value, in order of the names.
@@ -103,6 +103,19 @@ pub trait GameContent: Debug + Send {
     ) -> Vec<(NamespacedId, i64)> {
         Vec::new()
     }
+
+    /// The hidden properties a material is given, drawn from the world's secret: block properties and their values, which the server keeps and does not send
+    /// ([`GameContent::keep_on_the_server`]). None by default.
+    fn hidden_properties(
+        &self,
+        _draws: &secret_derivation::MaterialDraws,
+    ) -> Vec<(NamespacedId, i64)> {
+        Vec::new()
+    }
+
+    /// Gives blocks values of properties that stay on the server ([`PackageData::server_only`]). A game that gives no hidden properties need not take them, which
+    /// is the default.
+    fn keep_on_the_server(&mut self, _values: ServerOnly) {}
 
     /// What a program that shows the world does to the package a server sent before it draws with it: draws the pictures of the blocks that
     /// are drawn from their names (materials), which a server does not send, with the visible traits it has been told (`traits`, which has only materials

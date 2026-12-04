@@ -6,6 +6,7 @@
 //! right shape makes one, and it has a look and nothing else.
 
 pub mod look;
+pub mod properties;
 pub mod traits;
 
 use block_models::{BlockDefinition, FacePictures};
