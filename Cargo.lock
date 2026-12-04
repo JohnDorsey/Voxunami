@@ -2096,7 +2096,7 @@ dependencies = [
 [[package]]
 name = "monty"
 version = "1.7.0"
-source = "git+https://github.com/JohnDorsey/monty?rev=8e3443f0d3452121db3c2e4ee7e5b36778223a1a#8e3443f0d3452121db3c2e4ee7e5b36778223a1a"
+source = "git+https://github.com/JohnDorsey/monty?rev=ee2458f6317d374404345b7a02d7c2a68741bad5#ee2458f6317d374404345b7a02d7c2a68741bad5"
 dependencies = [
  "ahash",
  "bytecount",
@@ -2138,7 +2138,7 @@ dependencies = [
 [[package]]
 name = "monty-macros"
 version = "1.7.0"
-source = "git+https://github.com/JohnDorsey/monty?rev=8e3443f0d3452121db3c2e4ee7e5b36778223a1a#8e3443f0d3452121db3c2e4ee7e5b36778223a1a"
+source = "git+https://github.com/JohnDorsey/monty?rev=ee2458f6317d374404345b7a02d7c2a68741bad5#ee2458f6317d374404345b7a02d7c2a68741bad5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2148,7 +2148,7 @@ dependencies = [
 [[package]]
 name = "monty-types"
 version = "1.7.0"
-source = "git+https://github.com/JohnDorsey/monty?rev=8e3443f0d3452121db3c2e4ee7e5b36778223a1a#8e3443f0d3452121db3c2e4ee7e5b36778223a1a"
+source = "git+https://github.com/JohnDorsey/monty?rev=ee2458f6317d374404345b7a02d7c2a68741bad5#ee2458f6317d374404345b7a02d7c2a68741bad5"
 dependencies = [
  "jiff",
  "monty-macros",

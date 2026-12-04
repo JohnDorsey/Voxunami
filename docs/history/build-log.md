@@ -2996,3 +2996,19 @@ Taken up after the shared variables: reads and writes of them were not charged t
 
 **Tests:** script host 14 (`script_host_parts/copying.rs`), through the server 2 (`host_parts/script_shared.rs`). Windows only.
 
+
+## Scripting: sets and dictionaries whose keys shared one chain (2026-12-03, branch `scripting-integration`)
+
+Taken up after the copy limit, which had turned up a longer stall: "Fix the stall, please". Spec "As built (phase 6, long chains in sets and dictionaries)"; the interpreter's side in the fork's `FORK.md`, ninth change.
+
+- **The cause:** an `int` hashes as itself and a float with a fraction as its bits, and the interpreter's table picked a place by the low bits. It was worse than reported: not only keys chosen for it but ordinary ones. In release on Windows, 32,000 floats `x + 0.5` took 655 ms to put into a set, and multiples of 65,536 or two coordinates packed into one number did the same. 20,000 objects whose `__hash__` answers one number took 33 s. Absent integers in a large set walked it too (100,000 lookups in a set of 100,000: 135 ms).
+- **Spread:** the table now files a key by its hash stirred through (a fixed function). A scratch program over the table itself, six shapes of key up to 900,000: no lookup looked at more than 10 entries. Keeping runs of integers together, to keep their locality, clustered some shapes and was dropped.
+- **Charged:** a step for each entry a lookup looks at beyond 16, and for each comparison by `py_eq` beyond its first.
+- **After** (release): 100,000 floats `x + 0.5` in 10 ms; the 20,000 objects refused by a budget of 1,000,000 steps after 47 ms; 16 objects of one hash looked up until the budget ends 121 ms (a plain loop to the end of it: 3 ms).
+- **The price:** 200,000 integer keys built and read back, 35.5 ms before and 44 ms after (their locality is gone); string keys, attributes and plain loops within a few percent.
+- **A test of mine was wrong at first:** it compared a class that runs its own `__hash__` with one that does not, and counted the call as a comparison.
+- **Left:** keys picked on purpose can still cost up to about 0.2 s a run. Seen in passing and not fixed: a full `functools.lru_cache` scans all of itself to evict one entry, uncharged (a cache of 20,000 ran 251 ms to the end of a 1,000,000-step budget).
+
+**Broken on purpose,** 13 ways: all noticed.
+
+**Tests:** in the fork `tests/hash_chains.rs` (8) and one in `types/hash_table.rs`; here 2 (`script_host.rs`). Fork at `ee2458f6`: 2,094 tests of `monty`, `monty-types`, `monty-proto`, `monty-runtime` and `monty-pool` passed; `monty-datatest` passed 1,632 with and without `memory-model-checks`, failing the two CPython cases its `FORK.md` lists as not ours; its Python and JavaScript suites were not run. This workspace: 5,036 passed. Windows only: that a walk past 16 entries counts the same on Linux is read from `hashbrown`'s layout on x86-64, not run.

@@ -479,6 +479,15 @@ Copying a value between a script and the server is work the step budget does not
 - **Arguments are counted by what the interpreter wrote out:** a collection held in several places once. The interpreter writes them out before the host can count them, so the argument that goes over has been copied: at most what the session holds, once a run.
 - **Not counted:** the run's last value, what is printed (bounded by itself) and what is read to save the session (bounded by the record).
 
+### As built (phase 6, long chains in sets and dictionaries, 2026-12-03)
+
+The interpreter filed the keys of a set or dictionary by their hashes as they stood. Keys of some ordinary shapes (block centres, `x + 0.5`, among them) therefore all landed in one place, filling a set with them took time in the square of its size, and the step budget did not see it: one line held the server for seconds. The owner asked for this to be fixed.
+
+- **Fixed in the fork of the interpreter** (its `FORK.md`, ninth change): keys are spread over the table by all the bits of their hashes, the same way on every machine. Nothing a script can see changes.
+- **Where keys share a place all the same** (objects whose `__hash__` answers one number), a lookup costs a step for each entry it passes beyond 16 and for each comparison beyond its first, so the step budget ends such a run. A script whose keys are spread takes the steps it took before.
+- **The price:** a dictionary of many integers counting up is some 25 percent slower to build and read; looking up integers that are not in a large set is several times faster.
+- **Not bounded exactly:** keys picked on purpose can still cost more than their steps, up to about 0.2 s a run as measured.
+
 ### 9.4 Functions and who they run as
 
 - An **unmarked** function runs with the **caller's power** and the owner's data. A **marked** function runs with **the owner's power, and only the owner can mark it**. **[decided]**

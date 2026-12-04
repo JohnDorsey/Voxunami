@@ -343,6 +343,22 @@ fn a_runaway_loop_is_stopped_by_the_step_budget() {
 }
 
 #[test]
+fn objects_that_all_have_one_hash_are_stopped_by_the_step_budget() {
+    // (a lookup among them walks all of them: the interpreter charges the walk)
+    let code = "class Same:\n    def __hash__(self):\n        return 1\nlen({Same() for _ in range(3000)})";
+    let (kind, message) = Fixture::new().failure(code);
+    assert_eq!(kind, FailureKind::OutOfSteps, "{message}");
+}
+
+#[test]
+fn a_set_of_block_centres_is_spread_and_fits_an_ordinary_budget() {
+    // (floats halfway between whole numbers differ only high in their hashes: in one chain, filling this set would
+    // walk it twenty thousand times, far past the budget)
+    let code = "len({x + 0.5 for x in range(20_000)})";
+    assert_eq!(Fixture::new().value(code), "20000");
+}
+
+#[test]
 fn the_budget_cuts_off_at_the_same_step_in_every_engine() {
     let code = "n = 0\nwhile True:\n    n += 3";
     let mut counts = Vec::new();
