@@ -91,25 +91,48 @@ fn agree(a: &WideFloat, b: &WideFloat, scale: &WideFloat, bits: i64) -> bool {
     (a - b).abs().compare(&bound).is_le()
 }
 
+/// Whether the speed at 192 bits is the one the vis-viva equation gives, v^2 = mu (2 / r - 1 / a) with mu = n^2 a^3 and n = 2 pi / period, to 184 bits of itself, and
+/// what was wrong if not. (The worst seen over 60,000 orbits to a ratio of 2^-63, many at the periapsis and the apoapsis, was 2^-192.)
+///
+/// The right side is worked out from the place at 384 bits, not from the one at 192 that goes with the speed: near the apoapsis of a thin ellipse the distance is near 2 a and
+/// the two terms nearly cancel (what is left is ratio / (2 - ratio) of 1 / a), so that a distance rounded to 192 bits gives the right side to 192 bits less those of the ratio
+/// and no better, however right the speed is. The place at 192 bits is held to the one at 384 on its own.
+fn check_vis_viva(orbit: &Doubles, time: Time) -> Result<(), &'static str> {
+    let (width, over) = (at(192), at(384));
+    let narrow = orbit.elements(width).place_at(time, width).unwrap();
+    let elements = orbit.elements(over);
+    let Place { position, .. } = elements.place_at(time, over).unwrap();
+    let a = &elements.radius;
+    for (rough, fine) in narrow.position.iter().zip(&position) {
+        if !agree(rough, fine, a, 192 - 8) {
+            return Err("the place at 192 bits is not the one at 384");
+        }
+    }
+    let distance = dot(&position, &position).sqrt().unwrap();
+    let n = WideFloat::pi(over)
+        .times_power_of_two(1)
+        .unwrap()
+        .divide(&elements.period)
+        .unwrap();
+    let mu = &(&n.square() * &a.square()) * a;
+    let two = WideFloat::from_i64(2, over);
+    let expected =
+        &mu * &(&two.divide(&distance).unwrap() - &WideFloat::from_i64(1, over).divide(a).unwrap());
+    let speed_squared = dot(&narrow.velocity, &narrow.velocity);
+    if !agree(&speed_squared, &expected, &expected, 192 - 8) {
+        return Err("the speed is not the one of vis-viva");
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(120))]
 
-    /// v^2 = mu (2 / r - 1 / a), with mu = n^2 a^3 and n = 2 pi / period.
+    /// v^2 = mu (2 / r - 1 / a): [`check_vis_viva`].
     #[test]
     fn the_speed_obeys_the_vis_viva_equation(orbit in orbits(), time in time()) {
-        let width = at(192);
-        let elements = orbit.elements(width);
-        let Place { position, velocity } = elements.place_at(time, width).unwrap();
-        let distance = dot(&position, &position).sqrt().unwrap();
-        let a = &elements.radius;
-        let n = WideFloat::pi(width).times_power_of_two(1).unwrap().divide(&elements.period).unwrap();
-        let mu = &(&n.square() * &a.square()) * a;
-        let two = WideFloat::from_i64(2, width);
-        let expected = &mu * &(&two.divide(&distance).unwrap() - &WideFloat::from_i64(1, width).divide(a).unwrap());
-        // (The positions are right to a x 2^-192 and the term in 1 / r magnifies that by a / r, which is up to a / (a ratio).)
-        let magnification = a.divide(&distance).unwrap();
-        let scale = &expected.abs() * &magnification;
-        prop_assert!(agree(&dot(&velocity, &velocity), &expected, &scale, 192 - 24), "{:?} {:?}", orbit, time);
+        let checked = check_vis_viva(&orbit, time);
+        prop_assert!(checked.is_ok(), "{:?} {:?} {:?}", checked, orbit, time);
     }
 
     /// r x v = n a^2 sqrt(1 - e^2) along the normal, the way round the period says.
@@ -173,6 +196,52 @@ proptest! {
             prop_assert!(agree(&rough.velocity[axis], &fine.velocity[axis], &speed, 128 - 6), "{:?}", orbit);
         }
     }
+}
+
+/// Near the apoapsis of a thin ellipse the two terms of vis-viva nearly cancel. The first two cases are ones the property drew (on 2026-11-30, a ratio of 2^-28, and on
+/// 2026-11-19, a ratio of 2^-23, both close to the apoapsis), where the right side worked out at 192 bits from the 192-bit place was out by more than the bound while the speed
+/// was right to its last bits; the third is the apoapsis of the thinnest ellipse there is, where that way is some 64 bits out.
+#[test]
+fn the_speed_near_the_apoapsis_of_a_thin_ellipse_obeys_the_vis_viva_equation() {
+    let drawn = Doubles {
+        normal: [0.0, 0.0, -0.41595741951110904],
+        radius: 590817786558243.3,
+        ratio: 3.725290298461914e-9,
+        periapsis: 0.0,
+        period: 408.0502418473088,
+        phase: -333.09846080033185,
+    };
+    let time = Time {
+        units: 156035668201831,
+        units_per_second: 20,
+    };
+    assert_eq!(check_vis_viva(&drawn, time), Ok(()), "drawn 2026-11-30");
+    let earlier = Doubles {
+        normal: [0.0, 0.0, 0.09715560376672944],
+        radius: 1.0,
+        ratio: 1.1920928955078125e-7,
+        periapsis: 0.0,
+        period: 5435849.461674715,
+        phase: 484.93728653822177,
+    };
+    let later = Time {
+        units: 258410424919149,
+        units_per_second: 20,
+    };
+    assert_eq!(check_vis_viva(&earlier, later), Ok(()), "drawn 2026-11-19");
+    let thinnest = Doubles {
+        normal: [0.3, -0.5, 0.8],
+        radius: 7.0e11,
+        ratio: f64::from_bits((1023 - 64) << 52),
+        periapsis: 1.0,
+        period: 5000.0,
+        phase: std::f64::consts::PI,
+    };
+    let start = Time {
+        units: 0,
+        units_per_second: 20,
+    };
+    assert_eq!(check_vis_viva(&thinnest, start), Ok(()), "the thinnest");
 }
 
 /// A circle is a circle: the body stays one radius from the centre, goes at one radius a turn of the period, and a quarter of the period on it is a quarter of the way round.
