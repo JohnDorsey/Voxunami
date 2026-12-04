@@ -497,6 +497,7 @@ The interpreter filed the keys of a set or dictionary by their hashes as they st
   3. **Anyone but the owner editing the function clears the mark.**
   4. If it takes a **target from its caller** (a player, a place, a variable name), it checks what the **caller** may do to that target.
 - **Rule underneath:** write access to a block or a marked function must never be weaker than the power it runs with.
+- What a shared function is, how it is called and whose data it has: `scripting-functions-review.md` (2026-12-04, **waiting for the owner**).
 - Marked functions are the pattern of vanilla's `/trigger` (a level-0 verb a level-2 block reacts to); that precedent is **[recalled]**.
 
 ### 9.5 Shared variables

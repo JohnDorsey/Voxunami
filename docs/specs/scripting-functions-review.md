@@ -1,0 +1,139 @@
+# Functions review: shared functions, marked functions, and what they are called
+
+**Status: waiting for the owner (2026-12-04). Nothing here is built.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7.
+
+## What it would look like
+
+You (an op), typing:
+
+```
+>def home(): commands.tp(10, 64, 3); return "home, " + me.nickname
+>server.shared_functions.create("home")
+/shared_function mark home tp
+/shared_function grant everyone call_as_owner home
+```
+
+A player who may not run code or `/tp`:
+
+```
+/shared_function call home
+```
+
+A function that guards a shared variable, so that others can add a point and cannot set the score:
+
+```
+>server.shared_variables.create("red_score", 0)
+>def add_point(): return server.shared_variables.by_name("red_score").change(lambda points: points + 1)
+>server.shared_functions.create("add_point")
+/shared_function lend add_point read red_score
+/shared_function lend add_point write red_score
+/shared_function grant red call add_point
+```
+
+## Found by trying the interpreter
+
+A throwaway test of the script host against a stand-in game (release build, Windows; not kept):
+
+- **A second session can run while the first waits for an answer,** on a second interpreter thread, also from inside a sort key.
+- **A session keeps who `me` was when it first asked.** A function that had read `me.key` for its owner still gave the owner's key when run for another; one that first read it while run for another went on giving the other's key to its owner. So a function run in its owner's live session would not know who is calling, without a change to the interpreter.
+- **The caller's step budget sees nothing of the other session:** ten calls that each added up 100,000 numbers cost the caller 88 steps.
+- **A function cannot be handed to the server,** and has no `__name__`. What the server can have of it is its source, which a session's record holds for a `def` typed as a line of its own (a lambda or a second name for a function is not kept).
+- **One line holds only simple statements:** `def f(n): if n: return 1` is a `SyntaxError`, and so is a loop in a body. `a if c else b`, comprehensions and `assert` work.
+- **A default that names a variable of yours** (`def f(x, base=base)`) fails where the variable is missing, when the definition runs. A name used only in the body fails when the call runs.
+- An object of a class with `__call__` can be called, also by `map`. `exec` and `eval` work.
+- **Cost,** with the server's own prelude and 51 stand-in commands: a new session, a definition and one call **1.1 ms**; a call in a session already there 0.12 ms, or 0.19 ms with a new interpreter thread.
+
+## What to decide
+
+| | Question | Recommendation | Confidence |
+|---|---|---|---|
+| **F1** | What is a shared function? | **A copy of your definition that the server keeps, run in a new session at each call.** Not a window into your own session. | medium |
+| **F2** | What are the names in code? | `server.shared_functions` with `all()`, `by_name(name)`, `create("home")`; one is called like a function, and has `.name`, `.owner_key`, `.marked`, `source()`, `update()`, `delete()`. | medium |
+| **F3** | How does someone call who may not run code? | **`/shared_function call NAME [WORDS...]`**, under a permission proposed for everyone. | high that there must be a way; medium on its spelling |
+| **F4** | The verbs | `call`, `call_as_owner`, `write`, `share`. **The verb needed follows the mark.** Only the owner gives `call_as_owner`. | medium |
+| **F5** | Marking | Only the owner: `/shared_function mark NAME WHAT...`, naming commands one by one or by subtree; no whole pack or class. | medium |
+| **F6** | What is "the owner's data"? | **The shared variables the owner lends the function,** one by one: `/shared_function lend NAME read VARIABLE`. | medium |
+| **F7** | What does another's edit clear? | The mark **and the loans.** | high |
+| **F8** | Who is `me` inside? | **The caller, always.** Commands act on the caller; in a marked function the owner's power allows them. | high |
+| **F9** | What may no function do? | Change who may do what; call another owner's function; in a marked one, `exec` or `eval`. | high, medium, medium |
+| **F10** | The check on a target the caller names | The function's author asks: `me.may("tp")`, `variable.caller_may("write")`. | medium to low |
+| **F11** | Who pays? | The caller's line: its steps, questions, copying, commands and printing. At most 4 calls deep and 100 calls a line. | high |
+| **F12** | Where are they kept, and how much? | Source and grants in the world file; **marks and loans in a server file.** For each owner 100 functions and 256 KiB, none over 16 KiB. | high on the server file; low on the numbers, which are guesses |
+| **F13** | What is logged? | A line on the server's console for each call of a marked function, and `/shared_function calls NAME` for its owner. | medium |
+| **F14** | Longer definitions | **Build the continuation prompt (S4, approved, not built) first.** | medium to high |
+
+**What the decided rule means, to be sure of it:** an unmarked function runs with **your** power. If you are an op and call a function a stranger shared, their code can do what you can, short of F9. `source()` lets you read it first, and its owner can change it afterwards. I would keep the rule as decided and not add a question at each call.
+
+## F1: what a shared function is
+
+- `create("home")` takes the definition of `home` that your session saves, as typed. You must have defined it on an earlier line. It is run once on its own and refused if that fails: `home cannot stand on its own: NameError: name 'base' is not defined`.
+- Redefining `home` in your session changes nothing shared until `update()` (by one who may `write`, from their own definition of that name).
+- A call keeps nothing for the next one. What lasts goes in shared variables. Your private variables and helpers are not there: **this narrows "the owner's data"** (F6).
+- **The other choice,** running it in your live session, gives it your variables and helpers as they are. It costs a change to the interpreter for `me`; every caller's call fills your session's memory; redefining changes what others run at once; and a function with your mark could see all you have.
+- Calls cost a new session each, about a millisecond. Command blocks that call every tick would need sessions kept ready (phase 8).
+
+## F2: names in code
+
+- `create("home")` takes the name as text, since a function cannot be handed over. One set of names for the whole server, spelled as shared variables' are (V2).
+- `server.shared_functions.by_name("greet")("Blake")` calls one. Arguments and what it gives back are plain data (V4), copied; a player is passed as a nickname or key.
+- A failure inside is a `RuntimeError` in the caller that names the function and says what failed. Running out of anything stops the whole line.
+- `.all()` lists those you own or hold a verb on. Holding any verb lets you read `source()`.
+- A permission that is no command, `engine:script.create_shared_functions`, proposed for everyone who may run code.
+
+## F3: calling from the command line
+
+- `>` code is for ops until an administrator says otherwise, so without this a mark helps nobody who needs one.
+- Words arrive as text, always: `def double(n): return int(n) * 2`. Nothing is guessed to be a number.
+- It prints what the function prints and gives. A permission that is no command, `engine:script.call_shared_functions`; a grant on the function is needed besides.
+
+## F4 and F5: grants and marks
+
+```
+/shared_function grant WHO VERB NAME [for TIME]
+/shared_function revoke WHO VERB NAME
+/shared_function list | rules NAME | why WHO NAME
+/shared_function mark NAME WHAT...        (owner only)
+/shared_function unmark NAME
+/shared_function lend NAME VERB VARIABLE  (owner only)
+/shared_function take_back NAME VERB VARIABLE
+```
+
+- Calling a marked function needs `call_as_owner`; an unmarked one, `call`. Holding the other is refused with words, so **a change of mark never silently changes whose power you use.**
+- WHAT is written as `/perm` writes it: `tp`, `ship.push`, `ship.*`, `engine:script.observe_other_players`. The power at a call is what the owner holds **then**, cut to this list. A banned owner's functions lose it at once.
+- The owner, root and the console may unmark or delete. Only the owner marks and lends.
+
+## F6 and F7: data
+
+- Inside any shared function a shared variable is reached with **your own grants, and what its owner lent it.** A variable whose name the caller passes in is therefore not opened by the owner's grants unless it was lent.
+- A loan is cut to what the owner holds at the call.
+- If anyone but the owner changes the source, the mark and every loan go. Without that, `write` on a function would be `read` on all it is lent. The owner's own `update()` keeps them.
+
+## F8 to F10: the confused deputy
+
+- `me` is the one whose line this is. In a marked function `commands.tp(...)` therefore moves the caller, allowed by the owner's power.
+- No function, marked or not, may run a command of the permission class or change the grants, marks or loans of anything (P5, extended to functions).
+- A function may call only functions of its own owner. A marked function that called a stranger's would hand the stranger's code the mark.
+- A marked function that ran its caller's text as code would hand the caller the mark, so `exec` and `eval` are refused in one (that there is no other road to them is **not checked yet**).
+- **The server cannot know which of a function's values came from its caller.** So the fourth addition of 9.4 is the author's to write: `me.may("tp")` says whether the caller could run it themselves, `variable.caller_may("write")` whether their own grants allow it. A one-line use: `assert me.may("tp"), "you may not"`.
+
+## F11 to F13: budget, keeping, log
+
+- The fork lets a host charge steps to a session that waits for an answer; from inside a sort key it needs a change to the fork (both **read in the code, not built**). Each running function has a session of its own, bounded by its own memory limit.
+- **Marks and loans in a server file,** beside the rules, each tied to the source it was given for: a world file brought from elsewhere then carries functions and no power. This is why you moved the ops out of the world file. If the source differs when the server starts, the mark is gone.
+- The log line reads `function home of a1b2c3d4 on behalf of Alex`.
+
+## F14: longer definitions
+
+A function that checks anything is cramped in one line of simple statements. The continuation prompt (the box stays open over several lines until a blank one) was approved as S4 and is not built. It needs a way to type and send several lines in the window, and I have not looked at what that costs there.
+
+## Order of building, if approved
+
+1. The continuation prompt (F14).
+2. Who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. Tests first.
+3. The script host: run a kept definition with arguments in a new session, paid from the caller's line.
+4. The store, `server.shared_functions`, `/shared_function`, grants: unmarked functions.
+5. Marks, loans, `me.may`, the log.
+
+## Not checked
+
+Nothing was run in the game or on Linux. That a paused session can be charged, that arguments can be handed to a new session (the script host does so for saved values) and that `exec` can be taken away are beliefs from reading the code or from nothing, as marked. No numbers here come from a real server's load.
