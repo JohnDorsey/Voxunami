@@ -253,3 +253,11 @@ In building: correcting the turn of the hues alone left 9 of 4,096 outside their
 ## 16. Density, the first hidden property (2026-12-04)
 
 The owner: "Density first please. I'm thinking maybe a triangular distribution ranging from half the density of aerogel to twice the density of tungsten. And a peak at the density of water." Worked out both ways, a triangle on an ordinary scale made only 2% of materials lighter than water and the middle one as heavy as lead, since the range above water is 39 times as wide as that below; a triangle over the logarithm gave a spread on both sides. Asked to choose the scale, the lowest density, how a player learns it and whether the planet bears on it, the owner answered: the logarithm, 20, a chat line on first mining or placing, and no planet effect. **[computed]**
+
+## 17. Ties between properties, and friction first in the engine (2026-12-04)
+
+Asked what other real-life properties materials could have, I listed some and advised against drawing each independently (aerogel-light foams harder than diamond). The owner: "Tied together, please. I would like you to start on engine work for varying friction between different blocks of the same ship, and other properties."
+
+Rapier takes one coefficient for a contact patch, and a ship's cubes are one collider, so one patch lies over many voxels. The choices were a collider for each kind of friction (seams between colliders inside one hull, and a cost for every kind), or working out each patch's coefficient from the voxels under it when the patch is found. The second was built. A first version looked only at the patch's four corners, which would have let nothing in the middle of a flat bottom count; the places of the whole patch are gone over instead.
+
+Parry's question of whether a point is inside a voxel collider goes over every voxel of a chunk, and was most of the first version's cost (a 32 x 32 bottom: 2.5 ms a tick); asking for the one voxel, and 16 places each way in place of 24, brought it to 0.75 ms.

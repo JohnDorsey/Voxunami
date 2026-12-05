@@ -1,0 +1,394 @@
+//! Voxels with surfaces of their own ([`Surface`]): which bricks have any, and what a contact of them rubs with.
+//!
+//! Rapier takes one coefficient for each contact patch (a *manifold*: up to four points on a plane), and a body's cubes are one collider, so one patch can lie over many voxels
+//! that differ. Its coefficient is therefore worked out when the patch is found (a hook that Rapier asks of the pairs in which a collider has such a voxel): the places of the
+//! patch are gone over, one for each voxel face of the body it lies on (at most [`MOST_ALONG`] each way), those where both sides are solid count, and the patch gets the average
+//! of what the two voxels there rub with. The four points of a patch are the corners of what touches, so what is under the middle of a flat bottom counts too, and what does not
+//! reach the other side (the deck between two runners) does not.
+//!
+//! A pair with no such voxel is not asked about and is what it was, to the bit. One that is asked about does not reuse its patches from step to step (Rapier does not for pairs
+//! with hooks), and looking over a patch costs by its size: what that and the seams between bricks of terrain do is in `docs/decisions/players-and-ships.md`, "blocks that grip
+//! differently".
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use rapier3d::prelude::*;
+use voxel_space::{BrickCoordinate, VoxelCoordinate};
+
+use super::{Body, BodyId, BodyWorld, EDGE};
+use crate::terrain::{BrickHint, Collision, CollisionSource, Surface};
+
+/// The most places gone over along each of the two directions of a contact patch: a longer one is gone over in this many, spread evenly.
+const MOST_ALONG: i64 = 16;
+/// How far, in voxels, inside a surface it is looked: less than the thinnest part of a block (an eighth).
+const INSIDE: Real = 0.01;
+
+/// The surfaces of the voxels of one brick that has a voxel with a surface of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BrickSurfaces {
+    /// Every voxel has this one.
+    Every(Surface),
+    /// By z, then y, then x.
+    Each(Arc<[Surface]>),
+}
+
+/// Where a voxel is among those of its brick.
+fn index(voxel: VoxelCoordinate) -> usize {
+    let along = |value: i128| value.rem_euclid(EDGE as i128) as usize;
+    (along(voxel.z()) * EDGE + along(voxel.y())) * EDGE + along(voxel.x())
+}
+
+impl BrickSurfaces {
+    /// What a source says of the surfaces of a brick: `None` if none of its voxels has one of its own.
+    pub(super) fn read(
+        source: &mut (impl CollisionSource + ?Sized),
+        brick: BrickCoordinate,
+    ) -> Option<Self> {
+        if !source.has_surfaces() {
+            return None;
+        }
+        let hint = source.brick_hint(brick);
+        if hint == BrickHint::Empty {
+            return None;
+        }
+        if let Some(surface) = source.surface_of_brick(brick) {
+            return (surface != Surface::ORDINARY).then_some(Self::Every(surface));
+        }
+        let first = brick.origin();
+        let listed = if hint == BrickHint::Unknown {
+            source.voxels_that_may_collide(brick)
+        } else {
+            None
+        };
+        let voxels = listed.unwrap_or_else(|| {
+            (0..EDGE * EDGE * EDGE)
+                .filter_map(|place| {
+                    first.checked_offset(
+                        (place % EDGE) as i128,
+                        (place / EDGE % EDGE) as i128,
+                        (place / EDGE / EDGE) as i128,
+                    )
+                })
+                .collect()
+        });
+        let mut each: Option<Vec<Surface>> = None;
+        for voxel in voxels {
+            if voxel.split().0 != brick
+                || (hint != BrickHint::Solid && source.collision_at(voxel) == Collision::Empty)
+            {
+                continue;
+            }
+            let surface = source.surface_at(voxel);
+            if surface != Surface::ORDINARY {
+                each.get_or_insert_with(|| vec![Surface::ORDINARY; EDGE * EDGE * EDGE])
+                    [index(voxel)] = surface;
+            }
+        }
+        each.map(|each| Self::Each(each.into()))
+    }
+
+    fn at(&self, voxel: VoxelCoordinate) -> Surface {
+        match self {
+            Self::Every(surface) => *surface,
+            Self::Each(each) => each[index(voxel)],
+        }
+    }
+}
+
+/// What a collider of a body carries to say whose it is: terrain carries nothing (zero).
+pub(super) fn owner(id: BodyId) -> u128 {
+    u128::from(id.0) + 1
+}
+
+/// The hooks a collider asks for: that its contacts be looked at, if it has a voxel with a surface of its own.
+pub(super) fn hooks_for(has_surfaces: bool) -> ActiveHooks {
+    if has_surfaces {
+        ActiveHooks::MODIFY_SOLVER_CONTACTS
+    } else {
+        ActiveHooks::empty()
+    }
+}
+
+/// Gives a collider that exists the hooks it should ask for, touching it only if they differ.
+pub(super) fn set_hooks(
+    colliders: &mut ColliderSet,
+    collider: Option<ColliderHandle>,
+    has_surfaces: bool,
+) {
+    let Some(handle) = collider else { return };
+    let wanted = hooks_for(has_surfaces);
+    if colliders
+        .get(handle)
+        .is_some_and(|collider| collider.active_hooks() != wanted)
+        && let Some(collider) = colliders.get_mut(handle)
+    {
+        collider.set_active_hooks(wanted);
+    }
+}
+
+impl BodyWorld {
+    /// Wakes a body and every body that has a contact with it, as the last step found them.
+    pub(super) fn wake_what_touches(&mut self, id: BodyId) {
+        let Some(body) = self.by_id.get(&id) else {
+            return;
+        };
+        let mut woken = vec![body.handle];
+        for &collider in self.bodies[body.handle].colliders() {
+            for pair in self.narrow_phase.contact_pairs_with(collider) {
+                if !pair.has_any_active_contact() {
+                    continue;
+                }
+                for other in [pair.collider1, pair.collider2] {
+                    if let Some(parent) = self.colliders.get(other).and_then(Collider::parent) {
+                        woken.push(parent);
+                    }
+                }
+            }
+        }
+        for handle in woken {
+            self.islands.wake_up(&mut self.bodies, handle, true);
+        }
+    }
+}
+
+/// What gives each contact patch of a voxel with a surface its coefficient (see the top of this file).
+pub(super) struct SurfaceHooks<'a> {
+    bodies: &'a BTreeMap<BodyId, Body>,
+    terrain: &'a HashMap<BrickCoordinate, BrickSurfaces>,
+    origin: BrickCoordinate,
+}
+
+impl<'a> SurfaceHooks<'a> {
+    pub(super) fn new(
+        bodies: &'a BTreeMap<BodyId, Body>,
+        terrain: &'a HashMap<BrickCoordinate, BrickSurfaces>,
+        origin: BrickCoordinate,
+    ) -> Self {
+        Self {
+            bodies,
+            terrain,
+            origin,
+        }
+    }
+}
+
+/// One of the two colliders of a contact.
+struct Side<'a> {
+    collider: &'a Collider,
+    /// Where the coordinates of its voxels are: the body's, or for terrain the frame's.
+    pose: Pose,
+    /// The body whose it is, or `None` for terrain.
+    body: Option<&'a Body>,
+}
+
+impl Side<'_> {
+    /// Whether a place in the frame is inside what the collider is made of. (A voxel collider is asked for the voxel the place is in: Parry's question of whether a
+    /// point is in one goes over every voxel of a chunk, which was nine tenths of the cost of a patch.)
+    fn is_solid_at(&self, place: Vector) -> bool {
+        let shape = self.collider.shape();
+        match shape.as_voxels() {
+            Some(voxels) => {
+                let local = self.collider.position().inverse_transform_point(place);
+                voxels
+                    .voxel_state(voxels.voxel_at_point(local))
+                    .is_some_and(|state| !state.is_empty())
+            }
+            None => shape.contains_point(self.collider.position(), place),
+        }
+    }
+}
+
+impl SurfaceHooks<'_> {
+    fn side<'b>(
+        &'b self,
+        bodies: &'b RigidBodySet,
+        colliders: &'b ColliderSet,
+        handle: ColliderHandle,
+    ) -> Side<'b> {
+        let collider = &colliders[handle];
+        let body = collider
+            .user_data
+            .checked_sub(1)
+            .and_then(|id| self.bodies.get(&BodyId(id as u64)));
+        let pose = collider
+            .parent()
+            .map_or(Pose::IDENTITY, |parent| *bodies[parent].position());
+        Side {
+            collider,
+            pose,
+            body,
+        }
+    }
+
+    /// The coefficient of the voxel of a side at a place in the frame if it has a surface of its own.
+    fn own_friction(&self, side: &Side<'_>, place: Vector) -> Option<Real> {
+        let local = side.pose.inverse_transform_point(place);
+        let voxel = VoxelCoordinate::new(
+            local.x.floor() as i128,
+            local.y.floor() as i128,
+            local.z.floor() as i128,
+        );
+        let surface = match side.body {
+            Some(body) => body.surfaces.get(&voxel.split().0)?.at(voxel),
+            None => {
+                let first = self.origin.origin();
+                let voxel = first.checked_offset(voxel.x(), voxel.y(), voxel.z())?;
+                self.terrain.get(&voxel.split().0)?.at(voxel)
+            }
+        };
+        (surface != Surface::ORDINARY).then(|| Real::from(surface.friction) / 1000.0)
+    }
+
+    /// What the two voxels at a place of a patch rub with, if either has a surface of its own: `inside` is a place just inside each side.
+    fn rubbing(&self, sides: [&Side<'_>; 2], inside: [Vector; 2]) -> Option<Real> {
+        let own = [0, 1].map(|side| self.own_friction(sides[side], inside[side]));
+        if own == [None, None] {
+            return None;
+        }
+        let [first, second] =
+            [0, 1].map(|side| own[side].unwrap_or_else(|| sides[side].collider.friction()));
+        Some((first * second).sqrt())
+    }
+}
+
+/// The cells along one direction of a patch that reaches from `least` to `most`, and where in each it is looked.
+fn places_along(least: Real, most: Real) -> impl Iterator<Item = Real> + Clone {
+    // (A patch that ends on the boundary of a cell does not reach into the next.)
+    let first = (least + INSIDE).floor() as i64;
+    let last = ((most - INSIDE).floor() as i64).max(first);
+    let cells = last - first + 1;
+    let count = cells.min(MOST_ALONG);
+    (0..count).map(move |place| {
+        let cell = first + (2 * place + 1) * cells / (2 * count);
+        let (low, high) = (least + INSIDE, most - INSIDE);
+        if low < high {
+            (cell as Real + 0.5).clamp(low, high)
+        } else {
+            (least + most) / 2.0
+        }
+    })
+}
+
+/// The coefficients of the places of a patch, summed.
+struct Tally {
+    /// What a place rubs with where neither voxel has a surface of its own: what the colliders do.
+    ordinary: Real,
+    sum: Real,
+    places: u32,
+    /// Whether any place had a voxel with a surface of its own.
+    own: bool,
+}
+
+impl Tally {
+    fn new(ordinary: Real) -> Self {
+        Self {
+            ordinary,
+            sum: 0.0,
+            places: 0,
+            own: false,
+        }
+    }
+
+    fn add(&mut self, looked_at: Option<Option<Real>>) {
+        if let Some(found) = looked_at {
+            self.own |= found.is_some();
+            self.sum += found.unwrap_or(self.ordinary);
+            self.places += 1;
+        }
+    }
+
+    /// The patch's coefficient, if it is not the colliders'.
+    fn mean(&self) -> Option<Real> {
+        (self.own && self.places > 0).then(|| self.sum / Real::from(self.places))
+    }
+}
+
+impl PhysicsHooks for SurfaceHooks<'_> {
+    fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
+        let (bodies, colliders) = (context.bodies, context.colliders);
+        let handles = [context.collider1, context.collider2];
+        let Some(patch) = context.rigid_mut() else {
+            return;
+        };
+        let count = patch.solver_contacts.len();
+        if count == 0 {
+            return;
+        }
+        let sides = handles.map(|handle| self.side(bodies, colliders, handle));
+        // The places are those of a body's voxel faces, the first side's if both are bodies. The normal goes out of the first side.
+        let flipped = sides[0].body.is_none() && sides[1].body.is_some();
+        let (here, there) = if flipped {
+            (&sides[1], &sides[0])
+        } else {
+            (&sides[0], &sides[1])
+        };
+        let outward = if flipped {
+            -*patch.normal
+        } else {
+            *patch.normal
+        };
+        let mut points = Vec::with_capacity(count);
+        let mut apart: Real = 0.0;
+        for contact in patch.solver_contacts.iter() {
+            let point = if flipped {
+                contact.anchor2
+            } else {
+                contact.anchor1
+            };
+            points.push(here.pose.inverse_transform_point(point));
+            apart += contact.dist;
+        }
+        apart /= count as Real;
+        let normal = here.pose.rotation.inverse() * outward;
+        let middle = points.iter().fold(Vector::ZERO, |sum, point| sum + *point) / count as Real;
+        let across = [normal.x.abs(), normal.y.abs(), normal.z.abs()];
+        let axis = (1..3).fold(0, |most, axis| {
+            if across[axis] > across[most] {
+                axis
+            } else {
+                most
+            }
+        });
+        let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+        let reach = |axis: usize| {
+            points
+                .iter()
+                .fold((Real::MAX, Real::MIN), |(least, most), point| {
+                    (least.min(point[axis]), most.max(point[axis]))
+                })
+        };
+        let ((least_u, most_u), (least_v, most_v)) = (reach(u), reach(v));
+        // What the two voxels at a place rub with if either has a surface of its own, `Some(None)` if neither has, and `None` for a place that is not looked at.
+        let look = |local: Vector, only_where_solid: bool| {
+            let place = here.pose * local;
+            let inside = [place - outward * INSIDE, place + outward * (apart + INSIDE)];
+            if only_where_solid && !(here.is_solid_at(inside[0]) && there.is_solid_at(inside[1])) {
+                return None;
+            }
+            Some(self.rubbing([here, there], inside))
+        };
+        let mut tally = Tally::new(*patch.friction);
+        for along_u in places_along(least_u, most_u) {
+            for along_v in places_along(least_v, most_v) {
+                let mut local = middle;
+                local[u] = along_u;
+                local[v] = along_v;
+                // (On the plane of the patch.)
+                local[axis] -= (normal[u] * (along_u - middle[u])
+                    + normal[v] * (along_v - middle[v]))
+                    / normal[axis];
+                tally.add(look(local, true));
+            }
+        }
+        if tally.places == 0 {
+            // (A patch with no place found in it, such as two edges that cross: its points, each looked at a little way toward the middle.)
+            for point in &points {
+                tally.add(look(*point + (middle - *point) * INSIDE, false));
+            }
+        }
+        if let Some(friction) = tally.mean() {
+            *patch.friction = friction;
+        }
+    }
+}

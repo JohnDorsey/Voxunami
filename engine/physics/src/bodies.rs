@@ -15,13 +15,18 @@ mod couplings;
 mod first_touch;
 mod ghost_support;
 mod sleeping;
+mod surfaces;
 
 use couplings::Coupling;
 pub use couplings::{CouplingError, CouplingId, CouplingOptions, PivotPair, SolverDials};
 use ghost_support::Piece;
 pub use ghost_support::{Correction, StepPlan};
+use surfaces::{BrickSurfaces, SurfaceHooks};
 
 const EDGE: usize = BRICK_EDGE_LENGTH;
+
+/// The coefficient of friction of the colliders of a body: what a voxel of it rubs with that has no surface of its own (terrain's is Rapier's own, 0.5).
+const BODY_FRICTION: Real = 0.6;
 
 /// Which body: a number the caller chooses (for a ship, its grid's number).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -188,6 +193,8 @@ struct Body {
     filled: HashMap<BrickCoordinate, Rows>,
     /// The collider of the blocks that do not fill their cells, one for each brick that has any.
     partial: HashMap<BrickCoordinate, ColliderHandle>,
+    /// The surfaces of the bricks that have a voxel with a surface of its own.
+    surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
     /// Whether the caller asked that it never sleep ([`BodyWorld::set_can_sleep`]).
     kept_awake: bool,
     /// Whether Rapier is let put it to sleep now (see `sleeping.rs`): it is while the body touches something and is not kept awake.
@@ -213,6 +220,8 @@ pub struct BodyColliders {
     filled: HashMap<BrickCoordinate, Rows>,
     /// The compound of boxes of each brick that has one, in order of brick (the order they are given back in).
     partial: BTreeMap<BrickCoordinate, SharedShape>,
+    /// The surfaces of the bricks that have a voxel with a surface of its own.
+    surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
 }
 
 impl std::fmt::Debug for BodyColliders {
@@ -250,6 +259,8 @@ pub struct BodyWorld {
     by_id: BTreeMap<BodyId, Body>,
     /// The collider of each brick of terrain that has any.
     terrain: HashMap<BrickCoordinate, ColliderHandle>,
+    /// The surfaces of the bricks of terrain that have a voxel with a surface of its own.
+    terrain_surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
     /// The bodies held together at pivots, in order of number (see `couplings.rs`).
     couplings: BTreeMap<CouplingId, Coupling>,
     /// How many steps were cut where two bodies first touched (see `first_touch.rs`).
@@ -308,6 +319,7 @@ impl BodyWorld {
             ccd: CCDSolver::new(),
             by_id: BTreeMap::new(),
             terrain: HashMap::new(),
+            terrain_surfaces: HashMap::new(),
             couplings: BTreeMap::new(),
             cuts: 0,
             hit_time_left: 0.0,
@@ -387,6 +399,7 @@ impl BodyWorld {
                 voxels: None,
                 filled: HashMap::new(),
                 partial: HashMap::new(),
+                surfaces: HashMap::new(),
                 kept_awake: false,
                 may_sleep: true,
                 dials: SolverDials::default(),
@@ -557,6 +570,12 @@ impl BodyWorld {
                 return Ok(());
             }
         }
+        let surfaces = BrickSurfaces::read(source, brick);
+        // (What rubs with a body, or lies on it, is woken when what it rubs with changes: the shapes may be the same.)
+        let body = self.by_id.get(&id).ok_or(BodyError::UnknownBody(id))?;
+        if body.surfaces.get(&brick) != surfaces.as_ref() {
+            self.wake_what_touches(id);
+        }
         let mut wanted: Rows = Box::new([0; EDGE * EDGE]);
         let mut boxes: Vec<(Pose, SharedShape)> = Vec::new();
         if hint != BrickHint::Empty {
@@ -629,6 +648,10 @@ impl BodyWorld {
             }
         }
         let body = self.by_id.get_mut(&id).ok_or(BodyError::UnknownBody(id))?;
+        match surfaces {
+            Some(surfaces) => body.surfaces.insert(brick, surfaces),
+            None => body.surfaces.remove(&brick),
+        };
         let before = body.filled.remove(&brick);
         // The voxels that are not what they were, in order of z, then y, then x, and whether each is now filled: a row of 32 is compared as one word, and only a row that
         // differs is looked into.
@@ -665,7 +688,8 @@ impl BodyWorld {
                 if !keys.is_empty() {
                     let collider = ColliderBuilder::voxels(Vector::ONE, &keys)
                         .density(0.0)
-                        .friction(0.6);
+                        .friction(BODY_FRICTION)
+                        .user_data(surfaces::owner(id));
                     body.voxels = Some(self.colliders.insert_with_parent(
                         collider,
                         body.handle,
@@ -711,13 +735,16 @@ impl BodyWorld {
                     first.z() as Real,
                 ))
                 .density(0.0)
-                .friction(0.6);
+                .friction(BODY_FRICTION)
+                .user_data(surfaces::owner(id))
+                .active_hooks(surfaces::hooks_for(body.surfaces.contains_key(&brick)));
             body.partial.insert(
                 brick,
                 self.colliders
                     .insert_with_parent(collider, body.handle, &mut self.bodies),
             );
         }
+        surfaces::set_hooks(&mut self.colliders, body.voxels, !body.surfaces.is_empty());
         Ok(())
     }
 
@@ -734,6 +761,7 @@ impl BodyWorld {
         let (voxels, partial) = (body.voxels.take(), std::mem::take(&mut body.partial));
         let mut taken = BodyColliders {
             filled: std::mem::take(&mut body.filled),
+            surfaces: std::mem::take(&mut body.surfaces),
             ..BodyColliders::default()
         };
         taken.voxels = voxels.and_then(|handle| self.remove_collider(handle));
@@ -762,6 +790,7 @@ impl BodyWorld {
             voxels,
             filled,
             partial,
+            surfaces,
         } = colliders;
         let body = self.by_id.get_mut(&id).ok_or(BodyError::UnknownBody(id))?;
         let mut bricks: Vec<BrickCoordinate> =
@@ -774,7 +803,11 @@ impl BodyWorld {
             if filled.contains_key(&brick)
                 && let Some(shape) = voxels.take()
             {
-                let collider = ColliderBuilder::new(shape).density(0.0).friction(0.6);
+                let collider = ColliderBuilder::new(shape)
+                    .density(0.0)
+                    .friction(BODY_FRICTION)
+                    .user_data(surfaces::owner(id))
+                    .active_hooks(surfaces::hooks_for(!surfaces.is_empty()));
                 body.voxels = Some(self.colliders.insert_with_parent(
                     collider,
                     body.handle,
@@ -790,7 +823,9 @@ impl BodyWorld {
                         first.z() as Real,
                     ))
                     .density(0.0)
-                    .friction(0.6);
+                    .friction(BODY_FRICTION)
+                    .user_data(surfaces::owner(id))
+                    .active_hooks(surfaces::hooks_for(surfaces.contains_key(&brick)));
                 body.partial.insert(
                     brick,
                     self.colliders
@@ -799,6 +834,7 @@ impl BodyWorld {
             }
         }
         body.filled = filled;
+        body.surfaces = surfaces;
         Ok(())
     }
 
@@ -818,7 +854,11 @@ impl BodyWorld {
     /// Makes the collider of one brick of the terrain (in the frame's coordinates) from what `source` says of it, replacing the one it had.
     pub fn set_terrain_brick(&mut self, brick: BrickCoordinate, source: &mut impl CollisionSource) {
         self.remove_terrain_brick(brick);
-        if let Some(collider) = build_brick(source, brick, self.origin).terrain {
+        if let Some(mut collider) = build_brick(source, brick, self.origin).terrain {
+            if let Some(surfaces) = BrickSurfaces::read(source, brick) {
+                collider.set_active_hooks(surfaces::hooks_for(true));
+                self.terrain_surfaces.insert(brick, surfaces);
+            }
             let handle = self.colliders.insert(collider);
             self.terrain.insert(brick, handle);
         }
@@ -984,6 +1024,7 @@ impl BodyWorld {
     }
 
     pub fn remove_terrain_brick(&mut self, brick: BrickCoordinate) {
+        self.terrain_surfaces.remove(&brick);
         if let Some(handle) = self.terrain.remove(&brick) {
             self.colliders.remove(
                 handle,
@@ -1094,6 +1135,8 @@ impl BodyWorld {
                 as_a_hit,
             });
         }
+        // (Asked only of the pairs in which a collider has a voxel with a surface of its own.)
+        let hooks = SurfaceHooks::new(&self.by_id, &self.terrain_surfaces, self.origin);
         self.pipeline.step(
             vector(self.settings.gravity),
             &self.parameters,
@@ -1106,7 +1149,7 @@ impl BodyWorld {
             &mut self.multibody_joints,
             &mut self.soft_bodies,
             &mut self.ccd,
-            &(),
+            &hooks,
             &(),
         );
         self.hit_time_left = (self.hit_time_left - time).max(0.0);

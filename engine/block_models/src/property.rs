@@ -228,6 +228,14 @@ pub mod engine {
         "mass of the block in kilograms a voxel, for bodies made of blocks",
     );
 
+    /// The coefficient of friction of a block's faces, in thousandths. 600, the default, is no friction of its own: the block rubs as blocks and ground always have (a body's
+    /// 0.6, terrain's 0.5). See `Surface` in the `physics` crate for what two faces rub with.
+    pub const FRICTION: PropertyKey<u16> = PropertyKey::new(
+        "engine:friction",
+        600,
+        "coefficient of friction of the block's faces in thousandths; 600 is no friction of its own",
+    );
+
     /// Whether the block can be placed on a ship or any other moving grid. The one thing a mod author
     /// sets for airships.
     pub const PLACEABLE_ON_MOVING_GRIDS: PropertyKey<bool> = PropertyKey::new(
@@ -286,6 +294,7 @@ impl PropertySchema {
         let mut schema = Self::empty();
         for declaration in [
             engine::DENSITY.declaration(),
+            engine::FRICTION.declaration(),
             engine::PLACEABLE_ON_MOVING_GRIDS.declaration(),
             engine::DOCKING_FACE.declaration(),
             engine::JOINT_FACE.declaration(),

@@ -2,8 +2,8 @@
 //! and the pictures a client draws for them. A material is **a block with a string id**; its look comes from the id alone, so a server sends
 //! no picture and no colour of it.
 //!
-//! What is here is the prototype: a material comes into being only through the development command `/dev_discover_material`, any id of the
-//! right shape makes one, and it has a look and nothing else.
+//! What is here is the prototype: a material comes into being as one of a planet's (`game_shell::place_planet_materials`) or through the development command
+//! `/dev_discover_material`, which makes one of any id of the right shape. It has a look and, if it is a planet's or has a record, what [`properties`] draws.
 
 pub mod look;
 pub mod properties;
@@ -115,8 +115,8 @@ fn what_is_wrong(typed: &str) -> String {
 }
 
 /// The block of a material as the server has it: a whole cube that can be placed. It says nothing of how the material looks, which each
-/// client draws, and nothing of what it is like (a material has no properties yet, and gives no light: no generated material does until the
-/// owner says otherwise).
+/// client draws, and nothing of what it is like (its [`properties`] are kept beside the definition, on the server, and it gives no light: no
+/// generated material does until the owner says otherwise).
 pub fn block_definition() -> BlockDefinition {
     let placeable: NamespacedId = PLACEABLE
         .id()

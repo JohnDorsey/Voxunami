@@ -925,6 +925,7 @@ mod tests {
                 "engine:axis_face",
                 "engine:density",
                 "engine:docking_face",
+                "engine:friction",
                 "engine:front_face",
                 "engine:joint_face",
                 "engine:joint_line_face",

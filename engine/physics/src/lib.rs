@@ -35,4 +35,4 @@ pub use ghost::{ContactGhost, GhostError, Side};
 pub use mass::{BodyMass, MassMoments};
 pub use motion::BodyMotion;
 pub use sweep::{Reach, SweptBricks, TERRAIN_EVERY_WAY_VOXELS};
-pub use terrain::{BrickHint, Collision, CollisionSource, bricks_whose_colliders_read};
+pub use terrain::{BrickHint, Collision, CollisionSource, Surface, bricks_whose_colliders_read};

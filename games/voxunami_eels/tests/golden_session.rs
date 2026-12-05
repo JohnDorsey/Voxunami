@@ -243,4 +243,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // old values passed. This session has no materials, so it is told none.
 // 64 colour families (2026-12-02; protocol 19): only the stream's hash changed, for the version in the welcome; with the version put back to 18 the
 // old values passed. This session has no materials, so it is told none.
-const PINNED: (u64, usize, u64) = (1_728_095_160_893_886_646, 89_388, 9_505_268_344_403_703_823);
+/// Moved on 2026-12-04 by the declaration of `engine:friction` in the package: 114 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
+const PINNED: (u64, usize, u64) = (
+    10_206_273_536_058_444_383,
+    89_502,
+    9_505_268_344_403_703_823,
+);

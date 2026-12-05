@@ -2959,3 +2959,14 @@ Each planet material weighs between 20 and 38,600 kilograms a voxel, which only 
 - `plugins/materials.rs`: the chat line.
 - **Checked:** the whole numbers against the same triangle in floating point; the spread of 20,000; each planet material's weight through a reload and a reopening; the packages in a recording give the default; a ship of a material weighs three of its densities; who is told what and when; light and heavy blocks in one ship, on one another and joined (`tests/densities.rs`). Replay pins did not move.
 - **Found:** very heavy on very light presses in (0.13 of a voxel at 1,400 to 1), where bodies of one density do not.
+
+## Blocks that grip differently (2026-12-04, branch `graphics-world-painting`)
+
+Friction by block, between the blocks of one ship too (`decisions/players-and-ships.md`, "blocks that grip differently").
+
+- `physics`: `Surface`, three questions of a `CollisionSource` (`has_surfaces`, `surface_at`, `surface_of_brick`), and `bodies/surfaces.rs`: what is kept of each brick that has a voxel with a friction of its own, the waking of what rubs with a block that changed, and the contact hook. Surfaces go with colliders that are taken, given and copied.
+- `block_models`: `engine:friction`. `grid_bodies`: the sources of a level's terrain, a planet's ground and a ship answer from it.
+- **Checked:** sliding distances against v^2 / (2 mu g), within 2% in the physics tests and 8% in a server's; halves, a patch in the middle of a bottom, runners under a deck, slabs, ship on ship, a planet's ground, a block changed under a sleeping ship, a package replaced while a ship exists, colliders given to another world, a moved frame; a source whose surfaces are all ordinary gives the same bits as one that says nothing; a pinned scene.
+- **Pins moved, by the declaration of `engine:friction` alone:** each game's package and golden stream are 114 bytes longer, and the tests that list the declared properties list one more. No saved world's hash moved. Control: without the declaration the old pins held.
+- **Measured:** the cost per tick, and the seam unevenness, both in the decision.
+- **Not checked:** a game window; Linux; that no deliberate breakage passes (no mutation run).

@@ -515,6 +515,16 @@ impl BlockTable {
         self.get(handle, self.model_of(block, state, 0))
     }
 
+    /// Whether any block in any state, the unknown block included, has a value of a property other than `value`: a rule that need only look at blocks that differ asks this
+    /// once. The handle must be from this table.
+    pub fn is_ever_other_than<T: PropertyType>(&self, handle: PropertyHandle<T>, value: T) -> bool {
+        let value = value.to_value();
+        self.columns[handle.column as usize]
+            .values
+            .iter()
+            .any(|&held| held != value)
+    }
+
     /// A table of whole cubes, one per flag: opaque where the flag is set, and air where it is not.
     /// For tests and tools that care about nothing else.
     pub fn of_cubes(opaque: &[bool]) -> Self {

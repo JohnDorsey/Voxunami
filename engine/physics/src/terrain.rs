@@ -26,6 +26,28 @@ pub enum BrickHint {
     Solid,
 }
 
+/// What the faces of a voxel are like to what touches them.
+///
+/// **Two faces that rub.** Where neither voxel has a surface of its own, the average of the coefficients of the two colliders (a body's 0.6, terrain's 0.5). Where either has one,
+/// the square root of the product of the two (the one without counts with its collider's), so that what grips little grips little against anything. A flat contact of many voxels
+/// rubs with the average over the places where the two touch, each counting alike (`bodies/surfaces.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Surface {
+    /// The coefficient of friction, in thousandths.
+    pub friction: u16,
+}
+
+impl Surface {
+    /// No surface of its own: the voxel rubs as the collider it is in does.
+    pub const ORDINARY: Self = Self { friction: 600 };
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self::ORDINARY
+    }
+}
+
 /// Where the terrain a body moves through comes from.
 pub trait CollisionSource {
     /// What the voxel is. Where there is nothing to read (terrain not available, the edge of the
@@ -41,6 +63,22 @@ pub trait CollisionSource {
     /// [`Collision::Empty`] (more than those that do is fine: each is asked about). `None`, the default, is not knowing, and every voxel is asked. A brick of a ship that is a few
     /// blocks in a space of 32,768 places is made from the few, and not from a look at every place.
     fn voxels_that_may_collide(&mut self, _brick: BrickCoordinate) -> Option<Vec<VoxelCoordinate>> {
+        None
+    }
+
+    /// Whether any voxel of the source may have a surface other than [`Surface::ORDINARY`]. `false`, the default, keeps it from being asked about surfaces at all. **A source that
+    /// passes on to another must pass this and the two below on too.**
+    fn has_surfaces(&self) -> bool {
+        false
+    }
+
+    /// The surface of a voxel that is not [`Collision::Empty`].
+    fn surface_at(&mut self, _voxel: VoxelCoordinate) -> Surface {
+        Surface::ORDINARY
+    }
+
+    /// The surface that every voxel of a brick has, where it is known without asking about each; `None`, the default, is not knowing.
+    fn surface_of_brick(&mut self, _brick: BrickCoordinate) -> Option<Surface> {
         None
     }
 }

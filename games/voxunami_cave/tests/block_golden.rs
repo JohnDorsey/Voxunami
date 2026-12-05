@@ -118,7 +118,10 @@ fn what_the_block_table_says_of_each_cave_block_is_pinned() {
 /// before the run, and seen), 19,169 to 24,289; the table is the same, and the hash moved to 8_706_316_493_947_038_325.
 /// `main` merged into the materials branch (2026-11-30): the lengths add, 19,169 + 5,120 (the owner's pictures) + 676 (the hinge and axle joints) = 24,965 (predicted before the run, and seen). In the table the lines of blocks 0 to 13 are the branch's to the byte; the hinge's and the axle's
 /// colours of their ends and lines are at 4,425 and on, as the branch numbers them, in the pattern `main` had them in (the palette is 3 more, 4,425 to 4,428).
-const PINNED_PACKAGE: (usize, u64) = (24965, 14_847_884_569_308_049_585);
+/// Blocks that grip differently (2026-12-04): the engine declares `engine:friction`, so the package is 114 bytes longer, 24,965 to 25,079, and so is the stream of
+/// `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the
+/// three games was the old one again.
+const PINNED_PACKAGE: (usize, u64) = (25079, 14_923_586_848_960_141_349);
 
 /// What moved on 2026-11-09 (the dev ball joint, `docs/decisions/joints-and-cars.md`, step 2), and what did not. Every line has `joint none` or `joint PositiveY` after the docking face (the
 /// word `joint` is new, so every line is longer), and the new block is line 13. **Behaviour digests and face numbers moved for the old blocks, and the control says why:** with the new block

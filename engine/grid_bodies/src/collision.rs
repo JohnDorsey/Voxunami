@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use block_models::{BlockTable, PropertyHandle, SharedBlockTable};
-use physics::{BrickHint, Collision, CollisionSource};
+use block_models::{BlockTable, PropertyHandle, SharedBlockTable, engine};
+use physics::{BrickHint, Collision, CollisionSource, Surface};
 use server::{GridView, ServerWorld};
 use voxel_grid::{Brick, ChannelIndex, Grid};
 use voxel_space::{BrickCoordinate, GridId, LevelIndex, VoxelCoordinate};
@@ -50,6 +50,26 @@ struct Worked {
     table: Arc<BlockTable>,
     version: u64,
     cache: HashMap<u32, Collision>,
+    /// Where the table keeps the friction of a block, and whether any block of it has one of its own.
+    friction: Option<PropertyHandle<u16>>,
+    has_surfaces: bool,
+}
+
+impl Worked {
+    fn from(table: Arc<BlockTable>, version: u64) -> Self {
+        // (A table that does not declare the engine's properties has no surfaces.)
+        let friction = table.handle(&engine::FRICTION).ok();
+        let has_surfaces = friction.is_some_and(|handle| {
+            table.is_ever_other_than(handle, engine::FRICTION.default_value())
+        });
+        Self {
+            table,
+            version,
+            cache: HashMap::new(),
+            friction,
+            has_surfaces,
+        }
+    }
 }
 
 impl BlockCollisions {
@@ -64,11 +84,7 @@ impl BlockCollisions {
         Self {
             shared: shared.clone(),
             passable,
-            worked: RefCell::new(Worked {
-                table,
-                version,
-                cache: HashMap::new(),
-            }),
+            worked: RefCell::new(Worked::from(table, version)),
         }
     }
 
@@ -108,15 +124,36 @@ impl BlockCollisions {
         (0..states).all(|state| self.of(block, state, 0) == Collision::Empty)
     }
 
+    /// Whether any block has a surface of its own in some state.
+    pub fn has_surfaces(&self) -> bool {
+        let mut worked = self.worked.borrow_mut();
+        self.keep_up(&mut worked);
+        worked.has_surfaces
+    }
+
+    /// The surface of the block in this state.
+    pub fn surface_of(&self, block: u32, state: u32) -> Surface {
+        let mut worked = self.worked.borrow_mut();
+        self.keep_up(&mut worked);
+        match worked.friction {
+            Some(handle) if worked.has_surfaces => Surface {
+                friction: worked.table.get_of(handle, block, state),
+            },
+            _ => Surface::ORDINARY,
+        }
+    }
+
+    /// Whether the block has a surface of its own in any state it has.
+    pub fn has_a_surface(&self, block: u32) -> bool {
+        let states = self.table().state_count(block);
+        (0..states).any(|state| self.surface_of(block, state) != Surface::ORDINARY)
+    }
+
     /// Forgets what was worked out if the table was replaced since. (One atomic read when it was not: this is asked of every voxel.)
     fn keep_up(&self, worked: &mut Worked) {
         if self.shared.version() != worked.version {
             let (table, version) = self.shared.snapshot();
-            *worked = Worked {
-                table,
-                version,
-                cache: HashMap::new(),
-            };
+            *worked = Worked::from(table, version);
         }
     }
 }
@@ -169,6 +206,38 @@ fn hint_of_brick(
     }
 }
 
+/// The surface of the block at a voxel, given how to read the value a channel has there. What cannot be read has no surface of its own.
+fn surface_of_voxel(
+    collisions: &BlockCollisions,
+    block_channel: ChannelIndex,
+    state_channel: ChannelIndex,
+    mut read: impl FnMut(ChannelIndex) -> Option<u32>,
+) -> Surface {
+    match (read(block_channel), read(state_channel)) {
+        (Some(block), Some(state)) => collisions.surface_of(block, state),
+        _ => Surface::ORDINARY,
+    }
+}
+
+/// The surface every voxel of a brick has, if it is known without asking about each: ordinary when the brick holds no block that has one of its own, that of the one block
+/// in the one state when it is all that, and otherwise not known.
+fn surface_of_a_brick(
+    collisions: &BlockCollisions,
+    block_channel: ChannelIndex,
+    state_channel: ChannelIndex,
+    brick: &Brick,
+) -> Option<Surface> {
+    if !brick
+        .channel(block_channel)
+        .may_hold(|block| collisions.has_a_surface(block))
+    {
+        return Some(Surface::ORDINARY);
+    }
+    let block = brick.channel(block_channel).uniform_value()?;
+    let state = brick.channel(state_channel).uniform_value()?;
+    Some(collisions.surface_of(block, state))
+}
+
 /// One level of the server's world, as terrain for a body to move through. Terrain that cannot be read is a wall, not a void.
 #[derive(Debug)]
 pub struct WorldTerrain<'a> {
@@ -210,6 +279,37 @@ impl CollisionSource for WorldTerrain<'_> {
             self.block_channel,
             self.state_channel,
             |channel| terrain.uniform_value(channel, brick).ok().flatten(),
+        )
+    }
+
+    fn has_surfaces(&self) -> bool {
+        self.collisions.has_surfaces()
+    }
+
+    fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
+        let (coordinate, local) = voxel.split();
+        let (world, level) = (&mut *self.world, self.level);
+        let brick = self
+            .last
+            .get(coordinate, || world.terrain_brick(level, coordinate).ok());
+        surface_of_voxel(
+            self.collisions,
+            self.block_channel,
+            self.state_channel,
+            |channel| brick.map(|brick| brick.get(channel, local)),
+        )
+    }
+
+    fn surface_of_brick(&mut self, brick: BrickCoordinate) -> Option<Surface> {
+        let (world, level) = (&mut *self.world, self.level);
+        let contents = self
+            .last
+            .get(brick, || world.terrain_brick(level, brick).ok())?;
+        surface_of_a_brick(
+            self.collisions,
+            self.block_channel,
+            self.state_channel,
+            contents,
         )
     }
 }
@@ -259,6 +359,37 @@ impl CollisionSource for GeneratedHull<'_> {
             },
         )
     }
+
+    fn has_surfaces(&self) -> bool {
+        self.collisions.has_surfaces()
+    }
+
+    fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
+        let (coordinate, local) = voxel.split();
+        let (world, grid) = (self.world, self.grid);
+        let brick = self
+            .last
+            .get(coordinate, || world.moving_brick(grid, coordinate).ok());
+        surface_of_voxel(
+            self.collisions,
+            self.block_channel,
+            self.state_channel,
+            |channel| brick.map(|brick| brick.get(channel, local)),
+        )
+    }
+
+    fn surface_of_brick(&mut self, brick: BrickCoordinate) -> Option<Surface> {
+        let (world, grid) = (self.world, self.grid);
+        let contents = self
+            .last
+            .get(brick, || world.moving_brick(grid, brick).ok())?;
+        surface_of_a_brick(
+            self.collisions,
+            self.block_channel,
+            self.state_channel,
+            contents,
+        )
+    }
 }
 
 /// What a body meets of a ship: the blocks stored in its voxels, or for a ship with terrain the blocks its generator makes as well.
@@ -287,6 +418,27 @@ impl CollisionSource for ShipSource<'_> {
         match self {
             Self::Stored(hull) => hull.voxels_that_may_collide(brick),
             Self::Generated(hull) => hull.voxels_that_may_collide(brick),
+        }
+    }
+
+    fn has_surfaces(&self) -> bool {
+        match self {
+            Self::Stored(hull) => hull.has_surfaces(),
+            Self::Generated(hull) => hull.has_surfaces(),
+        }
+    }
+
+    fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
+        match self {
+            Self::Stored(hull) => hull.surface_at(voxel),
+            Self::Generated(hull) => hull.surface_at(voxel),
+        }
+    }
+
+    fn surface_of_brick(&mut self, brick: BrickCoordinate) -> Option<Surface> {
+        match self {
+            Self::Stored(hull) => hull.surface_of_brick(brick),
+            Self::Generated(hull) => hull.surface_of_brick(brick),
         }
     }
 }
@@ -356,6 +508,29 @@ impl CollisionSource for ShipHull<'_> {
                 .into_iter()
                 .map(|local| brick.voxel_at(local))
                 .collect(),
+        )
+    }
+
+    fn has_surfaces(&self) -> bool {
+        self.collisions.has_surfaces()
+    }
+
+    fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
+        let voxels = self.voxels;
+        surface_of_voxel(
+            self.collisions,
+            self.block_channel,
+            self.state_channel,
+            |channel| Some(voxels.get(channel, voxel)),
+        )
+    }
+
+    fn surface_of_brick(&mut self, brick: BrickCoordinate) -> Option<Surface> {
+        surface_of_a_brick(
+            self.collisions,
+            self.block_channel,
+            self.state_channel,
+            self.voxels.brick(brick)?,
         )
     }
 }
