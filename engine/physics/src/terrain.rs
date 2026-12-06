@@ -28,18 +28,26 @@ pub enum BrickHint {
 
 /// What the faces of a voxel are like to what touches them.
 ///
-/// **Two faces that rub.** Where neither voxel has a surface of its own, the average of the coefficients of the two colliders (a body's 0.6, terrain's 0.5). Where either has one,
+/// **Two faces that rub.** Where neither voxel has a friction of its own, the average of the coefficients of the two colliders (a body's 0.6, terrain's 0.5). Where either has one,
 /// the square root of the product of the two (the one without counts with its collider's), so that what grips little grips little against anything. A flat contact of many voxels
 /// rubs with the average over the places where the two touch, each counting alike (`bodies/surfaces.rs`).
+///
+/// **Two faces that bounce.** A body that hits leaves at the **greater** of the two restitutions times the speed of its hit, averaged over the places of the contact as friction is
+/// (ordinary blocks have none, so a block that bounces bounces on anything). The world makes the bounce itself, as an impulse after each piece of a step (`bodies/bounce.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Surface {
-    /// The coefficient of friction, in thousandths.
+    /// The coefficient of friction, in thousandths. 600, the ordinary one, is no friction of its own.
     pub friction: u16,
+    /// The restitution, in thousandths, which is the part of the speed of a hit that a body leaves with: 0, the ordinary, is none; 1,000 is all, and more is taken as 1,000.
+    pub restitution: u16,
 }
 
 impl Surface {
-    /// No surface of its own: the voxel rubs as the collider it is in does.
-    pub const ORDINARY: Self = Self { friction: 600 };
+    /// No surface of its own: the voxel rubs as the collider it is in does, and does not bounce.
+    pub const ORDINARY: Self = Self {
+        friction: 600,
+        restitution: 0,
+    };
 }
 
 impl Default for Surface {

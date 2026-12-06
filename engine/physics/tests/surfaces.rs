@@ -5,151 +5,31 @@
 //!
 //! A thing that slides from `speed` under the gravity `g` with the coefficient `mu` stops after `speed^2 / (2 mu g)`.
 
-use std::collections::HashMap;
+mod surface_bodies;
+
 use std::sync::Arc;
 
 use block_models::ShapeBox;
-use physics::{
-    BodyId, BodyKind, BodyMass, BodySettings, BodyState, BodyWorld, BrickHint, Collision,
-    CollisionSource, MassMoments, Surface,
+use physics::{BodyKind, BodySettings, BodyWorld, Collision, CollisionSource, Surface};
+use surface_bodies::{
+    GRAVITY, GROUND, Hull, SHIP, add, make_ground, plain, resting, run, settings,
 };
-use voxel_space::{BrickCoordinate, Orientation, VoxelCoordinate, WorldPosition};
+use voxel_space::{BrickCoordinate, VoxelCoordinate};
 
-const SHIP: BodyId = BodyId(1);
-const GROUND: BodyId = BodyId(100);
-const GRAVITY: f64 = 5.0;
 const SPEED: f64 = 5.0;
 /// The coefficients of the colliders of a body and of terrain: what a voxel with no surface of its own rubs with.
 const OF_A_BODY: f64 = 0.6;
 const OF_TERRAIN: f64 = 0.5;
 
 fn surface(friction: u16) -> Surface {
-    Surface { friction }
-}
-
-/// The voxels of a body, each with its surface.
-#[derive(Clone, Default)]
-struct Hull(HashMap<VoxelCoordinate, (Collision, Surface)>);
-
-impl Hull {
-    fn with(mut self, from: [i128; 3], to: [i128; 3], friction: Surface) -> Self {
-        for x in from[0]..to[0] {
-            for y in from[1]..to[1] {
-                for z in from[2]..to[2] {
-                    self.0
-                        .insert(VoxelCoordinate::new(x, y, z), (Collision::Full, friction));
-                }
-            }
-        }
-        self
+    Surface {
+        friction,
+        ..Surface::ORDINARY
     }
-
-    fn mass(&self) -> BodyMass {
-        let mut voxels: Vec<&VoxelCoordinate> = self.0.keys().collect();
-        voxels.sort();
-        MassMoments::sum(
-            voxels
-                .into_iter()
-                .map(|v| MassMoments::of_voxel([v.x(), v.y(), v.z()], 1000.0)),
-        )
-        .properties()
-        .expect("the hull has mass")
-    }
-}
-
-impl CollisionSource for Hull {
-    fn collision_at(&mut self, voxel: VoxelCoordinate) -> Collision {
-        self.0
-            .get(&voxel)
-            .map_or(Collision::Empty, |(collision, _)| collision.clone())
-    }
-
-    fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
-        self.0
-            .get(&voxel)
-            .map_or(Surface::ORDINARY, |(_, surface)| *surface)
-    }
-
-    fn has_surfaces(&self) -> bool {
-        true
-    }
-}
-
-/// Ground whose top is at 0, with the surface a place on it has.
-struct Ground(fn(VoxelCoordinate) -> Surface);
-
-impl CollisionSource for Ground {
-    fn collision_at(&mut self, voxel: VoxelCoordinate) -> Collision {
-        if voxel.y() < 0 {
-            Collision::Full
-        } else {
-            Collision::Empty
-        }
-    }
-
-    fn brick_hint(&mut self, brick: BrickCoordinate) -> BrickHint {
-        if brick.y() < 0 {
-            BrickHint::Solid
-        } else {
-            BrickHint::Empty
-        }
-    }
-
-    fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
-        (self.0)(voxel)
-    }
-
-    fn has_surfaces(&self) -> bool {
-        true
-    }
-}
-
-fn plain(_: VoxelCoordinate) -> Surface {
-    Surface::ORDINARY
 }
 
 fn slippery(_: VoxelCoordinate) -> Surface {
     surface(150)
-}
-
-fn settings() -> BodySettings {
-    BodySettings {
-        gravity: [0.0, -GRAVITY, 0.0],
-        ..BodySettings::default()
-    }
-}
-
-fn resting(position: [f64; 3], velocity: [f64; 3]) -> BodyState {
-    BodyState {
-        position: WorldPosition::from_voxels(position),
-        orientation: Orientation::IDENTITY,
-        linear_velocity: velocity,
-        angular_velocity: [0.0; 3],
-    }
-}
-
-fn ground_bricks() -> impl Iterator<Item = BrickCoordinate> {
-    (-1..3).flat_map(|x| (-1..2).map(move |z| BrickCoordinate::new(x, -1, z)))
-}
-
-fn make_ground(world: &mut BodyWorld, surfaces: fn(VoxelCoordinate) -> Surface) {
-    for brick in ground_bricks() {
-        world.set_terrain_brick(brick, &mut Ground(surfaces));
-    }
-}
-
-fn add(world: &mut BodyWorld, id: BodyId, hull: &Hull, kind: BodyKind, state: BodyState) {
-    world.add_body(id, state, kind).unwrap();
-    world
-        .set_brick(id, BrickCoordinate::ORIGIN, &mut hull.clone())
-        .unwrap();
-    world.set_mass(id, hull.mass()).unwrap();
-}
-
-fn run(world: &mut BodyWorld, ticks: usize) {
-    for _ in 0..ticks {
-        world.step();
-    }
 }
 
 fn along(world: &BodyWorld) -> f64 {

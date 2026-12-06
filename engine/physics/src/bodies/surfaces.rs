@@ -6,6 +6,9 @@
 //! of what the two voxels there rub with. The four points of a patch are the corners of what touches, so what is under the middle of a flat bottom counts too, and what does not
 //! reach the other side (the deck between two runners) does not.
 //!
+//! The same places give a patch its **restitution**: the greater of the two sides' at each place (0 for a voxel with none), averaged, which the hook leaves in the patch's
+//! `user_data` in thousandths for the pass that makes the bounce (`bounce.rs`; Rapier's own restitution is left at zero).
+//!
 //! A pair with no such voxel is not asked about and is what it was, to the bit. One that is asked about does not reuse its patches from step to step (Rapier does not for pairs
 //! with hooks), and looking over a patch costs by its size: what that and the seams between bricks of terrain do is in `docs/decisions/players-and-ships.md`, "blocks that grip
 //! differently".
@@ -26,7 +29,14 @@ const INSIDE: Real = 0.01;
 
 /// The surfaces of the voxels of one brick that has a voxel with a surface of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum BrickSurfaces {
+pub(super) struct BrickSurfaces {
+    surfaces: Surfaces,
+    /// Whether any voxel of it bounces.
+    pub(super) bouncy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Surfaces {
     /// Every voxel has this one.
     Every(Surface),
     /// By z, then y, then x.
@@ -53,7 +63,10 @@ impl BrickSurfaces {
             return None;
         }
         if let Some(surface) = source.surface_of_brick(brick) {
-            return (surface != Surface::ORDINARY).then_some(Self::Every(surface));
+            return (surface != Surface::ORDINARY).then_some(Self {
+                surfaces: Surfaces::Every(surface),
+                bouncy: surface.restitution > 0,
+            });
         }
         let first = brick.origin();
         let listed = if hint == BrickHint::Unknown {
@@ -85,13 +98,16 @@ impl BrickSurfaces {
                     [index(voxel)] = surface;
             }
         }
-        each.map(|each| Self::Each(each.into()))
+        each.map(|each| Self {
+            bouncy: each.iter().any(|surface| surface.restitution > 0),
+            surfaces: Surfaces::Each(each.into()),
+        })
     }
 
     fn at(&self, voxel: VoxelCoordinate) -> Surface {
-        match self {
-            Self::Every(surface) => *surface,
-            Self::Each(each) => each[index(voxel)],
+        match &self.surfaces {
+            Surfaces::Every(surface) => *surface,
+            Surfaces::Each(each) => each[index(voxel)],
         }
     }
 }
@@ -221,8 +237,8 @@ impl SurfaceHooks<'_> {
         }
     }
 
-    /// The coefficient of the voxel of a side at a place in the frame if it has a surface of its own.
-    fn own_friction(&self, side: &Side<'_>, place: Vector) -> Option<Real> {
+    /// The surface of the voxel of a side at a place in the frame, if it has one of its own.
+    fn own_surface(&self, side: &Side<'_>, place: Vector) -> Option<Surface> {
         let local = side.pose.inverse_transform_point(place);
         let voxel = VoxelCoordinate::new(
             local.x.floor() as i128,
@@ -237,19 +253,39 @@ impl SurfaceHooks<'_> {
                 self.terrain.get(&voxel.split().0)?.at(voxel)
             }
         };
-        (surface != Surface::ORDINARY).then(|| Real::from(surface.friction) / 1000.0)
+        (surface != Surface::ORDINARY).then_some(surface)
     }
 
-    /// What the two voxels at a place of a patch rub with, if either has a surface of its own: `inside` is a place just inside each side.
-    fn rubbing(&self, sides: [&Side<'_>; 2], inside: [Vector; 2]) -> Option<Real> {
-        let own = [0, 1].map(|side| self.own_friction(sides[side], inside[side]));
-        if own == [None, None] {
-            return None;
+    /// What the two voxels at a place of a patch do: `inside` is a place just inside each side.
+    fn at_a_place(&self, sides: [&Side<'_>; 2], inside: [Vector; 2]) -> Place {
+        let own = [0, 1].map(|side| self.own_surface(sides[side], inside[side]));
+        // A friction of its own is a friction other than the ordinary 600.
+        let stated = own.map(|surface| {
+            surface
+                .filter(|surface| surface.friction != Surface::ORDINARY.friction)
+                .map(|surface| Real::from(surface.friction) / 1000.0)
+        });
+        let friction = (stated != [None, None]).then(|| {
+            let [first, second] =
+                [0, 1].map(|side| stated[side].unwrap_or_else(|| sides[side].collider.friction()));
+            (first * second).sqrt()
+        });
+        let restitution = own
+            .iter()
+            .flatten()
+            .map(|surface| Real::from(surface.restitution.min(1000)) / 1000.0)
+            .fold(0.0, Real::max);
+        Place {
+            friction,
+            restitution,
         }
-        let [first, second] =
-            [0, 1].map(|side| own[side].unwrap_or_else(|| sides[side].collider.friction()));
-        Some((first * second).sqrt())
     }
+}
+
+/// What a place of a patch does: what the two voxels there rub with, if either has a friction of its own, and how they bounce.
+struct Place {
+    friction: Option<Real>,
+    restitution: Real,
 }
 
 /// The cells along one direction of a patch that reaches from `least` to `most`, and where in each it is looked.
@@ -272,11 +308,12 @@ fn places_along(least: Real, most: Real) -> impl Iterator<Item = Real> + Clone {
 
 /// The coefficients of the places of a patch, summed.
 struct Tally {
-    /// What a place rubs with where neither voxel has a surface of its own: what the colliders do.
+    /// What a place rubs with where neither voxel has a friction of its own: what the colliders do.
     ordinary: Real,
-    sum: Real,
+    friction: Real,
+    restitution: Real,
     places: u32,
-    /// Whether any place had a voxel with a surface of its own.
+    /// Whether any place had a voxel with a friction of its own.
     own: bool,
 }
 
@@ -284,23 +321,33 @@ impl Tally {
     fn new(ordinary: Real) -> Self {
         Self {
             ordinary,
-            sum: 0.0,
+            friction: 0.0,
+            restitution: 0.0,
             places: 0,
             own: false,
         }
     }
 
-    fn add(&mut self, looked_at: Option<Option<Real>>) {
-        if let Some(found) = looked_at {
-            self.own |= found.is_some();
-            self.sum += found.unwrap_or(self.ordinary);
+    fn add(&mut self, looked_at: Option<Place>) {
+        if let Some(place) = looked_at {
+            self.own |= place.friction.is_some();
+            self.friction += place.friction.unwrap_or(self.ordinary);
+            self.restitution += place.restitution;
             self.places += 1;
         }
     }
 
-    /// The patch's coefficient, if it is not the colliders'.
-    fn mean(&self) -> Option<Real> {
-        (self.own && self.places > 0).then(|| self.sum / Real::from(self.places))
+    /// The patch's coefficient of friction, if it is not the colliders'.
+    fn friction(&self) -> Option<Real> {
+        (self.own && self.places > 0).then(|| self.friction / Real::from(self.places))
+    }
+
+    /// The patch's restitution in thousandths.
+    fn restitution(&self) -> u32 {
+        if self.places == 0 {
+            return 0;
+        }
+        (self.restitution / Real::from(self.places) * 1000.0).round() as u32
     }
 }
 
@@ -312,6 +359,8 @@ impl PhysicsHooks for SurfaceHooks<'_> {
             return;
         };
         let count = patch.solver_contacts.len();
+        // (What a patch bounces by is always said here: it is not left to what it was.)
+        *patch.user_data = 0;
         if count == 0 {
             return;
         }
@@ -359,14 +408,14 @@ impl PhysicsHooks for SurfaceHooks<'_> {
                 })
         };
         let ((least_u, most_u), (least_v, most_v)) = (reach(u), reach(v));
-        // What the two voxels at a place rub with if either has a surface of its own, `Some(None)` if neither has, and `None` for a place that is not looked at.
+        // What the two voxels at a place do, or `None` for a place that is not looked at.
         let look = |local: Vector, only_where_solid: bool| {
             let place = here.pose * local;
             let inside = [place - outward * INSIDE, place + outward * (apart + INSIDE)];
             if only_where_solid && !(here.is_solid_at(inside[0]) && there.is_solid_at(inside[1])) {
                 return None;
             }
-            Some(self.rubbing([here, there], inside))
+            Some(self.at_a_place([here, there], inside))
         };
         let mut tally = Tally::new(*patch.friction);
         for along_u in places_along(least_u, most_u) {
@@ -387,8 +436,9 @@ impl PhysicsHooks for SurfaceHooks<'_> {
                 tally.add(look(*point + (middle - *point) * INSIDE, false));
             }
         }
-        if let Some(friction) = tally.mean() {
+        if let Some(friction) = tally.friction() {
             *patch.friction = friction;
         }
+        *patch.user_data = tally.restitution();
     }
 }

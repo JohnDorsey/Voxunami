@@ -11,6 +11,7 @@ use crate::sweep::{Reach, Sweep, SweptBricks, swept_bricks, visit_bricks_by_firs
 use crate::terrain::{BrickHint, Collision, CollisionSource, build_brick};
 use region_octree::BrickCube;
 
+mod bounce;
 mod couplings;
 mod first_touch;
 mod ghost_support;
@@ -1137,6 +1138,10 @@ impl BodyWorld {
         }
         // (Asked only of the pairs in which a collider has a voxel with a surface of its own.)
         let hooks = SurfaceHooks::new(&self.by_id, &self.terrain_surfaces, self.origin);
+        // (Only a world that has a voxel that bounces keeps the speeds from before the piece.)
+        let before = self
+            .has_bouncy_voxels()
+            .then(|| self.speeds_before_a_piece());
         self.pipeline.step(
             vector(self.settings.gravity),
             &self.parameters,
@@ -1152,6 +1157,9 @@ impl BodyWorld {
             &hooks,
             &(),
         );
+        if let Some(before) = before {
+            self.bounce(&before);
+        }
         self.hit_time_left = (self.hit_time_left - time).max(0.0);
         if self.recorder.is_some() && self.contact_across_sides() {
             self.crossed = true;

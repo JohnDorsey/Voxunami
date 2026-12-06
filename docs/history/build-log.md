@@ -2978,3 +2978,10 @@ Friction by block, between the blocks of one ship too (`decisions/players-and-sh
 ## Bounce probed (2026-12-06, branch `graphics-world-painting`)
 
 No code kept: the findings and the numbers are in `decisions/players-and-ships.md`, "Probed, not built: bounce". Rapier's restitution turns bodies (0.3 of the speed of a hit, in radians a second, for a cube); an impulse of our own at the impulse-weighted middle of the contact gives the rebound of e and no turn. Docs only: checked with `cargo test -p launcher --test docs`.
+
+## Blocks that bounce (2026-12-06, branch `graphics-world-painting`)
+
+`engine:restitution`, by an impulse of our own (`decisions/players-and-ships.md`, "blocks that bounce").
+
+- `physics`: `Surface::restitution`; the hook leaves each patch's restitution in its `user_data`; `bodies/bounce.rs` makes the bounce after each piece. `block_models`: the property. `grid_bodies`: the sources read it. The fixtures of the tests of surfaces moved to `tests/surface_bodies/`, and `surfaces.rs` kept its results (15 tests, the same pinned hash).
+- **Checked:** 12 physics tests and 4 in a server (`tests/bounce.rs`, `games/voxunami_cave/tests/bounces.rs`); 8 deliberate breakages, 7 caught at once and the eighth (no cut of a restitution over the whole) after a test for it was added; a pinned scene; the declaration's 153 bytes moved the pins of the three games, and without it the old ones held.

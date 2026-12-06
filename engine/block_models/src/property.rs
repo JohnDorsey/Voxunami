@@ -236,6 +236,14 @@ pub mod engine {
         "coefficient of friction of the block's faces in thousandths; 600 is no friction of its own",
     );
 
+    /// The restitution of a block's faces, in thousandths: the part of the speed of a hit that a body leaves with. 0, the default, is none; 1,000 is all, and more is taken as 1,000.
+    /// The greater of the two sides' counts, so that a block that bounces bounces on anything. See `Surface` in the `physics` crate.
+    pub const RESTITUTION: PropertyKey<u16> = PropertyKey::new(
+        "engine:restitution",
+        0,
+        "restitution of the block's faces in thousandths: the part of the speed of a hit that a body leaves with; 0 is none, 1000 is all",
+    );
+
     /// Whether the block can be placed on a ship or any other moving grid. The one thing a mod author
     /// sets for airships.
     pub const PLACEABLE_ON_MOVING_GRIDS: PropertyKey<bool> = PropertyKey::new(
@@ -296,6 +304,7 @@ impl PropertySchema {
             engine::DENSITY.declaration(),
             engine::FRICTION.declaration(),
             engine::PLACEABLE_ON_MOVING_GRIDS.declaration(),
+            engine::RESTITUTION.declaration(),
             engine::DOCKING_FACE.declaration(),
             engine::JOINT_FACE.declaration(),
             engine::JOINT_LINE_FACE.declaration(),

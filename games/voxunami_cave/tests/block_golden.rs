@@ -121,7 +121,8 @@ fn what_the_block_table_says_of_each_cave_block_is_pinned() {
 /// Blocks that grip differently (2026-12-04): the engine declares `engine:friction`, so the package is 114 bytes longer, 24,965 to 25,079, and so is the stream of
 /// `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the
 /// three games was the old one again.
-const PINNED_PACKAGE: (usize, u64) = (25079, 14_923_586_848_960_141_349);
+/// Bounce (2026-12-06): the engine declares `engine:restitution`, so the package is 153 bytes longer, 25,079 to 25,232, and so is the stream of `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the three games was the old one again.
+const PINNED_PACKAGE: (usize, u64) = (25232, 13_017_392_144_522_962_934);
 
 /// What moved on 2026-11-09 (the dev ball joint, `docs/decisions/joints-and-cars.md`, step 2), and what did not. Every line has `joint none` or `joint PositiveY` after the docking face (the
 /// word `joint` is new, so every line is longer), and the new block is line 13. **Behaviour digests and face numbers moved for the old blocks, and the control says why:** with the new block

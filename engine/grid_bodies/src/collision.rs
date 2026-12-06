@@ -50,8 +50,9 @@ struct Worked {
     table: Arc<BlockTable>,
     version: u64,
     cache: HashMap<u32, Collision>,
-    /// Where the table keeps the friction of a block, and whether any block of it has one of its own.
+    /// Where the table keeps the friction and the restitution of a block, and whether any block of it has a surface of its own.
     friction: Option<PropertyHandle<u16>>,
+    restitution: Option<PropertyHandle<u16>>,
     has_surfaces: bool,
 }
 
@@ -59,14 +60,18 @@ impl Worked {
     fn from(table: Arc<BlockTable>, version: u64) -> Self {
         // (A table that does not declare the engine's properties has no surfaces.)
         let friction = table.handle(&engine::FRICTION).ok();
+        let restitution = table.handle(&engine::RESTITUTION).ok();
         let has_surfaces = friction.is_some_and(|handle| {
             table.is_ever_other_than(handle, engine::FRICTION.default_value())
+        }) || restitution.is_some_and(|handle| {
+            table.is_ever_other_than(handle, engine::RESTITUTION.default_value())
         });
         Self {
             table,
             version,
             cache: HashMap::new(),
             friction,
+            restitution,
             has_surfaces,
         }
     }
@@ -135,11 +140,15 @@ impl BlockCollisions {
     pub fn surface_of(&self, block: u32, state: u32) -> Surface {
         let mut worked = self.worked.borrow_mut();
         self.keep_up(&mut worked);
-        match worked.friction {
-            Some(handle) if worked.has_surfaces => Surface {
-                friction: worked.table.get_of(handle, block, state),
-            },
-            _ => Surface::ORDINARY,
+        if !worked.has_surfaces {
+            return Surface::ORDINARY;
+        }
+        let read = |handle: Option<PropertyHandle<u16>>, ordinary: u16| {
+            handle.map_or(ordinary, |handle| worked.table.get_of(handle, block, state))
+        };
+        Surface {
+            friction: read(worked.friction, Surface::ORDINARY.friction),
+            restitution: read(worked.restitution, Surface::ORDINARY.restitution),
         }
     }
 
