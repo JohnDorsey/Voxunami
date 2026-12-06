@@ -1,17 +1,17 @@
 # Functions review: shared functions, marked functions, and what they are called
 
-**Status: waiting for the owner (2026-12-04). Nothing here is built.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7.
+**Status: waiting for the owner (2026-12-04, revised 2026-12-06). The shared and marked functions are not built.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7. The owner's answers of 2026-12-06 changed the plan (below), and **the three things they asked for first are built** (`me`, references, handles as arguments); the fourteen questions are put again.
 
 ## Answers so far (the owner, 2026-12-06)
 
 The owner approved "mostly" and decided these. The rest of F1 to F14 is not answered yet.
 
 - **Renames:** `update_shared_copy()`, `delete_shared_copy()`, `get_source()` (done in the text below).
-- **`me` is removed entirely, for now** (it can come back if it is needed). `get_calling_player()` replaces it everywhere: in a typed line it is the one typing, in a shared function the caller. This is a change to what phase 5 built (code, tests, `help()`, the documents), to be made first.
-- **The console and an ownerless block are players of the right privileges, not `None`:** `get_calling_player()` gives the constants `CONSOLE_PLAYER` (root) and `OWNERLESS_BLOCK_PLAYER` (the stand-in of 6.3), which are also what one compares with to test who is calling.
-- **`calling_player_may(...)` is not made:** a check is `get_calling_player().may("tp")`.
-- **Shared variables and saved sessions hold references** to players, ships, planets and levels, and later to entities other than players. A reference read back is a live handle again, checked against its reader then; a thing that is gone is the `LookupError` it already is.
-- **Open from these answers:** what the two constants answer to `.key`, `.nickname` and the attributes of a player in the world; whether `.may()` of another player needs `engine:script.observe_other_players`; how a reference to the console and to an ownerless block is kept.
+- **`me` is removed entirely, for now** (it can come back if it is needed). `get_calling_player()` replaces it everywhere: in a typed line it is the one typing, in a shared function the caller. **Built**, as the first step of three.
+- **The console and an ownerless block are players of the right privileges, not `None`:** `get_calling_player()` gives the constants `CONSOLE_PLAYER` (root) and `OWNERLESS_BLOCK_PLAYER` (the stand-in of 6.3), which are also what one compares with to test who is calling. **Built.** What I chose where it was open: each has `.key` of `None` and a `.nickname` (`console`, `server_block`) that no real player is given; every other attribute of a player is a `LookupError: the console is not in the world`; and `.may()` asked of another player needs `engine:script.observe_other_players` (of oneself it is free). **My choices, for the owner to take or change.**
+- **`calling_player_may(...)` is not made:** a check is `get_calling_player().may("tp")`. **Built** (`may` takes one command or subcommand, as `/perm` writes them).
+- **Shared variables and saved sessions hold references** to players, ships, planets and levels, and later to entities other than players. **Built:** a reference read back is a live handle again, checked against its reader then; a thing that is gone is the `LookupError` it already is. The console and an ownerless block are kept as references too. Not references, because they are no thing in the game: a place, a speed, the server, the lists `server.players` and the like.
+- **Handles are accepted where a command takes a player, a ship, a planet or a level** (the order the owner approved was `me` first, then references, then this). **Built:** to a command a player is their key, a ship or a planet its number, a level its name. The console and an ownerless block are refused: no command can name them.
 
 ## What marking is
 
@@ -45,12 +45,20 @@ A function that guards a shared variable, so that others can add a point and can
 /shared_function grant red call add_point
 ```
 
+A function that takes a player (a reference, since 2026-12-06), and checks what the caller may do:
+
+```
+>def welcome(player): assert get_calling_player().may("tp"), "you may not"; return "welcome, " + player.nickname
+>server.shared_functions.create("welcome")
+>server.shared_functions.by_name("welcome")(server.players.by_nickname("Blake"))
+```
+
 ## Found by trying the interpreter
 
 A throwaway test of the script host against a stand-in game (release build, Windows; not kept):
 
 - **A second session can run while the first waits for an answer,** on a second interpreter thread, also from inside a sort key.
-- **A session keeps who `me` was when it first asked.** A function that had read `me.key` for its owner still gave the owner's key when run for another; one that first read it while run for another went on giving the other's key to its owner. So a function run in its owner's live session would not know who is calling, without a change to the interpreter.
+- **A session keeps who `me` was when it first asked.** (This was found when `me` still was a name.) A function that had read `me.key` for its owner still gave the owner's key when run for another; one that first read it while run for another went on giving the other's key to its owner. So a function run in its owner's live session would not know who is calling, without a change to the interpreter. `get_calling_player()` asks the server each time, so it does not have that fault, but a name the game answers (`server`, `CONSOLE_PLAYER`) is still kept by the session that asked.
 - **The caller's step budget sees nothing of the other session:** ten calls that each added up 100,000 numbers cost the caller 88 steps.
 - **A function cannot be handed to the server,** and has no `__name__`. What the server can have of it is its source, which a session's record holds for a `def` typed as a line of its own (a lambda or a second name for a function is not kept).
 - **One line holds only simple statements:** `def f(n): if n: return 1` is a `SyntaxError`, and so is a loop in a body. `a if c else b`, comprehensions and `assert` work.
@@ -60,18 +68,20 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 
 ## What to decide
 
+What the answers above changed is marked **(changed)**.
+
 | | Question | Recommendation | Confidence |
 |---|---|---|---|
 | **F1** | What is a shared function? | **A copy of your definition that the server keeps, run in a new session at each call.** Not a window into your own session. | medium |
-| **F2** | What are the names in code? | `server.shared_functions` with `all()`, `by_name(name)`, `create("home")`; one is called like a function, and has `.name`, `.owner_key`, `.marked`, `get_source()`, `update_shared_copy()`, `delete_shared_copy()`. | medium |
+| **F2** | What are the names in code? **(changed)** | `server.shared_functions` with `all()`, `by_name(name)`, `create("home")`; one is called like a function, and has `.name`, `.owner` (a player: `CONSOLE_PLAYER` for the console), `.marked`, `get_source()`, `update_shared_copy()`, `delete_shared_copy()`. | medium |
 | **F3** | How does someone call who may not run code? | **`/shared_function call NAME [WORDS...]`**, under a permission proposed for everyone. | high that there must be a way; medium on its spelling |
 | **F4** | The verbs | `call`, `call_as_owner`, `write`, `share`. **The verb needed follows the mark.** Only the owner gives `call_as_owner`. | medium |
 | **F5** | Marking | Only the owner: `/shared_function mark NAME WHAT...`, naming commands one by one or by subtree; no whole pack or class. | medium |
 | **F6** | What is "the owner's data"? | **The shared variables the owner lends the function,** one by one: `/shared_function lend NAME read VARIABLE`. | medium |
 | **F7** | What does another's edit clear? | The mark **and the loans.** | high |
-| **F8** | Who is the one calling, inside? | **`get_calling_player()`, always** (`me` is gone: see the answers). Commands act on the caller; in a marked function the owner's power allows them. | high |
+| **F8** | Who is the one calling, inside? **(decided)** | `get_calling_player()`, always. Commands act on the caller; in a marked function the owner's power allows them. | decided |
 | **F9** | What may no function do? | Change who may do what; call another owner's function; in a marked one, `exec` or `eval`. | high, medium, medium |
-| **F10** | The check on a target the caller names | The function's author asks: `get_calling_player().may("tp")`, `variable.caller_may("write")`. | medium to low |
+| **F10** | The check on a target the caller names **(changed)** | The function's author asks: `get_calling_player().may("tp")` for a command (**decided**), and for a variable `variable.may(get_calling_player(), "write")`. | medium to low |
 | **F11** | Who pays? | The caller's line: its steps, questions, copying, commands and printing. At most 4 calls deep and 100 calls a line. | high |
 | **F12** | Where are they kept, and how much? | Source and grants in the world file; **marks and loans in a server file.** For each owner 100 functions and 256 KiB, none over 16 KiB. | high on the server file; low on the numbers, which are guesses |
 | **F13** | What is logged? | A line on the server's console for each call of a marked function, and `/shared_function calls NAME` for its owner. | medium |
@@ -84,13 +94,14 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 - `create("home")` takes the definition of `home` that your session saves, as typed. You must have defined it on an earlier line. It is run once on its own and refused if that fails: `home cannot stand on its own: NameError: name 'base' is not defined`.
 - Redefining `home` in your session changes nothing shared until `update_shared_copy()` (by one who may `write`, from their own definition of that name).
 - A call keeps nothing for the next one. What lasts goes in shared variables. Your private variables and helpers are not there: **this narrows "the owner's data"** (F6).
-- **The other choice,** running it in your live session, gives it your variables and helpers as they are. It costs a change to the interpreter for `me`; every caller's call fills your session's memory; redefining changes what others run at once; and a function with your mark could see all you have.
+- **The other choice,** running it in your live session, gives it your variables and helpers as they are. It costs a change to the interpreter (a session keeps what the game answered it first, so a name the function reads would be the owner's); every caller's call fills your session's memory; redefining changes what others run at once; and a function with your mark could see all you have.
 - Calls cost a new session each, about a millisecond. Command blocks that call every tick would need sessions kept ready (phase 8).
 
 ## F2: names in code
 
 - `create("home")` takes the name as text, since a function cannot be handed over. One set of names for the whole server, spelled as shared variables' are (V2).
-- `server.shared_functions.by_name("greet")("Blake")` calls one. Arguments and what it gives back are plain data (V4), copied; a player is passed as a nickname or key.
+- `server.shared_functions.by_name("greet")("Blake")` calls one. **(changed)** Arguments and what it gives back are plain data (V4) **and references to players, ships, planets and levels** (a player is passed as the player), copied; a function is not.
+- `.owner` replaces `.owner_key` (**changed**): a player, which is `CONSOLE_PLAYER` for the console, so that `function.owner == get_calling_player()` says it is yours. The same change would be made to shared variables' `.owner_key`, which is built: **a question for the owner**, to be done with the rest if yes.
 - A failure inside is a `RuntimeError` in the caller that names the function and says what failed. Running out of anything stops the whole line.
 - `.all()` lists those you own or hold a verb on. Holding any verb lets you read `get_source()`.
 - A permission that is no command, `engine:script.create_shared_functions`, proposed for everyone who may run code.
@@ -129,7 +140,8 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 - No function, marked or not, may run a command of the permission class or change the grants, marks or loans of anything (P5, extended to functions).
 - A function may call only functions of its own owner. A marked function that called a stranger's would hand the stranger's code the mark.
 - A marked function that ran its caller's text as code would hand the caller the mark, so `exec` and `eval` are refused in one (that there is no other road to them is **not checked yet**).
-- **The server cannot know which of a function's values came from its caller.** So the fourth addition of 9.4 is the author's to write: `get_calling_player().may("tp")` says whether the caller could run it themselves, `variable.caller_may("write")` whether their own grants allow it. A one-line use: `assert get_calling_player().may("tp"), "you may not"`.
+- **The server cannot know which of a function's values came from its caller.** So the fourth addition of 9.4 is the author's to write: `get_calling_player().may("tp")` says whether the caller could run it themselves. **(changed)** For a variable the caller names, `variable.may(get_calling_player(), "write")` says whether that player's own grants allow it (grants are the variable's, and its `rules` say them); the other spelling would be `get_calling_player().may_write(variable)`. A one-line use: `assert get_calling_player().may("tp"), "you may not"`.
+- **(new)** A player the caller names is now a player, not a nickname: `def welcome(player)` is given `server.players.by_nickname("Blake")`, and what it may read of them is what the caller may read (a reference is read by whoever reads it, not by whoever stored it).
 
 ## F11 to F13: budget, keeping, log
 
@@ -143,12 +155,13 @@ A function that checks anything is cramped in one line of simple statements. The
 
 ## Order of building, if approved
 
+0. **Done (2026-12-06):** `me` out, `get_calling_player()`, the two constants and `.may()`; references in shared variables and saved sessions; handles as arguments of commands.
 1. The continuation prompt (F14).
 2. Who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. Tests first.
 3. The script host: run a kept definition with arguments in a new session, paid from the caller's line.
 4. The store, `server.shared_functions`, `/shared_function`, grants: unmarked functions.
-5. Marks, loans, `.may`, the log.
+5. Marks, loans, `variable.may`, the log.
 
 ## Not checked
 
-Nothing was run in the game or on Linux. That a paused session can be charged, that arguments can be handed to a new session (the script host does so for saved values) and that `exec` can be taken away are beliefs from reading the code or from nothing, as marked. No numbers here come from a real server's load.
+Nothing was run in the game with a window, or on Linux. That a paused session can be charged, that arguments can be handed to a new session (the script host does so for saved values) and that `exec` can be taken away are beliefs from reading the code or from nothing, as marked. No numbers here come from a real server's load.

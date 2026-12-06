@@ -165,7 +165,8 @@ const SPIN_CLASS: u128 = 12;
 /// The classes whose handles a script may keep as references, in a saved session and in a shared variable: the things that are
 /// somewhere in the game. **Their numbers are in saved worlds** (a reference holds the class it was made of), so none of the
 /// numbers above changes. A handle of three numbers (a place, a speed) and the server are not among them.
-pub(crate) const REFERENCE_CLASSES: [u128; 4] = [PLAYER_CLASS, SHIP_CLASS, PLANET_CLASS, LEVEL_CLASS];
+pub(crate) const REFERENCE_CLASSES: [u128; 4] =
+    [PLAYER_CLASS, SHIP_CLASS, PLANET_CLASS, LEVEL_CLASS];
 
 // what the top bits of a handle's id say it stands for (a player's has the highest bit set)
 const SHIP_IDS: u128 = 2 << 120;
@@ -334,6 +335,28 @@ impl From<ScriptError> for Unread {
     }
 }
 
+fn not_an_argument() -> ScriptError {
+    ScriptError::new(
+        ErrorKind::Type,
+        "a command takes numbers, truths, texts, lists of these, and players, ships, planets and levels",
+    )
+}
+
+/// The key of the player a handle stands for, from what the handle carries: the id of a player's handle is made of a part of
+/// their key, so a handle whose key and id do not belong together (one that came out of a damaged or invented record) is
+/// no one's.
+fn player_argument(object: &ScriptObject) -> Result<PlayerKey, ScriptError> {
+    object
+        .fixed
+        .iter()
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("key", ScriptValue::Text(key)) => key.parse::<PlayerKey>().ok(),
+            _ => None,
+        })
+        .filter(|key| player_id(key) == object.id)
+        .ok_or_else(not_an_argument)
+}
+
 fn missing(message: impl Into<String>) -> ScriptError {
     ScriptError::new(ErrorKind::Missing, message)
 }
@@ -404,6 +427,48 @@ impl<'world> ServerView<'world> {
             "OWNERLESS_BLOCK_PLAYER" => Some(handle(Thing::OwnerlessBlock, self.world)),
             _ => None,
         })
+    }
+
+    /// What a value a script gives a command is to the command: plain data as it is, and a thing of the game as what the
+    /// commands call it: a player by their key, a ship or a planet by its number, a level by its name. A thing that is gone
+    /// is the `LookupError` it is anywhere else (a player who is away is still who they were).
+    pub(crate) fn command_argument(
+        &self,
+        value: &ScriptValue,
+    ) -> Result<CommandValue, ScriptError> {
+        match value {
+            ScriptValue::List(items) | ScriptValue::Tuple(items) => items
+                .iter()
+                .map(|item| self.command_argument(item))
+                .collect::<Result<Vec<_>, _>>()
+                .map(CommandValue::List),
+            ScriptValue::Object(object) => self.thing_as_argument(object),
+            other => command_value(other).ok_or_else(not_an_argument),
+        }
+    }
+
+    fn thing_as_argument(&self, object: &ScriptObject) -> Result<CommandValue, ScriptError> {
+        if object.id == CONSOLE_ID || object.id == OWNERLESS_BLOCK_ID {
+            return Err(ScriptError::new(
+                ErrorKind::Type,
+                "a command cannot name the console or a block with no owner as a player",
+            ));
+        }
+        if object.id.0 & PLAYER_BIT != 0 {
+            return player_argument(object).map(|key| CommandValue::Text(key.to_string()));
+        }
+        match self.thing(object.id)? {
+            Some(Thing::Ship(grid) | Thing::Planet(grid)) => {
+                Ok(CommandValue::Integer(grid_number(grid)))
+            }
+            Some(Thing::Level(level)) => self
+                .world
+                .data()
+                .level_id(level)
+                .map(|name| CommandValue::Text(name.to_string()))
+                .ok_or_else(|| missing("that level is not there any more")),
+            _ => Err(not_an_argument()),
+        }
     }
 
     /// The player whose line this is: the player who typed it, or for the console the player that stands for it.
@@ -942,5 +1007,46 @@ impl Scripts {
         } else {
             self.saved.put(loan.owner, loan.session.kept());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handle_of(key: PlayerKey, carrying: &str) -> ScriptObject {
+        ScriptObject {
+            class: ScriptClass::new("Player", PLAYER_CLASS),
+            id: player_id(&key),
+            fixed: vec![("key".to_owned(), ScriptValue::text(carrying))],
+        }
+    }
+
+    #[test]
+    fn a_players_handle_is_the_key_it_carries_when_the_key_and_the_id_belong_together() {
+        let key = PlayerKey::new([7; 32]);
+        assert_eq!(
+            player_argument(&handle_of(key, &key.to_string())).unwrap(),
+            key
+        );
+        // (a key written in capitals is the same key)
+        assert_eq!(
+            player_argument(&handle_of(key, &key.to_string().to_uppercase())).unwrap(),
+            key
+        );
+    }
+
+    #[test]
+    fn a_handle_whose_key_and_id_do_not_belong_together_is_no_ones_for_a_command() {
+        let (real, other) = (PlayerKey::new([7; 32]), PlayerKey::new([8; 32]));
+        // what a damaged or invented record could hold: one player's id with another's key
+        assert!(player_argument(&handle_of(real, &other.to_string())).is_err());
+        assert!(player_argument(&handle_of(real, "not a key")).is_err());
+        let mut without = handle_of(real, &real.to_string());
+        without.fixed.clear();
+        assert!(player_argument(&without).is_err());
+        let mut not_text = handle_of(real, &real.to_string());
+        not_text.fixed = vec![("key".to_owned(), ScriptValue::None)];
+        assert!(player_argument(&not_text).is_err());
     }
 }

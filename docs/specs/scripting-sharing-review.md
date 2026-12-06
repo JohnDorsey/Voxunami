@@ -34,7 +34,7 @@ A member of the group `red`:
 | **V1** | Where does a script find them? | `server.shared_variables`, with `all()`, `by_name(name)` and `create(name, value)`. Shorter choices: `server.variables`, or a name of its own, `shared`. | medium |
 | **V2** | Whose are the names? | **One set of names for the whole server;** who creates a name owns it. Letters, digits and `_`, a letter first, at most 32, lower case. | medium |
 | **V3** | How is a value read and written? | `get()`, `set(value)`, `change(function)`. A dictionary spelling became possible later the same day (see V3 below). | medium |
-| **V4** | What can one hold? | What a session can save: `None`, bool, int, float, str, bytes, and lists, tuples, dicts, sets and frozensets of these. No players or ships (keep `me.key`, `ship.number`), no functions. | high |
+| **V4** | What can one hold? | What a session can save: `None`, bool, int, float, str, bytes, and lists, tuples, dicts, sets and frozensets of these. No players or ships (keep `me.key`, `ship.number`), no functions. **Changed 2026-12-06 by the owner: references to players, ships, planets and levels too** (`scripting-spec.md`, "As built (phase 7, step 2)"). | high |
 | **V5** | The verbs | `read`, `write`, `share`. `call` and `call_as_owner` come with marked functions (phase 7). | medium |
 | **V6** | Is writing a value a command? | **No: `create`, `set`, `change` and `delete` are methods. Who may do what is commands.** This is an exception to your data review's D1. | medium |
 | **V7** | Who may create, and what can ops do? | Anyone who may run code creates, under a permission of its own so that it can be taken away. Root and the console may do anything with any variable; **ops get nothing extra**. | medium to low |

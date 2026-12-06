@@ -499,6 +499,25 @@ The owner asked for fewer uses of `me` (it was unclear whose it was inside a fun
 - A session that is brought back from its record may ask nothing of the game, so a saved definition whose default is `get_calling_player()` stays unbrought, as one that used `me` did.
 - Not changed: the interpreter's host-object tests in `script_host` still use a stand-in game that answers a global `me`: that crate knows no names of the game.
 
+### As built (phase 7, step 2: references, 2026-12-06)
+
+The owner: "Shared variables and saved sessions should be able to hold references to players, ships, planets, and levels, and later, entities other than players."
+
+- **A handle of a player, ship, planet or level is kept** by a saved session and held by a shared variable, as **a reference**: the class and the identity the game made it of (a player's key, a ship's number, a level's name) and nothing that can change. Read back it is a handle again, and what it shows is what the game says at that moment, as for a handle from anywhere: to whoever reads it, with their permissions, so a reference one player stored gives another no more than they could read of that thing. One that is gone is the error it always was (`that player is not here`; the key it carries still reads). The console and an ownerless block are kept too.
+- **What else a handle carries stays out:** a place, a speed and a turn (three numbers, no thing), the server and its collections, a command result, a function. Each says so by the name of its type, where a saved session lists what was not saved, and a shared variable refuses it (`a value of type 'Position' cannot be given to the game`).
+- **A game says which classes** are kept (`ScriptSession::keeping_references_to`): the engine's four, whose numbers (`REFERENCE_CLASSES` in `scripts.rs`) are in saved worlds and are not to change. A game that says none keeps none, as before.
+- **A name the game answered** (`server`, `CONSOLE_PLAYER`) is still no part of a record: it is asked again. A name a player gave a handle is (`friend = server.players.by_nickname('Blake')`).
+- **A handle is not hashable in a script** (as the interpreter has it): a dictionary is kept by `.key` and not by the player.
+- **In the record:** one new kind of value (tag 13) in the bytes of a record and of a shared variable (`engine:scripts`, `engine:shared_variables`): its class (name and number), the number of the thing, and what it carries, each read with its length and depth checked. A build older than this one cannot read a record that holds one, which it says and keeps byte for byte, as for any record of a kind it does not know.
+- **The interpreter's fork** (tenth change) gives an object the host handed in as data (`GlobalContent::Data`), where it was `Other`.
+- **Not built:** entities other than players (they need an identity that outlasts the server, and a class); a reference to something that was never a thing (a place in a ship).
+
+### As built (phase 7, step 3: a handle is an argument of a command, 2026-12-06)
+
+- **To a command a handle is what the commands call that thing:** a player is their key (which `/perm` and `/shared_variable` take wherever they take a nickname), a ship or a planet its number, a level its name (`commands.level.go(server.levels.all()[0])`). A list of them is a list. The key is the identity; a nickname is a label that can change between the lookup and the command.
+- **A handle that does not belong together is refused:** the id of a player's handle is made of their key, so a handle whose key and id disagree (one from a damaged or invented record) is no one's. A ship, planet or level that is gone is the `LookupError` of any read; a player who is away is still who they were.
+- **The console and an ownerless block are refused** (`a command cannot name the console or a block with no owner as a player`), and so are a place, a speed and the server. A dictionary and a function were refused already.
+
 ### 9.4 Functions and who they run as
 
 - An **unmarked** function runs with the **caller's power** and the owner's data. A **marked** function runs with **the owner's power, and only the owner can mark it**. **[decided]**
@@ -510,6 +529,19 @@ The owner asked for fewer uses of `me` (it was unclear whose it was inside a fun
 - **Rule underneath:** write access to a block or a marked function must never be weaker than the power it runs with.
 - What a shared function is, how it is called and whose data it has: `scripting-functions-review.md` (2026-12-04, **waiting for the owner**).
 - Marked functions are the pattern of vanilla's `/trigger` (a level-0 verb a level-2 block reacts to); that precedent is **[recalled]**.
+
+### 9.4a Gaps and regularity (found 2026-12-06; nothing here is decided)
+
+When the owner asked what a player might want to do that they cannot, and how the design could be more regular, this is what I found from the code and the commands that exist (**read, not an exhaustive audit**). In my order of importance:
+
+1. **Code cannot react or wait.** There are no events (a player joins, someone chats, a ship docks) and no timers, so code runs only when someone types it, until command blocks (phase 8). Both need an actor to run as, which a marked function gives. **My view: design events, timers and command blocks together as one idea of a *trigger*, in a review of its own, before phase 8.**
+2. **A reading and its writing do not pair up.** A script reads `player.flying` and changes it with `/fly`, and a command gives back no value, so it cannot say what it did. A rule that would make it regular: whatever is readable and can change has a command that sets it, and a command that changes something gives the new value.
+3. **Groups are text, not data.** `/perm what` is words; "is this player in team red?" has no answer in code. A `groups` attribute of a player would give it.
+4. **The world cannot be edited or read block by block from code**, as far as the commands go, and what a player carries can be read but I found nothing that takes it away.
+5. **Uneven links:** a level lists its players, ships and planets, a ship its players, a planet nothing. A shared variable's and a function's `.owner_key` should be `.owner` (a player, with `CONSOLE_PLAYER` for the console).
+6. **Time:** `server.ticks` only; commands take `1h`, code has no `ticks_per_second` to convert.
+7. **No distance helper**, and by the owner's decision no arithmetic on positions, so "who is near me" is arithmetic by hand on raw numbers, which a place measured in a ship and one in the level silently mix. `distance_between(a, b)` that refuses places measured in different things is one answer; it brushes the owner's rule.
+8. **Naming:** `get_source`, `get_calling_player` have a `get_`; `all()`, `by_name()`, `get()` do not. One rule, if wanted, would change what is built.
 
 ### 9.5 Shared variables
 
@@ -526,7 +558,7 @@ Built **last**, since block data is deferred. **[decided]** The rules, from the 
 - A block **remembers who placed it**. It may or may not have an **owner**. Only the placer can **claim** it, with a button in its interface; others see the owner but no button.
 - **Owned:** only the owner edits it, and it **runs with the owner's privileges**, looked up at each run. **Ownerless:** any opped player edits it, and it runs as **`server block`, with op power and no identity**. Ownership is cleared **only by breaking the block**.
 - **`{.}` is not allowed in a block** (a client command has no client there).
-- A block's "me" is a stored key; commands acting on "me" need that player online.
+- A block's `get_calling_player()` is its owner (a stored key), or `OWNERLESS_BLOCK_PLAYER` for one with no owner; commands that act on the calling player need that player online. (It said `me` before 2026-12-06: the name is gone, see "As built (phase 7, step 1)".)
 - Safeguards from the survey: the named stand-in actor, one command listing every ownerless block (T7 scored 1 for command blocks elsewhere), and a plain sign in the interface that says "runs with operator power". A banned owner's blocks lose their power at once because the guardrail ban is part of the same live lookup that gives a block its owner's groups (**to be tested when built**).
 - Creating a block that runs `>` is the `automation` class, so it needs `engine:script.run`.
 
@@ -556,7 +588,7 @@ Tests first in each phase, the safest piece next, verify, continue (the project'
 | **data review** | a document: what Monty sees, and its Python names, for the owner's yes | owner's review; no code |
 | **5 scripts** | the Monty host, `>` and `{>}`, budget and limits, `server.players.by_nickname`, `re` denied | budget cut-off at the same step every run; `{>1+1}` prints `2`; a runaway loop is stopped; a script cannot reach what the actor may not |
 | **6 persistence** *(built 2026-12-02 and 03, see the two "As built (phase 6, ...)" after 9.3)* | `PerPlayer` scope, source plus store, restart and sign-off survival, shared variables and grants | restart round trip; data of a missing plugin kept byte for byte; a shared variable two scripts both see |
-| **7 marked functions** | marks, ceilings, "on behalf of", clearing on edit, the caller-target check | the confused-deputy tests (a function with a caller's target) |
+| **7 marked functions** *(groundwork built 2026-12-06: `me` replaced by `get_calling_player()`, references, handles as arguments of commands; the rest waits for the owner's answers to `scripting-functions-review.md`)* | marks, ceilings, "on behalf of", clearing on edit, the caller-target check; shared functions to carry them (the continuation prompt first) | the confused-deputy tests (a function with a caller's target) |
 | **8 command blocks** | after block data exists: ownership, claim, ownerless stand-in, ownerless listing | banned owner's block loses power at once; `{.}` refused in a block |
 
 ## 13. Questions this draft raised

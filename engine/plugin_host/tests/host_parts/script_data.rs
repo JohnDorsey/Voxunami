@@ -109,6 +109,12 @@ pub(super) fn plugin_with_things() -> Box<dyn Plugin> {
             },
         );
         registrar.command(
+            CommandSpec::new("show", "says its words")
+                .class(CommandClass::Read)
+                .argument(Argument::rest("words").optional()),
+            |context, client, arguments| context.reply(client, &arguments.rest(0).join("|")),
+        );
+        registrar.command(
             command("board").argument(Argument::integer("number")),
             |context, client, arguments| {
                 let grid = grid_of_number(arguments.integer(0));
@@ -864,4 +870,115 @@ fn the_server_has_attributes_a_plugin_declares_but_its_collections_are_its_own()
         );
     }
     assert_eq!(registration_error(vec![declaring("weather")]), None);
+}
+
+// === what a handle is to a command ===
+
+#[test]
+fn a_handle_given_to_a_command_is_what_the_command_calls_that_thing() {
+    let (mut rig, mut root, _second) = reading();
+    run(&mut rig, &mut root, "/make ship 10");
+    run(&mut rig, &mut root, "/make planet 20");
+    let level = one(&mut rig, &mut root, ">server.levels.all()[0].name");
+    let level = level.trim_matches('\'').to_owned();
+    // a player by key, a ship and a planet by number, a level by name
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">r = commands.show(server.players.by_nickname('player_2'), server.ships.by_number(0), server.planets.by_number(1), server.levels.all()[0])"
+        ),
+        [format!("{}|0|1|{level}", key_of(2))]
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">r = commands.show(words=[get_calling_player(), server.ships.by_number(0)])"
+        ),
+        [format!("{}|0", key_of(1))]
+    );
+}
+
+#[test]
+fn a_command_that_takes_a_ship_by_number_takes_the_ship() {
+    let (mut rig, mut root, _second) = reading();
+    run(&mut rig, &mut root, "/make ship 10");
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">r = commands.board(server.ships.by_number(0))"
+        ),
+        ["aboard"]
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">server.ships.by_number(0).players == [get_calling_player()]"
+        ),
+        "True"
+    );
+}
+
+#[test]
+fn a_thing_that_is_gone_is_said_so_where_a_command_would_have_been_given_it() {
+    let (mut rig, mut root, mut second) = reading();
+    run(&mut rig, &mut root, "/make ship 10");
+    quietly_one(&mut rig, &mut root, ">ship = server.ships.by_number(0)");
+    quietly_one(
+        &mut rig,
+        &mut root,
+        ">friend = server.players.by_nickname('player_2')",
+    );
+    run(&mut rig, &mut root, "/remove 0");
+    assert_eq!(
+        one(&mut rig, &mut root, ">commands.show(ship)"),
+        "LookupError: that ship is not there any more"
+    );
+    // a player who is away is still who they were: the key is what a command wants of them
+    second.send(&ClientMessage::Goodbye);
+    rig.server.step();
+    assert_eq!(
+        one(&mut rig, &mut root, ">r = commands.show(friend)"),
+        key_of(2).to_string()
+    );
+}
+
+#[test]
+fn the_players_that_are_no_one_are_no_one_a_command_can_name() {
+    let (mut rig, _root, _second) = reading();
+    for who in ["CONSOLE_PLAYER", "OWNERLESS_BLOCK_PLAYER"] {
+        let said = rig
+            .server
+            .run_console_command(&format!(">commands.show({who})"));
+        assert_eq!(
+            said,
+            ["TypeError: a command cannot name the console or a block with no owner as a player"],
+            "{who}"
+        );
+    }
+}
+
+#[test]
+fn what_is_no_thing_of_the_game_is_still_no_argument() {
+    let (mut rig, mut root, _second) = reading();
+    run(&mut rig, &mut root, "/make ship 10");
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">commands.show(server.ships.by_number(0).position_in_level)"
+        ),
+        "TypeError: a command takes numbers, truths, texts, lists of these, and players, ships, planets and levels"
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">commands.show({'a': 1})"),
+        "TypeError: a value of type 'dict' cannot be given to the game"
+    );
+}
+
+fn quietly_one(rig: &mut Rig, client: &mut Client, line: &str) {
+    assert_eq!(run(rig, client, line), Vec::<String>::new(), "{line}");
 }

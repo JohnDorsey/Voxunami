@@ -427,16 +427,37 @@ fn arguments_that_do_not_fit_make_a_failure_that_says_how_the_command_is_called(
 }
 
 #[test]
-fn only_plain_values_are_arguments() {
+fn only_plain_values_and_things_of_the_game_are_arguments() {
     let (mut rig, mut root, _second) = calling();
     for line in [
-        ">commands.echo(get_calling_player())",
         ">commands.echo({'a': 1})",
-        ">commands.echo(words=get_calling_player())",
+        ">commands.echo(words={'a': 1})",
+        ">commands.echo(lambda: 1)",
     ] {
         let refused = said(&mut rig, &mut root, line);
         assert!(refused[0].starts_with("TypeError"), "{line}: {refused:?}");
     }
+}
+
+#[test]
+fn a_player_given_to_a_command_is_their_key() {
+    let (mut rig, mut root, _second) = calling();
+    assert_eq!(
+        said(
+            &mut rig,
+            &mut root,
+            ">r = commands.echo(get_calling_player())"
+        ),
+        [key_of(1).to_string()]
+    );
+    assert_eq!(
+        said(
+            &mut rig,
+            &mut root,
+            ">r = commands.echo(words=server.players.all())"
+        ),
+        [format!("{}|{}", key_of(1), key_of(2))]
+    );
 }
 
 #[test]

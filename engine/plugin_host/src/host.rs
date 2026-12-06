@@ -762,16 +762,18 @@ impl RunningCode<'_, '_> {
                 "the first argument of a command's function is its path",
             ));
         };
-        let plain = |value: &ScriptValue| {
-            scripts::command_value(value)
-                .ok_or_else(|| wrong("a command takes numbers, truths, texts and lists of these"))
+        let (positional, keywords) = {
+            let view = self.view();
+            let positional = arguments
+                .map(|value| view.command_argument(value))
+                .collect::<Result<Vec<_>, _>>()?;
+            let keywords = call
+                .keywords
+                .iter()
+                .map(|(name, value)| Ok((name.clone(), view.command_argument(value)?)))
+                .collect::<Result<Vec<_>, ScriptError>>()?;
+            (positional, keywords)
         };
-        let positional = arguments.map(plain).collect::<Result<Vec<_>, _>>()?;
-        let keywords = call
-            .keywords
-            .iter()
-            .map(|(name, value)| Ok((name.clone(), plain(value)?)))
-            .collect::<Result<Vec<_>, ScriptError>>()?;
         if self.commands_called >= scripts::MAXIMUM_COMMANDS_PER_RUN {
             return Err(ScriptError::new(
                 ErrorKind::Runtime,
