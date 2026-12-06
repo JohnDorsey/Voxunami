@@ -2,6 +2,17 @@
 
 **Status: waiting for the owner (2026-12-04). Nothing here is built.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7.
 
+## Answers so far (the owner, 2026-12-06)
+
+The owner approved "mostly" and decided these. The rest of F1 to F14 is not answered yet.
+
+- **Renames:** `update_shared_copy()`, `delete_shared_copy()`, `get_source()` (done in the text below).
+- **`me` is removed entirely, for now** (it can come back if it is needed). `get_calling_player()` replaces it everywhere: in a typed line it is the one typing, in a shared function the caller. This is a change to what phase 5 built (code, tests, `help()`, the documents), to be made first.
+- **The console and an ownerless block are players of the right privileges, not `None`:** `get_calling_player()` gives the constants `CONSOLE_PLAYER` (root) and `OWNERLESS_BLOCK_PLAYER` (the stand-in of 6.3), which are also what one compares with to test who is calling.
+- **`calling_player_may(...)` is not made:** a check is `get_calling_player().may("tp")`.
+- **Shared variables and saved sessions hold references** to players, ships, planets and levels, and later to entities other than players. A reference read back is a live handle again, checked against its reader then; a thing that is gone is the `LookupError` it already is.
+- **Open from these answers:** what the two constants answer to `.key`, `.nickname` and the attributes of a player in the world; whether `.may()` of another player needs `engine:script.observe_other_players`; how a reference to the console and to an ownerless block is kept.
+
 ## What marking is
 
 Normally a function runs with the power of **whoever calls it**: if you may not `/tp`, a function that does `commands.tp(...)` fails for you at that line. **Marking is its owner saying: when this function runs, use my power instead, but only for the commands I list** (the *ceiling*). So a player who may not `/tp` can call a marked `home` that does, and nothing else of the owner's power comes with it. Only the owner marks; the power is the owner's *at the moment of the call* and is cut to the list; anyone else's edit clears the mark; each call is logged "on behalf of" the caller. It is the pattern of a program that runs with its owner's rights (`setuid`, `sudo` for one command).
@@ -11,7 +22,7 @@ Normally a function runs with the power of **whoever calls it**: if you may not 
 You (an op), typing:
 
 ```
->def home(): commands.tp(10, 64, 3); return "home, " + me.nickname
+>def home(): commands.tp(10, 64, 3); return "home, " + get_calling_player().nickname
 >server.shared_functions.create("home")
 /shared_function mark home tp
 /shared_function grant everyone call_as_owner home
@@ -58,9 +69,9 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 | **F5** | Marking | Only the owner: `/shared_function mark NAME WHAT...`, naming commands one by one or by subtree; no whole pack or class. | medium |
 | **F6** | What is "the owner's data"? | **The shared variables the owner lends the function,** one by one: `/shared_function lend NAME read VARIABLE`. | medium |
 | **F7** | What does another's edit clear? | The mark **and the loans.** | high |
-| **F8** | Who is `me` inside? | **The caller, always.** Commands act on the caller; in a marked function the owner's power allows them. | high |
+| **F8** | Who is the one calling, inside? | **`get_calling_player()`, always** (`me` is gone: see the answers). Commands act on the caller; in a marked function the owner's power allows them. | high |
 | **F9** | What may no function do? | Change who may do what; call another owner's function; in a marked one, `exec` or `eval`. | high, medium, medium |
-| **F10** | The check on a target the caller names | The function's author asks: `me.may("tp")`, `variable.caller_may("write")`. | medium to low |
+| **F10** | The check on a target the caller names | The function's author asks: `get_calling_player().may("tp")`, `variable.caller_may("write")`. | medium to low |
 | **F11** | Who pays? | The caller's line: its steps, questions, copying, commands and printing. At most 4 calls deep and 100 calls a line. | high |
 | **F12** | Where are they kept, and how much? | Source and grants in the world file; **marks and loans in a server file.** For each owner 100 functions and 256 KiB, none over 16 KiB. | high on the server file; low on the numbers, which are guesses |
 | **F13** | What is logged? | A line on the server's console for each call of a marked function, and `/shared_function calls NAME` for its owner. | medium |
@@ -114,11 +125,11 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 
 ## F8 to F10: the confused deputy
 
-- `me` is the one whose line this is. In a marked function `commands.tp(...)` therefore moves the caller, allowed by the owner's power.
+- `get_calling_player()` is the one whose line this is. In a marked function `commands.tp(...)` therefore moves the caller, allowed by the owner's power.
 - No function, marked or not, may run a command of the permission class or change the grants, marks or loans of anything (P5, extended to functions).
 - A function may call only functions of its own owner. A marked function that called a stranger's would hand the stranger's code the mark.
 - A marked function that ran its caller's text as code would hand the caller the mark, so `exec` and `eval` are refused in one (that there is no other road to them is **not checked yet**).
-- **The server cannot know which of a function's values came from its caller.** So the fourth addition of 9.4 is the author's to write: `me.may("tp")` says whether the caller could run it themselves, `variable.caller_may("write")` whether their own grants allow it. A one-line use: `assert me.may("tp"), "you may not"`.
+- **The server cannot know which of a function's values came from its caller.** So the fourth addition of 9.4 is the author's to write: `get_calling_player().may("tp")` says whether the caller could run it themselves, `variable.caller_may("write")` whether their own grants allow it. A one-line use: `assert get_calling_player().may("tp"), "you may not"`.
 
 ## F11 to F13: budget, keeping, log
 
@@ -136,7 +147,7 @@ A function that checks anything is cramped in one line of simple statements. The
 2. Who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. Tests first.
 3. The script host: run a kept definition with arguments in a new session, paid from the caller's line.
 4. The store, `server.shared_functions`, `/shared_function`, grants: unmarked functions.
-5. Marks, loans, `me.may`, the log.
+5. Marks, loans, `.may`, the log.
 
 ## Not checked
 
