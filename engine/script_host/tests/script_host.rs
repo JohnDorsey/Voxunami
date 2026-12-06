@@ -13,6 +13,8 @@ mod copying;
 mod keeping;
 #[path = "script_host_parts/offers_and_data.rs"]
 mod offers_and_data;
+#[path = "script_host_parts/references.rs"]
+mod references;
 
 const SERVER: u128 = 10;
 const PLAYERS: u128 = 11;

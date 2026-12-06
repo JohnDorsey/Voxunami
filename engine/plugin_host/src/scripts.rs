@@ -162,6 +162,11 @@ const POSITION_CLASS: u128 = 10;
 const VELOCITY_CLASS: u128 = 11;
 const SPIN_CLASS: u128 = 12;
 
+/// The classes whose handles a script may keep as references, in a saved session and in a shared variable: the things that are
+/// somewhere in the game. **Their numbers are in saved worlds** (a reference holds the class it was made of), so none of the
+/// numbers above changes. A handle of three numbers (a place, a speed) and the server are not among them.
+pub(crate) const REFERENCE_CLASSES: [u128; 4] = [PLAYER_CLASS, SHIP_CLASS, PLANET_CLASS, LEVEL_CLASS];
+
 // what the top bits of a handle's id say it stands for (a player's has the highest bit set)
 const SHIP_IDS: u128 = 2 << 120;
 const PLANET_IDS: u128 = 3 << 120;
@@ -905,7 +910,8 @@ impl Scripts {
                 ScriptSession::with_prelude(ScriptLimits::default(), Arc::clone(&self.prelude))
                     .offering(&[script_sharing::OFFERED])
                     .giving_data_to(&script_sharing::FUNCTIONS)
-                    .keeping_objects(&script_sharing::KEPT_KINDS, script_sharing::KEPT_AS);
+                    .keeping_objects(&script_sharing::KEPT_KINDS, script_sharing::KEPT_AS)
+                    .keeping_references_to(&REFERENCE_CLASSES);
             match self.saved.record(owner) {
                 Ok(Some(record)) => session.with_kept(record),
                 Ok(None) => session,

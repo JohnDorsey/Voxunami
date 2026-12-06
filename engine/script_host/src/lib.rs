@@ -23,7 +23,8 @@ pub use engine::{
     RunOutcome, RunSettings, ScriptEngine, ScriptFailure, ScriptLimits, ScriptSession,
 };
 pub use kept::{
-    Kept, KeptGlobal, KeptSession, KeptValue, MAXIMUM_KEPT_NAMES, NotRestored, Unkept, Unrestored,
+    Kept, KeptGlobal, KeptReference, KeptSession, KeptValue, MAXIMUM_KEPT_NAMES, NotRestored,
+    Unkept, Unrestored,
 };
 pub use value::{
     MAXIMUM_DATA_DEPTH, MAXIMUM_VALUE_DEPTH, MAXIMUM_VALUE_ITEMS, MAXIMUM_VALUE_TEXT_BYTES,

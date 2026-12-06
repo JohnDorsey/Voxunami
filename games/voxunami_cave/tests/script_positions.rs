@@ -195,3 +195,45 @@ fn a_player_flying_near_the_planet_of_a_new_world_is_near_it() {
     let on_it: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
     assert!((on_it - above).abs() < 1.0, "{on_it} against {above}");
 }
+
+#[test]
+fn a_ship_a_level_and_a_planet_are_kept_by_a_shared_variable_as_references_and_read_as_handles() {
+    let mut scene = scene_with_a_deck();
+    let mut player = walker_on_the_deck(&mut scene);
+    // (one holding of each kind of thing a handle can stand for)
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">kept = server.shared_variables.create('things', {'ship': get_calling_player().ship, 'level': get_calling_player().level, 'me': get_calling_player()})"
+        ),
+        ""
+    );
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">v = kept.get()\n(v['ship'] == server.ships.by_number(0), v['ship'].number, v['level'].name, v['me'] == get_calling_player())"
+        ),
+        "(True, 0, 'voxunami_cave:overworld', True)"
+    );
+    // what a reference names it asks the game about now, as any handle does
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">v['ship'].players == [get_calling_player()]"
+        ),
+        "True"
+    );
+    // and a place in the world is still no reference
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">server.shared_variables.create('spot', get_calling_player().position_in_level)",
+    );
+    assert_eq!(
+        said,
+        "TypeError: a value of type 'Position' cannot be given to the game"
+    );
+}

@@ -5,12 +5,16 @@
 //! every byte of it, and a saved world can come from anybody. A record is read with every length and depth checked, and
 //! what it holds goes back into a session the way a script would put it there: values handed in, statements run.
 
+use std::collections::BTreeSet;
+
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use monty_types::{
     MontyObject, ObjectRef,
     unstable::{self, MontyNode},
 };
 use num_bigint::BigInt;
+
+use crate::value::{number_of, uuid_of};
 
 /// The most names a record lists. What a session binds beyond them is counted and not kept.
 pub const MAXIMUM_KEPT_NAMES: usize = 1_000;
@@ -71,6 +75,20 @@ pub enum KeptValue {
     Set(Vec<KeptValue>),
     FrozenSet(Vec<KeptValue>),
     Dictionary(Vec<(KeptValue, KeptValue)>),
+    /// A thing of the game (a player, a ship): what the game made its handle from, which names it for as long as it is
+    /// there. It comes back as a handle, and what it shows is the game's to say then.
+    Reference(Box<KeptReference>),
+}
+
+/// What a handle is made of: its class, which thing it is, and the attributes it carries without asking. The game makes the
+/// numbers from the thing's identity (a player's key, a ship's number), never from a counter, so a reference that was saved
+/// still names the same thing after a restart. It is **in saved worlds**: the numbers of a class do not change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptReference {
+    pub class_name: String,
+    pub class_id: u128,
+    pub id: u128,
+    pub carries: Vec<(String, KeptValue)>,
 }
 
 /// A name of a record that a session did not get back.
@@ -213,6 +231,19 @@ fn write_value(writer: &mut ByteWriter, value: &KeptValue) {
                 write_value(writer, value);
             }
         }
+        KeptValue::Reference(reference) => {
+            writer.write_u8(13);
+            writer.write_string(&reference.class_name);
+            for number in [reference.class_id, reference.id] {
+                writer.write_u64((number >> 64) as u64);
+                writer.write_u64(number as u64);
+            }
+            writer.write_varint(reference.carries.len() as u64);
+            for (name, value) in &reference.carries {
+                writer.write_string(name);
+                write_value(writer, value);
+            }
+        }
     }
 }
 
@@ -254,6 +285,26 @@ fn read_value(reader: &mut ByteReader<'_>, depth: usize) -> Result<KeptValue, De
             }
             KeptValue::Dictionary(pairs)
         }
+        13 => {
+            let class_name = reader.read_string()?.to_owned();
+            let mut numbers = [0_u128; 2];
+            for number in &mut numbers {
+                let high = u128::from(reader.read_u64()?);
+                *number = (high << 64) | u128::from(reader.read_u64()?);
+            }
+            let count = reader.read_count(2)?;
+            let mut carries = Vec::new();
+            for _ in 0..count {
+                let name = reader.read_string()?.to_owned();
+                carries.push((name, read_value(reader, depth + 1)?));
+            }
+            KeptValue::Reference(Box::new(KeptReference {
+                class_name,
+                class_id: numbers[0],
+                id: numbers[1],
+                carries,
+            }))
+        }
         _ => return Err(DecodeError::Invalid("an unknown value in a script record")),
     })
 }
@@ -276,6 +327,14 @@ impl KeptValue {
                 .iter()
                 .map(|(key, value)| key.room() + value.room())
                 .sum(),
+            Self::Reference(reference) => {
+                reference.class_name.len()
+                    + reference
+                        .carries
+                        .iter()
+                        .map(|(name, value)| name.len() + value.room())
+                        .sum::<usize>()
+            }
         };
         VALUE_ROOM + own
     }
@@ -290,11 +349,11 @@ impl KeptValue {
         read_value(reader, 0)
     }
 
-    /// Plain data as the interpreter gives it. `None` for anything else.
-    pub(crate) fn from_monty(value: ObjectRef<'_>) -> Option<Self> {
+    /// Plain data as the interpreter gives it, and handles of the classes in `references`. `None` for anything else.
+    pub(crate) fn from_monty(value: ObjectRef<'_>, references: &BTreeSet<u128>) -> Option<Self> {
         let items = |ids: &[_]| {
             ids.iter()
-                .map(|&id| Self::from_monty(unstable::child(value, id)))
+                .map(|&id| Self::from_monty(unstable::child(value, id), references))
                 .collect::<Option<Vec<_>>>()
         };
         Some(match unstable::node(value) {
@@ -314,12 +373,40 @@ impl KeptValue {
                     .iter()
                     .map(|&(key, held)| {
                         Some((
-                            Self::from_monty(unstable::child(value, key))?,
-                            Self::from_monty(unstable::child(value, held))?,
+                            Self::from_monty(unstable::child(value, key), references)?,
+                            Self::from_monty(unstable::child(value, held), references)?,
                         ))
                     })
                     .collect::<Option<Vec<_>>>()?,
             ),
+            MontyNode::ClassInstance {
+                class_type,
+                instance_id,
+                attrs,
+            } => {
+                let MontyNode::ClassType(class) =
+                    unstable::node(unstable::child(value, *class_type))
+                else {
+                    return None;
+                };
+                let class_id = number_of(class.id);
+                if !class.host_defined || !references.contains(&class_id) {
+                    return None;
+                }
+                let mut carries = Vec::with_capacity(attrs.len());
+                for &(name, held) in attrs {
+                    carries.push((
+                        unstable::child(value, name).as_str()?.to_owned(),
+                        Self::from_monty(unstable::child(value, held), references)?,
+                    ));
+                }
+                Self::Reference(Box::new(KeptReference {
+                    class_name: class.name.clone(),
+                    class_id,
+                    id: number_of(*instance_id),
+                    carries,
+                }))
+            }
             _ => return None,
         })
     }
@@ -341,6 +428,20 @@ impl KeptValue {
                 pairs
                     .iter()
                     .map(|(key, value)| (key.to_monty(), value.to_monty())),
+            ),
+            Self::Reference(reference) => MontyObject::class_instance(
+                MontyObject::class_type(
+                    reference.class_name.as_str(),
+                    uuid_of(reference.class_id),
+                    true,
+                    false,
+                    [],
+                ),
+                uuid_of(reference.id),
+                reference
+                    .carries
+                    .iter()
+                    .map(|(name, value)| (MontyObject::string(name.as_str()), value.to_monty())),
             ),
         }
     }

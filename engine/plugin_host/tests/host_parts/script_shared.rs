@@ -3,7 +3,7 @@
 //!
 //! `root` is the first player and root; `second` has been allowed to run code and nothing more.
 
-use super::script_data::{one, reading, run};
+use super::script_data::{one, reading, refused, run};
 use super::*;
 
 const CREATE: &str = "engine:script.create_shared_variables";
@@ -48,7 +48,11 @@ fn one_creates_a_shared_variable_and_reads_writes_and_changes_it() {
     );
     assert_eq!(one(&mut rig, &mut root, ">score.name"), "'red_score'");
     assert_eq!(
-        one(&mut rig, &mut root, ">score.owner_key == get_calling_player().key"),
+        one(
+            &mut rig,
+            &mut root,
+            ">score.owner_key == get_calling_player().key"
+        ),
         "True"
     );
 }
@@ -82,18 +86,117 @@ fn get_gives_a_copy_and_any_plain_data_goes_in_and_comes_out() {
 }
 
 #[test]
-fn no_handle_and_no_function_goes_in() {
+fn no_function_and_no_object_that_is_no_thing_goes_in() {
     let (mut rig, mut root, _second) = reading();
-    for line in [
-        ">server.shared_variables.create('who', get_calling_player())",
-        ">server.shared_variables.create('how', lambda: 1)",
+    for (line, said) in [
+        (
+            ">server.shared_variables.create('how', lambda: 1)",
+            "TypeError: a function, a module or a value that holds itself cannot be given to the game",
+        ),
+        (
+            ">server.shared_variables.create('whole', server)",
+            "TypeError: a value of type 'Server' cannot be given to the game",
+        ),
+        (
+            ">server.shared_variables.create('them', server.players)",
+            "TypeError: a value of type 'Players' cannot be given to the game",
+        ),
     ] {
-        let said = one(&mut rig, &mut root, line);
-        assert!(said.starts_with("TypeError"), "{line}: {said}");
+        assert_eq!(one(&mut rig, &mut root, line), said, "{line}");
     }
     assert_eq!(
         one(&mut rig, &mut root, ">server.shared_variables.all()"),
         "[]"
+    );
+}
+
+#[test]
+fn a_reference_to_a_player_goes_in_and_comes_out_a_handle_that_asks_the_game() {
+    let (mut rig, mut root, _second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">friend = server.shared_variables.create('friend', server.players.by_nickname('player_2'))",
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">friend.get().nickname"),
+        "'player_2'"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">friend.get() == server.players.by_nickname('player_2')"
+        ),
+        "True"
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">friend.get() == get_calling_player()"),
+        "False"
+    );
+    // what is held may hold them too, and is a copy
+    quietly(
+        &mut rig,
+        &mut root,
+        ">group = server.shared_variables.create('group', {'all': server.players.all(), 'me': get_calling_player()})",
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">[p.nickname for p in group.get()['all']]"
+        ),
+        "['player', 'player_2']"
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">group.get()['me'].nickname"),
+        "'player'"
+    );
+}
+
+#[test]
+fn a_reference_is_read_by_whoever_reads_it_not_by_whoever_wrote_it() {
+    let (mut rig, mut root, mut second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">v = server.shared_variables.create('who', get_calling_player())",
+    );
+    run(
+        &mut rig,
+        &mut root,
+        "/shared_variable grant player_2 read who",
+    );
+    // the player who reads it is player_2, and what it names is `player`, whose `mood` is not for player_2 to read
+    quietly(
+        &mut rig,
+        &mut second,
+        ">v = server.shared_variables.by_name('who')",
+    );
+    assert_eq!(one(&mut rig, &mut second, ">v.get().nickname"), "'player'");
+    assert_eq!(
+        one(&mut rig, &mut second, ">v.get().mood"),
+        refused("the mood of another player")
+    );
+}
+
+#[test]
+fn a_reference_to_one_who_has_left_says_so_and_still_says_who_it_was() {
+    let (mut rig, mut root, mut second) = reading();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">v = server.shared_variables.create('gone', server.players.by_nickname('player_2'))",
+    );
+    second.send(&ClientMessage::Goodbye);
+    rig.server.step();
+    assert_eq!(
+        one(&mut rig, &mut root, ">v.get().nickname"),
+        "LookupError: that player is not here"
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">v.get().key"),
+        format!("'{}'", key_of(2))
     );
 }
 

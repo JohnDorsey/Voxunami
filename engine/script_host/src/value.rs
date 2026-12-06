@@ -1,11 +1,13 @@
 //! The values that cross between a script and the game: plain data, and handles to things in the game.
 
+use std::collections::BTreeSet;
+
 use monty_types::{
     CallArgs, MontyObject, MontyUuid,
     unstable::{self, MontyNode},
 };
 
-use crate::kept::{KeptValue, VALUE_ROOM};
+use crate::kept::{KeptReference, KeptValue, VALUE_ROOM};
 
 /// How many levels of list and tuple a value may nest, going either way. Deeper than this is refused rather than walked,
 /// so a script cannot make the game recurse.
@@ -174,9 +176,14 @@ pub(crate) fn uuid_of(id: u128) -> MontyUuid {
     MontyUuid::from_bytes(id.to_be_bytes())
 }
 
+/// The number the game made, from the interpreter's name for it.
+pub(crate) fn number_of(uuid: MontyUuid) -> u128 {
+    u128::from_be_bytes(*uuid.as_bytes())
+}
+
 /// The id the game made, from the interpreter's name for it.
 pub(crate) fn id_of(uuid: MontyUuid) -> ObjectId {
-    ObjectId(u128::from_be_bytes(*uuid.as_bytes()))
+    ObjectId(number_of(uuid))
 }
 
 /// What the arguments of a call count for in [`crate::ScriptLimits::copied_bytes_per_run`], by what the interpreter
@@ -274,6 +281,7 @@ pub(crate) fn data_from_monty(
     value: monty_types::ObjectRef<'_>,
     depth: usize,
     allowance: &mut Allowance,
+    references: &BTreeSet<u128>,
 ) -> Result<KeptValue, Refusal> {
     if depth > MAXIMUM_DATA_DEPTH {
         return Err(Refusal::TooDeep(MAXIMUM_DATA_DEPTH));
@@ -281,7 +289,9 @@ pub(crate) fn data_from_monty(
     allowance.item()?;
     let within = |ids: &[_], allowance: &mut Allowance| {
         ids.iter()
-            .map(|&id| data_from_monty(unstable::child(value, id), depth + 1, allowance))
+            .map(|&id| {
+                data_from_monty(unstable::child(value, id), depth + 1, allowance, references)
+            })
             .collect::<Result<Vec<_>, _>>()
     };
     Ok(match unstable::node(value) {
@@ -308,13 +318,66 @@ pub(crate) fn data_from_monty(
                 .iter()
                 .map(|&(key, held)| {
                     Ok((
-                        data_from_monty(unstable::child(value, key), depth + 1, allowance)?,
-                        data_from_monty(unstable::child(value, held), depth + 1, allowance)?,
+                        data_from_monty(
+                            unstable::child(value, key),
+                            depth + 1,
+                            allowance,
+                            references,
+                        )?,
+                        data_from_monty(
+                            unstable::child(value, held),
+                            depth + 1,
+                            allowance,
+                            references,
+                        )?,
                     ))
                 })
                 .collect::<Result<Vec<_>, Refusal>>()?,
         ),
+        MontyNode::ClassInstance { .. } => match handle_from_monty(value, depth, allowance)? {
+            Some(ScriptValue::Object(object)) if references.contains(&object.class.id) => {
+                KeptValue::Reference(Box::new(KeptReference {
+                    class_name: object.class.name,
+                    class_id: object.class.id,
+                    id: object.id.0,
+                    carries: object
+                        .fixed
+                        .iter()
+                        .map(|(name, value)| {
+                            kept_from_script_value(value).map(|kept| (name.clone(), kept))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Refusal::Type(value.type_name().to_owned()))?,
+                }))
+            }
+            _ => return Err(Refusal::Type(value.type_name().to_owned())),
+        },
         _ => return Err(Refusal::Type(value.type_name().to_owned())),
+    })
+}
+
+/// What a handle carries, as a record keeps it: plain data only.
+fn kept_from_script_value(value: &ScriptValue) -> Option<KeptValue> {
+    Some(match value {
+        ScriptValue::None => KeptValue::None,
+        ScriptValue::Boolean(value) => KeptValue::Boolean(*value),
+        ScriptValue::Integer(value) => KeptValue::Integer(*value),
+        ScriptValue::Float(value) => KeptValue::Float(value.to_bits()),
+        ScriptValue::Text(value) => KeptValue::Text(value.clone()),
+        ScriptValue::List(items) => KeptValue::List(
+            items
+                .iter()
+                .map(kept_from_script_value)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        ScriptValue::Tuple(items) => KeptValue::Tuple(
+            items
+                .iter()
+                .map(kept_from_script_value)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        ScriptValue::Data(data) => data.clone(),
+        ScriptValue::Object(_) | ScriptValue::Offered(_) => return None,
     })
 }
 

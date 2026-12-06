@@ -204,3 +204,36 @@ fn a_section_this_build_cannot_read_is_kept_as_it_is_and_nothing_is_shared() {
         assert_eq!(shared_section(&mut rig), Some(old));
     }
 }
+
+#[test]
+fn a_reference_in_a_variable_is_there_after_the_server_stops_and_names_the_same_players() {
+    let mut rig = fresh();
+    let mut root = sign_on(&mut rig, 1);
+    let mut second = sign_on(&mut rig, 2);
+    let _ = second.replies();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">v = server.shared_variables.create('friends', [server.players.by_nickname('player_2'), get_calling_player()])",
+    );
+    let mut rig = restarted(rig);
+    let mut root = sign_on(&mut rig, 1);
+    let mut second = sign_on(&mut rig, 2);
+    let _ = second.replies();
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">[p.nickname for p in server.shared_variables.by_name('friends').get()]"
+        ),
+        ["['player_2', 'player']"]
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">server.shared_variables.by_name('friends').get()[0] == server.players.by_nickname('player_2')"
+        ),
+        ["True"]
+    );
+}

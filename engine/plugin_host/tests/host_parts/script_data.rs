@@ -185,7 +185,7 @@ pub(super) fn one(rig: &mut Rig, client: &mut Client, line: &str) -> String {
 
 const OTHER: &str = ">other = server.players.by_nickname('player')";
 
-fn refused(what: &str) -> String {
+pub(super) fn refused(what: &str) -> String {
     format!("PermissionError: you may not read {what}: it is for ops ({SECRET})")
 }
 

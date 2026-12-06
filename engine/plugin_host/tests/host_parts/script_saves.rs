@@ -132,7 +132,6 @@ fn what_was_not_run_since_the_start_is_still_there_after_the_next() {
 fn what_could_not_be_saved_is_said_at_the_first_code_afterwards() {
     let mut rig = fresh();
     let mut root = sign_on(&mut rig, 1);
-    quietly(&mut rig, &mut root, ">friend = get_calling_player()");
     quietly(&mut rig, &mut root, ">quick = lambda: 1");
     quietly(&mut rig, &mut root, ">go = commands.rule.tides");
     quietly(&mut rig, &mut root, ">x = 1");
@@ -141,7 +140,7 @@ fn what_could_not_be_saved_is_said_at_the_first_code_afterwards() {
     assert_eq!(
         run(&mut rig, &mut root, ">x"),
         [
-            "not saved from last time: `friend` (Player), `quick` (function), `go` (command)",
+            "not saved from last time: `quick` (function), `go` (command)",
             "1"
         ]
     );
@@ -152,7 +151,11 @@ fn what_could_not_be_saved_is_said_at_the_first_code_afterwards() {
 fn a_definition_that_cannot_be_brought_back_is_said_and_stays_saved() {
     let mut rig = fresh();
     let mut root = sign_on(&mut rig, 1);
-    quietly(&mut rig, &mut root, ">def f(who=get_calling_player()):\n    return 1");
+    quietly(
+        &mut rig,
+        &mut root,
+        ">def f(who=get_calling_player()):\n    return 1",
+    );
     sign_off(&mut rig, root);
     let mut root = sign_on(&mut rig, 1);
     let said = run(&mut rig, &mut root, ">2");
@@ -296,4 +299,62 @@ fn a_section_this_build_cannot_read_is_kept_as_it_is() {
         );
         assert_eq!(script_section(&mut rig), Some(old));
     }
+}
+
+#[test]
+fn a_reference_to_a_player_or_to_a_list_of_them_is_saved_and_comes_back_a_handle() {
+    let mut rig = fresh();
+    let mut root = sign_on(&mut rig, 1);
+    let mut second = sign_on(&mut rig, 2);
+    let _ = second.replies();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">friend = server.players.by_nickname('player_2')",
+    );
+    quietly(
+        &mut rig,
+        &mut root,
+        ">team = [get_calling_player(), friend]",
+    );
+    quietly(&mut rig, &mut root, ">x = 1");
+    sign_off(&mut rig, root);
+    let mut root = sign_on(&mut rig, 1);
+    // nothing is said to be lost, and what came back asks the game for what it is now
+    assert_eq!(run(&mut rig, &mut root, ">x"), ["1"]);
+    assert_eq!(run(&mut rig, &mut root, ">friend.nickname"), ["'player_2'"]);
+    assert_eq!(
+        run(&mut rig, &mut root, ">[p.nickname for p in team]"),
+        ["['player', 'player_2']"]
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">friend == server.players.by_nickname('player_2')"
+        ),
+        ["True"]
+    );
+}
+
+#[test]
+fn a_reference_survives_the_server_stopping_and_to_one_who_is_away_it_says_so() {
+    let mut rig = fresh();
+    let mut root = sign_on(&mut rig, 1);
+    let mut second = sign_on(&mut rig, 2);
+    let _ = second.replies();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">friend = server.players.by_nickname('player_2')",
+    );
+    let mut rig = restarted(rig);
+    let mut root = sign_on(&mut rig, 1);
+    assert_eq!(
+        run(&mut rig, &mut root, ">friend.nickname"),
+        ["LookupError: that player is not here"]
+    );
+    let mut second = sign_on(&mut rig, 2);
+    let _ = second.replies();
+    assert_eq!(run(&mut rig, &mut root, ">friend.nickname"), ["'player_2'"]);
 }

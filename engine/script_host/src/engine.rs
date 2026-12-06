@@ -168,6 +168,8 @@ pub struct ScriptSession {
     data_functions: Arc<BTreeSet<String>>,
     /// How the record keeps objects of the prelude's, if it keeps any.
     kept_objects: Option<Arc<keeping::KeptObjects>>,
+    /// The classes of the game's handles that a record and a function that takes data may hold as references.
+    references: Arc<BTreeSet<u128>>,
     /// What the session held after its last run, in the form that lasts.
     kept: Arc<KeptSession>,
     around: Surroundings,
@@ -184,9 +186,18 @@ impl ScriptSession {
             offered: Arc::from([]),
             data_functions: Arc::default(),
             kept_objects: None,
+            references: Arc::default(),
             kept: Arc::default(),
             around: Surroundings::default(),
         }
+    }
+
+    /// Lets the record keep, and the functions that take data take, the handles the game makes of these classes (by the
+    /// number the game gave the class, [`ScriptClass::id`](crate::ScriptClass)) as references to the things they stand for
+    /// ([`crate::KeptValue::Reference`]). What it does not name stays unkept: a handle of three numbers, the server itself.
+    pub fn keeping_references_to(mut self, class_ids: &[u128]) -> Self {
+        self.references = Arc::new(class_ids.iter().copied().collect());
+        self
     }
 
     /// Lets the game answer with objects the prelude made ([`ScriptValue::Offered`]): each of these globals as the
@@ -318,6 +329,7 @@ struct Job {
     offered: Arc<[String]>,
     data_functions: Arc<BTreeSet<String>>,
     kept_objects: Option<Arc<keeping::KeptObjects>>,
+    references: Arc<BTreeSet<u128>>,
     kept: Arc<KeptSession>,
     around: Surroundings,
     code: String,
@@ -378,6 +390,7 @@ impl ScriptEngine {
             offered: Arc::clone(&session.offered),
             data_functions: Arc::clone(&session.data_functions),
             kept_objects: session.kept_objects.clone(),
+            references: Arc::clone(&session.references),
             kept: Arc::clone(&session.kept),
             around: session.around.clone(),
             code: code.to_owned(),
@@ -517,6 +530,7 @@ struct Questions {
     events: Sender<Event>,
     answers: Arc<Mutex<Receiver<Answer>>>,
     data_functions: Arc<BTreeSet<String>>,
+    references: Arc<BTreeSet<u128>>,
     ledger: Mutex<Ledger>,
 }
 
@@ -641,7 +655,7 @@ impl Questions {
         // (the interpreter has written the arguments out already, whatever becomes of them)
         self.copy(arguments_room(arguments))?;
         let as_data = receiver.is_none() && self.data_functions.contains(function);
-        let (arguments, keywords) = match convert_arguments(arguments, as_data) {
+        let (arguments, keywords) = match convert_arguments(arguments, as_data, &self.references) {
             Ok(converted) => converted,
             Err(error) => return Ok(ExtFunctionResult::Error(exception(error))),
         };
@@ -916,6 +930,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         offered,
         data_functions,
         kept_objects,
+        references,
         kept,
         mut around,
         code,
@@ -931,6 +946,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         events: events.clone(),
         answers: Arc::clone(answers),
         data_functions,
+        references: Arc::clone(&references),
         ledger: Mutex::default(),
     });
     questions.ledger().offered = Arc::clone(&around.offered);
@@ -1016,7 +1032,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
             }
             None => repl,
         };
-        let now = keeping::keep(globals, &mut around, limits.kept_bytes);
+        let now = keeping::keep(globals, &mut around, limits.kept_bytes, &references);
         let newly = keeping::newly_too_large(&kept, &now);
         (repl, Arc::new(now), newly)
     };
@@ -1094,13 +1110,17 @@ fn ask(events: &Sender<Event>, answers: &Receiver<Answer>, request: Request) -> 
 
 type Arguments = (Vec<ScriptValue>, Vec<(String, ScriptValue)>);
 
-fn convert_arguments(call: &CallArgs, as_data: bool) -> Result<Arguments, ScriptError> {
+fn convert_arguments(
+    call: &CallArgs,
+    as_data: bool,
+    references: &BTreeSet<u128>,
+) -> Result<Arguments, ScriptError> {
     let refuse = |refusal: Refusal| ScriptError::new(ErrorKind::Type, refusal.message());
     // (one allowance for all of them: each may be within bounds and all of them together not)
     let mut allowance = Allowance::default();
     let mut taken = |value| {
         if as_data {
-            data_from_monty(value, 0, &mut allowance).map(ScriptValue::Data)
+            data_from_monty(value, 0, &mut allowance, references).map(ScriptValue::Data)
         } else {
             from_monty(value, 0, &mut allowance)
         }

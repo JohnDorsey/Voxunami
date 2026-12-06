@@ -7,7 +7,10 @@ use std::{
 };
 
 use monty::{GlobalContent, MontyRepl, SessionGlobal};
-use monty_types::MontyObject;
+use monty_types::{
+    MontyObject,
+    unstable::{self, MontyNode},
+};
 
 use super::{Drive, Fed};
 use crate::kept::{
@@ -50,6 +53,7 @@ pub(super) fn keep(
     globals: Vec<SessionGlobal>,
     around: &mut Surroundings,
     room: usize,
+    references: &BTreeSet<u128>,
 ) -> KeptSession {
     let mut entries = Vec::new();
     let mut left_out = 0u32;
@@ -65,8 +69,13 @@ pub(super) fn keep(
         if global.name == "_" || preludes {
             continue;
         }
+        // (a name the game answered for holds what the game answered, and is asked again: it is no part of the record)
         if around.answered.contains(&global.name)
-            && matches!(global.content, GlobalContent::Other(_))
+            && match &global.content {
+                GlobalContent::Other(_) => true,
+                GlobalContent::Data(value) => is_an_object_of_the_game(value),
+                _ => false,
+            }
         {
             continue;
         }
@@ -76,10 +85,11 @@ pub(super) fn keep(
             continue;
         }
         let kept = match global.content {
-            GlobalContent::Data(value) => KeptValue::from_monty(value.as_ref()).map_or_else(
-                || Kept::NotKept(Unkept::Kind(value.type_name().to_owned())),
-                Kept::Value,
-            ),
+            GlobalContent::Data(value) => KeptValue::from_monty(value.as_ref(), references)
+                .map_or_else(
+                    || Kept::NotKept(Unkept::Kind(value.type_name().to_owned())),
+                    Kept::Value,
+                ),
             GlobalContent::Source(statement) => match statement_room.checked_sub(statement.len()) {
                 Some(left) => {
                     statement_room = left;
@@ -98,6 +108,14 @@ pub(super) fn keep(
     around.waiting.retain(|entry| !bound.contains(&entry.name));
     entries.extend(around.waiting.iter().cloned());
     KeptSession::with_left_out(entries, left_out)
+}
+
+/// Whether a value is a handle the game made, as itself: not one inside a list.
+fn is_an_object_of_the_game(value: &MontyObject) -> bool {
+    matches!(
+        unstable::node(value.as_ref()),
+        MontyNode::ClassInstance { .. }
+    )
 }
 
 /// The names `now` says are too large that `before` did not.
