@@ -39,7 +39,10 @@ fn a_line_after_a_greater_than_sign_is_run_by_the_server_as_the_player() {
     let mut rig = rig();
     let mut player = joined(&mut rig);
     assert_eq!(typed(&mut rig, &mut player, ">6 * 7"), ["42"]);
-    assert_eq!(typed(&mut rig, &mut player, ">me.nickname"), ["'player'"]);
+    assert_eq!(
+        typed(&mut rig, &mut player, ">get_calling_player().nickname"),
+        ["'player'"]
+    );
     assert_eq!(typed(&mut rig, &mut player, ">print('seen')"), ["seen"]);
 }
 
@@ -174,7 +177,11 @@ fn what_a_player_defined_is_there_after_the_world_is_saved_and_loaded() {
         ["not saved from last time: `ships` (Ships)", "16.971"]
     );
     assert_eq!(
-        typed(&mut scene.rig, &mut player, ">me.nickname"),
+        typed(
+            &mut scene.rig,
+            &mut player,
+            ">get_calling_player().nickname"
+        ),
         ["'player'"]
     );
 }

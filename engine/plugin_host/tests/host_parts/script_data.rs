@@ -192,9 +192,36 @@ fn refused(what: &str) -> String {
 // === what plugins declare ===
 
 #[test]
+fn the_players_that_are_no_one_are_in_no_place_and_say_so_of_what_a_player_has() {
+    let (mut rig, _root, _second) = reading();
+    let mut console = |code: &str| rig.server.run_console_command(code);
+    for (who, noun) in [
+        ("CONSOLE_PLAYER", "the console"),
+        ("OWNERLESS_BLOCK_PLAYER", "a block with no owner"),
+    ] {
+        // what a plugin declared of players, and nothing it did not
+        for attribute in ["mood", "colour", "broken"] {
+            assert_eq!(
+                console(&format!(">{who}.{attribute}")),
+                [format!("LookupError: {noun} is not in the world")],
+                "{who}.{attribute}"
+            );
+        }
+        assert_eq!(
+            console(&format!(">{who}.weight")),
+            ["AttributeError: 'Player' object has no attribute 'weight'"],
+            "{who}.weight"
+        );
+    }
+}
+
+#[test]
 fn a_plugin_declares_what_a_script_reads_and_who_may() {
     let (mut rig, mut root, mut second) = reading();
-    assert_eq!(one(&mut rig, &mut second, ">me.mood"), "'calm'");
+    assert_eq!(
+        one(&mut rig, &mut second, ">get_calling_player().mood"),
+        "'calm'"
+    );
     run(&mut rig, &mut second, OTHER);
     assert_eq!(one(&mut rig, &mut second, ">other.colour"), "'green'");
     assert_eq!(one(&mut rig, &mut second, ">other.nickname"), "'player'");
@@ -297,10 +324,10 @@ fn a_sort_key_or_the_function_given_to_map_reads_the_game_with_the_same_permissi
 fn what_cannot_be_read_now_says_why_and_what_nobody_declared_is_no_attribute() {
     let (mut rig, _root, mut second) = reading();
     assert_eq!(
-        one(&mut rig, &mut second, ">me.broken"),
+        one(&mut rig, &mut second, ">get_calling_player().broken"),
         "LookupError: this cannot be read today"
     );
-    let said = one(&mut rig, &mut second, ">me.weight");
+    let said = one(&mut rig, &mut second, ">get_calling_player().weight");
     assert!(said.starts_with("AttributeError"), "{said}");
 }
 
@@ -538,7 +565,7 @@ fn the_ship_one_is_aboard_is_ones_own_business() {
         one(
             &mut rig,
             &mut second,
-            ">server.ships.by_number(1).players == [me]"
+            ">server.ships.by_number(1).players == [get_calling_player()]"
         ),
         "True"
     );

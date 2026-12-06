@@ -440,6 +440,22 @@ impl Permissions {
         }
     }
 
+    /// Whether the player of `key` may use what is asked about, at the time `now` of the world: what [`Permissions::decide`]
+    /// says of that player as the actor.
+    pub(crate) fn key_may(&self, key: &PlayerKey, asked: &Asked, now: u64) -> bool {
+        self.is_root_key(key) || self.judge(&self.who(key), asked, now).allowed
+    }
+
+    /// Whether a block with no owner may use what is asked about: what any op may, by the rules about the group of ops
+    /// (`scripting-spec.md` 6.3: it runs as `server block`, with the power of the `op` group and no identity).
+    pub(crate) fn ownerless_block_may(&self, asked: &Asked, now: u64) -> bool {
+        let who = Who {
+            key: None,
+            groups: BTreeSet::from([OPS.to_owned()]),
+        };
+        self.judge(&who, asked, now).allowed
+    }
+
     /// The same for one who is not root: `who` may be a player, or stand for any member of a group (no key).
     pub fn judge(&self, who: &Who, asked: &Asked, now: u64) -> Decision {
         let special = special(asked);

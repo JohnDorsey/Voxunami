@@ -488,6 +488,17 @@ The interpreter filed the keys of a set or dictionary by their hashes as they st
 - **The price:** a dictionary of many integers counting up is some 25 percent slower to build and read; looking up integers that are not in a large set is several times faster.
 - **Not bounded exactly:** keys picked on purpose can still cost more than their steps, up to about 0.2 s a run as measured.
 
+### As built (phase 7, step 1: `me` is gone, 2026-12-06)
+
+The owner asked for fewer uses of `me` (it was unclear whose it was inside a function that is called by another) and then for it to go entirely, to come back only if it is needed. `scripting-functions-review.md` has the answers.
+
+- **`get_calling_player()`** is the player whose line this is: in a typed line the one typing, in a function the one who called (phase 7). `me` is a `NameError`. It asks the server each time, so a session lent to another caller cannot hold the wrong one.
+- **`CONSOLE_PLAYER`** and **`OWNERLESS_BLOCK_PLAYER`** are players that are no one: the console, which is what `get_calling_player()` gives there, and the stand-in of 6.3 for a block with no owner (nothing gives it yet: command blocks are phase 8). Each has `.key` of `None` and a `.nickname` (`console`, `server_block`) that tells the two apart. Every other attribute a plugin declared of players is a `LookupError: the console is not in the world`; what nobody declared is an `AttributeError`, as for any player.
+- **The server never gives a real player those two nicknames** (a joiner who asks for one is numbered: `console_2`), so a name read from a player is never theirs by accident. **[my choice]**
+- **`player.may('tp')`** says whether that player may use the command now, as the rules stand: root and the console may all, an ownerless block what an op may (with the rules about the group `op`). It takes one command or subcommand as `/perm` writes it, also `engine:script.run`; a word that names several (`ship.*`) or none, or a command that does nothing alone, is a `ValueError`. **Asking it of another player needs `engine:script.observe_other_players`** (it says what they may do); of oneself it is free. **[my choice]**
+- A session that is brought back from its record may ask nothing of the game, so a saved definition whose default is `get_calling_player()` stays unbrought, as one that used `me` did.
+- Not changed: the interpreter's host-object tests in `script_host` still use a stand-in game that answers a global `me`: that crate knows no names of the game.
+
 ### 9.4 Functions and who they run as
 
 - An **unmarked** function runs with the **caller's power** and the owner's data. A **marked** function runs with **the owner's power, and only the owner can mark it**. **[decided]**

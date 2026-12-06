@@ -15,13 +15,14 @@ fn help_alone_says_what_a_script_starts_with() {
         run(&mut rig, &mut root, ">help()"),
         [
             "server: the server and what is in it: help(server)",
-            "me: your own player: help(me)",
+            "get_calling_player(): the player whose line this is: help(get_calling_player())",
+            "CONSOLE_PLAYER, OWNERLESS_BLOCK_PLAYER: the console, and a block with no owner, as players: help(CONSOLE_PLAYER)",
             "commands: the server's commands as functions: help(commands), help(commands.NAME)",
             "help(thing): what a thing the server gives has",
         ]
     );
     // it is something done, with nothing to show after it
-    assert_eq!(run(&mut rig, &mut root, ">x = help()").len(), 4);
+    assert_eq!(run(&mut rig, &mut root, ">x = help()").len(), 5);
     assert_eq!(run(&mut rig, &mut root, ">x is None"), ["True"]);
 }
 
@@ -29,7 +30,7 @@ fn help_alone_says_what_a_script_starts_with() {
 fn help_of_oneself_lists_what_can_be_read_in_the_words_it_was_declared_with() {
     let (mut rig, _root, mut second) = reading();
     assert_eq!(
-        run(&mut rig, &mut second, ">help(me)"),
+        run(&mut rig, &mut second, ">help(get_calling_player())"),
         [
             "a player has:",
             "  broken: never readable",
@@ -37,6 +38,7 @@ fn help_of_oneself_lists_what_can_be_read_in_the_words_it_was_declared_with() {
             "  key: who they are, 64 hexadecimal digits",
             "  mood: how they feel",
             "  nickname: what they are called while they are here",
+            "  may(command): whether they may use a command, such as 'tp' or 'ship.push'",
         ]
     );
 }
@@ -58,6 +60,8 @@ fn help_of_another_marks_what_the_one_asking_may_not_read() {
             "  key: who they are, 64 hexadecimal digits".to_owned(),
             format!("  mood: how they feel{NEEDS}"),
             "  nickname: what they are called while they are here".to_owned(),
+            "  may(command): whether they may use a command, such as 'tp' or 'ship.push'"
+                .to_owned(),
         ]
     );
     // root may read it all, and is told of no permission
@@ -149,7 +153,7 @@ fn every_way_help_names_is_there() {
     for call in [
         "server.players.all()".to_owned(),
         "server.players.by_nickname('player')".to_owned(),
-        "server.players.by_key(me.key)".to_owned(),
+        "server.players.by_key(get_calling_player().key)".to_owned(),
         "server.ships.all()".to_owned(),
         "server.ships.by_number(0)".to_owned(),
         "server.planets.all()".to_owned(),
@@ -252,12 +256,12 @@ fn help_of_a_result_says_what_a_result_has() {
 #[test]
 fn help_of_anything_else_says_what_help_knows() {
     let (mut rig, mut root, _second) = reading();
-    const KNOWS: &str = "help() knows what the server gives a script (server, me, commands and what they hold); this is of type ";
+    const KNOWS: &str = "help() knows what the server gives a script (server, get_calling_player(), commands and what they hold); this is of type ";
     run(&mut rig, &mut root, ">class Player:\n    pass");
     for (code, kind) in [
         ("5", "int"),
         ("'text'", "str"),
-        ("[me]", "list"),
+        ("[get_calling_player()]", "list"),
         ("{'a': 1}", "dict"),
         ("Player()", "Player"),
         ("None", "NoneType"),
@@ -278,7 +282,7 @@ fn help_of_anything_else_says_what_help_knows() {
 #[test]
 fn the_console_asks_for_help_too() {
     let (mut rig, _root, _second) = reading();
-    assert_eq!(rig.server.run_console_command(">help()").len(), 4);
+    assert_eq!(rig.server.run_console_command(">help()").len(), 5);
     assert_eq!(
         rig.server.run_console_command(">help(server)")[0],
         "server has:"

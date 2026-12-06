@@ -430,9 +430,9 @@ fn arguments_that_do_not_fit_make_a_failure_that_says_how_the_command_is_called(
 fn only_plain_values_are_arguments() {
     let (mut rig, mut root, _second) = calling();
     for line in [
-        ">commands.echo(me)",
+        ">commands.echo(get_calling_player())",
         ">commands.echo({'a': 1})",
-        ">commands.echo(words=me)",
+        ">commands.echo(words=get_calling_player())",
     ] {
         let refused = said(&mut rig, &mut root, line);
         assert!(refused[0].starts_with("TypeError"), "{line}: {refused:?}");

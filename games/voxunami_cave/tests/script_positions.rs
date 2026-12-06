@@ -24,7 +24,7 @@ fn close(first: [f64; 3], second: [f64; 3]) -> bool {
     (0..3).all(|axis| (first[axis] - second[axis]).abs() < 0.05)
 }
 
-const PLACE: &str = ">p = me.position_in_level\n(p.x, p.y, p.z)";
+const PLACE: &str = ">p = get_calling_player().position_in_level\n(p.x, p.y, p.z)";
 
 #[test]
 fn a_player_on_the_ground_is_in_their_level_and_in_no_ship_or_planet() {
@@ -41,24 +41,32 @@ fn a_player_on_the_ground_is_in_their_level_and_in_no_ship_or_planet() {
         say(
             &mut scene,
             &mut player,
-            ">(me.ship, me.position_in_ship, me.planet, me.position_in_planet)"
+            ">(get_calling_player().ship, get_calling_player().position_in_ship, get_calling_player().planet, get_calling_player().position_in_planet)"
         ),
         "(None, None, None, None)"
     );
     assert_eq!(
-        say(&mut scene, &mut player, ">me.level.name"),
+        say(&mut scene, &mut player, ">get_calling_player().level.name"),
         "'voxunami_cave:overworld'"
     );
     // (the rig is told the angles in degrees; a script reads radians)
     assert_eq!(
-        say(&mut scene, &mut player, ">(me.yaw, me.pitch)"),
+        say(
+            &mut scene,
+            &mut player,
+            ">(get_calling_player().yaw, get_calling_player().pitch)"
+        ),
         format!(
             "({:?}, {:?})",
             0.5_f64.to_radians(),
             (-0.25_f64).to_radians()
         )
     );
-    let voxel = three(&say(&mut scene, &mut player, ">me.voxel_in_level"));
+    let voxel = three(&say(
+        &mut scene,
+        &mut player,
+        ">get_calling_player().voxel_in_level",
+    ));
     assert_eq!(voxel, read.map(f64::floor));
 }
 
@@ -67,11 +75,14 @@ fn a_player_aboard_a_ship_reads_their_place_in_it_and_in_the_level() {
     let mut scene = scene_with_a_deck();
     let mut player = walker_on_the_deck(&mut scene);
     assert_eq!(player_pose(&scene, 1).grid, ship_id(0), "aboard the deck");
-    assert_eq!(say(&mut scene, &mut player, ">me.ship.number"), "0");
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().ship.number"),
+        "0"
+    );
     let aboard = three(&say(
         &mut scene,
         &mut player,
-        ">p = me.position_in_ship\n(p.x, p.y, p.z)",
+        ">p = get_calling_player().position_in_ship\n(p.x, p.y, p.z)",
     ));
     assert!(
         close(aboard, in_voxels(player_pose(&scene, 1).position)),
@@ -82,19 +93,33 @@ fn a_player_aboard_a_ship_reads_their_place_in_it_and_in_the_level() {
     assert!((level[1] - aboard[1]).abs() > 1.0, "the two differ");
     // their own ship needs no permission, and says who is aboard
     assert_eq!(
-        say(&mut scene, &mut player, ">me.ship.players == [me]"),
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().ship.players == [get_calling_player()]"
+        ),
         "True"
     );
-    assert_eq!(say(&mut scene, &mut player, ">me.ship.held"), "True");
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().ship.held"),
+        "True"
+    );
     assert_eq!(
         say(
             &mut scene,
             &mut player,
-            ">me.ship == server.ships.by_number(0)"
+            ">get_calling_player().ship == server.ships.by_number(0)"
         ),
         "True"
     );
-    assert_eq!(say(&mut scene, &mut player, ">me.planet is None"), "True");
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().planet is None"
+        ),
+        "True"
+    );
 }
 
 #[test]
@@ -108,12 +133,16 @@ fn a_player_reads_what_they_carry_as_item_and_count() {
         say(
             &mut scene,
             &mut player,
-            ">all(count > 0 and ':' in item for item, count in me.inventory)"
+            ">all(count > 0 and ':' in item for item, count in get_calling_player().inventory)"
         ),
         "True"
     );
     assert_eq!(
-        say(&mut scene, &mut player, ">type(me.inventory).__name__"),
+        say(
+            &mut scene,
+            &mut player,
+            ">type(get_calling_player().inventory).__name__"
+        ),
         "'list'"
     );
 }
@@ -151,10 +180,18 @@ fn a_player_flying_near_the_planet_of_a_new_world_is_near_it() {
     player.take_command_replies();
     let number = planet.get() - GridId::FIRST_ALLOCATED;
     assert_eq!(
-        say(&mut scene, &mut player, ">(me.planet.number, me.ship)"),
+        say(
+            &mut scene,
+            &mut player,
+            ">(get_calling_player().planet.number, get_calling_player().ship)"
+        ),
         format!("({number}, None)")
     );
-    let said = say(&mut scene, &mut player, ">me.position_in_planet.y");
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">get_calling_player().position_in_planet.y",
+    );
     let on_it: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
     assert!((on_it - above).abs() < 1.0, "{on_it} against {above}");
 }

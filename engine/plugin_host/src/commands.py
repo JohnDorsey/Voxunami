@@ -2,8 +2,9 @@
 # (docs/specs/scripting-spec.md S14, docs/specs/scripting-data-review.md D7). The lines that fill `commands` in are
 # written from the command tree when the server starts and follow this text.
 #
-# A name that begins with an underscore is the server's own. `_run_command` and `_describe` are answered by the server,
-# which checks the permission of the one running the script on every command, so reaching for them gains nothing.
+# A name that begins with an underscore is the server's own. `_run_command`, `_describe` and `_calling_player` are answered
+# by the server, which checks the permission of the one running the script on every command, so reaching for them gains
+# nothing.
 
 
 class CommandResult:
@@ -103,6 +104,11 @@ class _Command(_Group):
         return failure(self._path, message, reason)
 
 
+def get_calling_player():
+    """The player whose line this is: whoever typed it. For the console it is CONSOLE_PLAYER."""
+    return _calling_player()
+
+
 def _hole_value(value):
     """What a value that is no plain data is worth where a line needs a value (a `{>}` hole)."""
     if isinstance(value, CommandResult):
@@ -117,7 +123,8 @@ def _hole_value(value):
 
 _OVERVIEW = [
     'server: the server and what is in it: help(server)',
-    'me: your own player: help(me)',
+    'get_calling_player(): the player whose line this is: help(get_calling_player())',
+    'CONSOLE_PLAYER, OWNERLESS_BLOCK_PLAYER: the console, and a block with no owner, as players: help(CONSOLE_PLAYER)',
     "commands: the server's commands as functions: help(commands), help(commands.NAME)",
     'help(thing): what a thing the server gives has',
 ]
@@ -159,7 +166,7 @@ _FAILURE = [
 
 
 def help(*things):
-    """Prints what a thing the server gives a script has: help(), help(me), help(server.ships), help(commands.ship)."""
+    """Prints what a thing the server gives a script has: help(), help(get_calling_player()), help(server.ships)."""
     if len(things) > 1:
         raise TypeError('help() takes one thing')
     if not things:
@@ -183,7 +190,7 @@ def help(*things):
             lines = _describe(things[0])
         except TypeError:
             lines = [
-                'help() knows what the server gives a script (server, me, commands and what they hold); this is of type '
+                'help() knows what the server gives a script (server, get_calling_player(), commands and what they hold); this is of type '
                 + type(things[0]).__name__
             ]
     for line in lines:

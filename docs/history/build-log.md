@@ -3012,3 +3012,12 @@ Taken up after the copy limit, which had turned up a longer stall: "Fix the stal
 **Broken on purpose,** 13 ways: all noticed.
 
 **Tests:** in the fork `tests/hash_chains.rs` (8) and one in `types/hash_table.rs`; here 2 (`script_host.rs`). Fork at `ee2458f6`: 2,094 tests of `monty`, `monty-types`, `monty-proto`, `monty-runtime` and `monty-pool` passed; `monty-datatest` passed 1,632 with and without `memory-model-checks`, failing the two CPython cases its `FORK.md` lists as not ours; its Python and JavaScript suites were not run. This workspace: 5,036 passed. Windows only: that a walk past 16 entries counts the same on Linux is read from `hashbrown`'s layout on x86-64, not run.
+
+## Scripting: `me` replaced by `get_calling_player()` (2026-12-06, branch `scripting-integration`)
+
+The first step of the owner's answers to the functions review. Tests first: the 100 or so lines of tests that used `me` were turned into `get_calling_player()` mechanically, then eleven new tests were written and seen to fail.
+
+- **Built:** `get_calling_player()` (a function of the prelude that asks the server each time, since a session keeps what it first asked of the game, and the same session may be lent to another caller), `CONSOLE_PLAYER`, `OWNERLESS_BLOCK_PLAYER` (two new kinds of thing, both players to a script), `player.may(command)`, two nicknames the server keeps out of players' hands. `me` is a `NameError`.
+- **A catch on the way:** two handles are equal when their class and what they carry are equal, not when their ids are. The two stand-ins first carried only `key: None` and compared equal; each now carries its name. The test that found it asserted they differ.
+- **Tests:** 12 new (the console and block players, what is read of them, `may` for a player, the console, a block, rules about ops, the arguments `may` refuses, observing another, the reserved names) and 5 changed expectations (help lists, a saved default that now fails with a different error, the console's help). 8 deliberate breakages, all caught by 1 to 2 tests each.
+- **Not run:** nothing in the game with a real window; Linux.

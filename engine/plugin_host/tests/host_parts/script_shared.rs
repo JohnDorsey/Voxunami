@@ -48,7 +48,7 @@ fn one_creates_a_shared_variable_and_reads_writes_and_changes_it() {
     );
     assert_eq!(one(&mut rig, &mut root, ">score.name"), "'red_score'");
     assert_eq!(
-        one(&mut rig, &mut root, ">score.owner_key == me.key"),
+        one(&mut rig, &mut root, ">score.owner_key == get_calling_player().key"),
         "True"
     );
 }
@@ -85,7 +85,7 @@ fn get_gives_a_copy_and_any_plain_data_goes_in_and_comes_out() {
 fn no_handle_and_no_function_goes_in() {
     let (mut rig, mut root, _second) = reading();
     for line in [
-        ">server.shared_variables.create('who', me)",
+        ">server.shared_variables.create('who', get_calling_player())",
         ">server.shared_variables.create('how', lambda: 1)",
     ] {
         let said = one(&mut rig, &mut root, line);

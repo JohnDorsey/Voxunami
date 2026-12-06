@@ -50,7 +50,7 @@ pub struct ScriptCall {
 /// [`ErrorKind::Permission`] what that actor may not see. An answer that cannot be given is an `Err`, which the script sees
 /// as an exception it may catch; it never stops the game.
 pub trait ScriptWorld {
-    /// A name the script uses that is neither its own nor built in (`server`, `me`). `Ok(None)` makes it a `NameError`.
+    /// A name the script uses that is neither its own nor built in (`server`, `CONSOLE_PLAYER`). `Ok(None)` makes it a `NameError`.
     fn global(&mut self, name: &str) -> Result<Option<ScriptValue>, ScriptError>;
 
     /// An attribute of a handle the script reads. `Ok(None)` makes it an `AttributeError`.

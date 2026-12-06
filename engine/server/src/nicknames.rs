@@ -2,15 +2,24 @@
 
 use protocol::Nickname;
 
+/// The names of the two stand-ins that code sees as players (`CONSOLE_PLAYER`, `OWNERLESS_BLOCK_PLAYER`). No real player has
+/// one, so that a name read from a player is never the name of one of them.
+pub(crate) const RESERVED_NICKNAMES: [&str; 2] = ["console", "server_block"];
+
 /// The nickname for a player who asked for `asked_for`, among the players whose nicknames are `in_use`: what they asked for
-/// made valid ([`Nickname::sanitized`]), and if another player has that name (the letters compared without regard to case)
-/// the first of `_2`, `_3`, ... after it that nobody has.
+/// made valid ([`Nickname::sanitized`]), and if another player has that name, or it is [reserved](RESERVED_NICKNAMES) (the
+/// letters compared without regard to case) the first of `_2`, `_3`, ... after it that nobody has.
 pub(crate) fn unique_nickname<'a>(
     asked_for: &str,
     in_use: impl Iterator<Item = &'a Nickname> + Clone,
 ) -> Nickname {
     let base = Nickname::sanitized(asked_for);
-    let taken = |name: &Nickname| in_use.clone().any(|other| other.same_as(name));
+    let taken = |name: &Nickname| {
+        RESERVED_NICKNAMES
+            .iter()
+            .any(|reserved| name.as_str().eq_ignore_ascii_case(reserved))
+            || in_use.clone().any(|other| other.same_as(name))
+    };
     if !taken(&base) {
         return base;
     }
@@ -39,6 +48,24 @@ mod tests {
         assert_eq!(unique_nickname("aLEX", in_use.iter()).as_str(), "aLEX_3");
         assert_eq!(unique_nickname("bo", in_use.iter()).as_str(), "bo_2");
         assert_eq!(unique_nickname("Alex", [].iter()).as_str(), "Alex");
+    }
+
+    #[test]
+    fn the_names_of_the_console_and_of_a_block_with_no_owner_are_nobody_s_to_have() {
+        assert_eq!(unique_nickname("console", [].iter()).as_str(), "console_2");
+        assert_eq!(unique_nickname("Console", [].iter()).as_str(), "Console_2");
+        assert_eq!(
+            unique_nickname("SERVER_BLOCK", [].iter()).as_str(),
+            "SERVER_BLOCK_2"
+        );
+        // (and the numbered name is the player's, with nobody else's in the way)
+        let in_use = names(&["console_2"]);
+        assert_eq!(
+            unique_nickname("console", in_use.iter()).as_str(),
+            "console_3"
+        );
+        // other names that begin the same are free
+        assert_eq!(unique_nickname("consoles", [].iter()).as_str(), "consoles");
     }
 
     #[test]

@@ -87,6 +87,16 @@ pub(crate) const RUN_COMMAND_FUNCTION: &str = "_run_command";
 /// The function a script's `help()` asks what a handle or an object of three numbers has (`commands.py`).
 pub(crate) const DESCRIBE_FUNCTION: &str = "_describe";
 
+/// The function `get_calling_player()` asks who is calling (`commands.py`).
+pub(crate) const CALLING_PLAYER_FUNCTION: &str = "_calling_player";
+
+/// The method of a player that says whether they may use a command.
+pub(crate) const MAY_METHOD: &str = "may";
+
+/// What `help()` says of that method.
+const MAY_LINE: &str =
+    "  may(command): whether they may use a command, such as 'tp' or 'ship.push'";
+
 /// What follows a line of `help()` for what the one asking may not read of the thing.
 const NEEDS_TO_OBSERVE: &str = " (needs engine:script.observe_other_players)";
 
@@ -157,7 +167,22 @@ const SHIP_IDS: u128 = 2 << 120;
 const PLANET_IDS: u128 = 3 << 120;
 const LEVEL_IDS: u128 = 4 << 120;
 const NUMBER_IDS: u128 = 5 << 120;
+const STAND_IN_IDS: u128 = 6 << 120;
 const PLAYER_BIT: u128 = 1 << 127;
+
+// the two players that are no one: the console, and a block with no owner
+const CONSOLE_ID: ObjectId = ObjectId(STAND_IN_IDS | 1);
+const OWNERLESS_BLOCK_ID: ObjectId = ObjectId(STAND_IN_IDS | 2);
+
+// what they are called, which no real player is (the server leaves these names out when it names players), and which tells
+// the two apart: what a handle carries is what makes two handles two
+const CONSOLE_NICKNAME: &str = "console";
+const OWNERLESS_BLOCK_NICKNAME: &str = "server_block";
+
+/// Whether a handle's id stands for a player, one of the game's or one of the two that are no one.
+pub(crate) fn is_a_player(id: ObjectId) -> bool {
+    id.0 & PLAYER_BIT != 0 || id == CONSOLE_ID || id == OWNERLESS_BLOCK_ID
+}
 
 /// A player's handle is made from their key, so it names the same player whenever it is read, whatever the connection.
 fn player_id(key: &PlayerKey) -> ObjectId {
@@ -193,6 +218,24 @@ fn handle(thing: Thing, world: &ServerWorld) -> ScriptValue {
             PLAYER_CLASS,
             player_id(&key),
             vec![("key", ScriptValue::Text(key.to_string()))],
+        ),
+        Thing::Console => object(
+            name,
+            PLAYER_CLASS,
+            CONSOLE_ID,
+            vec![
+                ("key", ScriptValue::None),
+                ("nickname", ScriptValue::text(CONSOLE_NICKNAME)),
+            ],
+        ),
+        Thing::OwnerlessBlock => object(
+            name,
+            PLAYER_CLASS,
+            OWNERLESS_BLOCK_ID,
+            vec![
+                ("key", ScriptValue::None),
+                ("nickname", ScriptValue::text(OWNERLESS_BLOCK_NICKNAME)),
+            ],
         ),
         Thing::Ship(grid) => object(
             name,
@@ -320,7 +363,12 @@ impl<'world> ServerView<'world> {
 
     /// The thing a handle's id stands for, if it is still there. `None` for the id of an object that stands for no thing
     /// (three numbers).
-    fn thing(&self, id: ObjectId) -> Result<Option<Thing>, ScriptError> {
+    pub(crate) fn thing(&self, id: ObjectId) -> Result<Option<Thing>, ScriptError> {
+        match id {
+            CONSOLE_ID => return Ok(Some(Thing::Console)),
+            OWNERLESS_BLOCK_ID => return Ok(Some(Thing::OwnerlessBlock)),
+            _ => {}
+        }
         if id.0 & PLAYER_BIT != 0 {
             return self
                 .players()
@@ -347,17 +395,33 @@ impl<'world> ServerView<'world> {
     pub(crate) fn global(&self, name: &str) -> Result<Option<ScriptValue>, ScriptError> {
         Ok(match name {
             "server" => Some(handle(Thing::Server, self.world)),
-            "me" => match self.me {
-                Some(key) => Some(handle(Thing::Player(key), self.world)),
-                None => {
-                    return Err(ScriptError::new(
-                        ErrorKind::Runtime,
-                        "the console is not a player, so it has no `me`",
-                    ));
-                }
-            },
+            "CONSOLE_PLAYER" => Some(handle(Thing::Console, self.world)),
+            "OWNERLESS_BLOCK_PLAYER" => Some(handle(Thing::OwnerlessBlock, self.world)),
             _ => None,
         })
+    }
+
+    /// The player whose line this is: the player who typed it, or for the console the player that stands for it.
+    pub(crate) fn calling_player(&self) -> ScriptValue {
+        handle(self.me.map_or(Thing::Console, Thing::Player), self.world)
+    }
+
+    /// What is asked of a player that is no one beyond the name and key it carries: that it is not in the world, if a player
+    /// has such a thing. What nothing declares is no attribute at all.
+    fn stand_in_attribute(&self, thing: Thing, name: &str) -> Result<Option<ScriptValue>, Unread> {
+        let noun = match thing {
+            Thing::Console => "the console",
+            _ => "a block with no owner",
+        };
+        let declared = self
+            .registry
+            .script_attributes
+            .iter()
+            .any(|((of, called), _)| *of == Subject::Player && *called == name);
+        if declared {
+            return Err(missing(format!("{noun} is not in the world")).into());
+        }
+        Ok(None)
     }
 
     /// As [`ScriptWorld::attribute`].
@@ -391,6 +455,9 @@ impl<'world> ServerView<'world> {
             };
             thing
         };
+        if matches!(thing, Thing::Console | Thing::OwnerlessBlock) {
+            return self.stand_in_attribute(thing, name);
+        }
         let subject = thing.subject();
         let Some((attribute, read)) = self
             .registry
@@ -467,6 +534,9 @@ impl<'world> ServerView<'world> {
                 let thing = self.thing(described.id).ok().flatten();
                 let mut lines = vec![format!("a {} has:", subject.noun())];
                 lines.extend(self.attribute_lines(subject, thing));
+                if subject == Subject::Player {
+                    lines.push(MAY_LINE.to_owned());
+                }
                 lines
             }
         })
@@ -581,7 +651,11 @@ impl<'world> ServerView<'world> {
                 .copied()
                 .find(|thing| match thing {
                     Thing::Ship(grid) | Thing::Planet(grid) => grid_number(*grid) == *number,
-                    Thing::Server | Thing::Player(_) | Thing::Level(_) => false,
+                    Thing::Server
+                    | Thing::Player(_)
+                    | Thing::Console
+                    | Thing::OwnerlessBlock
+                    | Thing::Level(_) => false,
                 })
                 .map(|thing| handle(thing, self.world))
                 .ok_or_else(|| missing(format!("there is no {noun} {number}"))),

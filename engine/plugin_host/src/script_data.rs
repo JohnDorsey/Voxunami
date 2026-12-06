@@ -56,6 +56,10 @@ impl Subject {
 pub enum Thing {
     Server,
     Player(PlayerKey),
+    /// The console, which code sees as the player `CONSOLE_PLAYER`: it is in no place and has no key.
+    Console,
+    /// A command block with no owner, which code sees as the player `OWNERLESS_BLOCK_PLAYER`.
+    OwnerlessBlock,
     Ship(GridId),
     Planet(GridId),
     Level(LevelIndex),
@@ -65,7 +69,7 @@ impl Thing {
     pub fn subject(self) -> Subject {
         match self {
             Self::Server => Subject::Server,
-            Self::Player(_) => Subject::Player,
+            Self::Player(_) | Self::Console | Self::OwnerlessBlock => Subject::Player,
             Self::Ship(_) => Subject::Ship,
             Self::Planet(_) => Subject::Planet,
             Self::Level(_) => Subject::Level,
@@ -198,7 +202,11 @@ impl<'a> Reading<'a> {
         match thing {
             Thing::Player(key) => self.me == Some(key),
             Thing::Ship(ship) => self.my_ship() == Some(ship),
-            Thing::Server | Thing::Planet(_) | Thing::Level(_) => false,
+            Thing::Server
+            | Thing::Planet(_)
+            | Thing::Level(_)
+            | Thing::Console
+            | Thing::OwnerlessBlock => false,
         }
     }
 }
@@ -308,7 +316,11 @@ fn held(world: &WorldData, grid: GridId) -> Option<Held<'_>> {
 fn grid_of(thing: Thing) -> GridId {
     match thing {
         Thing::Ship(grid) | Thing::Planet(grid) => grid,
-        Thing::Server | Thing::Player(_) | Thing::Level(_) => {
+        Thing::Server
+        | Thing::Player(_)
+        | Thing::Console
+        | Thing::OwnerlessBlock
+        | Thing::Level(_) => {
             unreachable!("declared for ships and planets")
         }
     }

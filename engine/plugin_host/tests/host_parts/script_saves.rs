@@ -132,7 +132,7 @@ fn what_was_not_run_since_the_start_is_still_there_after_the_next() {
 fn what_could_not_be_saved_is_said_at_the_first_code_afterwards() {
     let mut rig = fresh();
     let mut root = sign_on(&mut rig, 1);
-    quietly(&mut rig, &mut root, ">friend = me");
+    quietly(&mut rig, &mut root, ">friend = get_calling_player()");
     quietly(&mut rig, &mut root, ">quick = lambda: 1");
     quietly(&mut rig, &mut root, ">go = commands.rule.tides");
     quietly(&mut rig, &mut root, ">x = 1");
@@ -152,13 +152,13 @@ fn what_could_not_be_saved_is_said_at_the_first_code_afterwards() {
 fn a_definition_that_cannot_be_brought_back_is_said_and_stays_saved() {
     let mut rig = fresh();
     let mut root = sign_on(&mut rig, 1);
-    quietly(&mut rig, &mut root, ">def f(who=me):\n    return 1");
+    quietly(&mut rig, &mut root, ">def f(who=get_calling_player()):\n    return 1");
     sign_off(&mut rig, root);
     let mut root = sign_on(&mut rig, 1);
     let said = run(&mut rig, &mut root, ">2");
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(
-        said[0].starts_with("`f` could not be brought back, and stays saved: NameError"),
+        said[0].starts_with("`f` could not be brought back, and stays saved: RuntimeError"),
         "{said:?}"
     );
     sign_off(&mut rig, root);

@@ -25,7 +25,7 @@ fn velocity(scene: &mut Scene, player: &mut Player, name: &str) -> [f64; 3] {
     three(&say(
         scene,
         player,
-        &format!(">v = me.{name}\n(v.x, v.y, v.z)"),
+        &format!(">v = get_calling_player().{name}\n(v.x, v.y, v.z)"),
     ))
 }
 
@@ -49,12 +49,16 @@ fn a_walker_who_stands_neither_flies_nor_pushes_nor_is_buckled_nor_pilots() {
         say(
             &mut scene,
             &mut player,
-            ">(me.flying, me.thrusters, me.buckled, me.piloting)"
+            ">(get_calling_player().flying, get_calling_player().thrusters, get_calling_player().buckled, get_calling_player().piloting)"
         ),
         "(False, False, False, None)"
     );
     assert_eq!(
-        say(&mut scene, &mut player, ">me.ship.pilot is None"),
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().ship.pilot is None"
+        ),
         "True"
     );
     for name in ["velocity_in_level", "velocity_in_ship"] {
@@ -62,7 +66,11 @@ fn a_walker_who_stands_neither_flies_nor_pushes_nor_is_buckled_nor_pilots() {
         assert!(close(read, [0.0; 3], 0.01), "{name}: {read:?}");
     }
     assert_eq!(
-        say(&mut scene, &mut player, ">me.velocity_in_planet is None"),
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().velocity_in_planet is None"
+        ),
         "True"
     );
 }
@@ -71,15 +79,30 @@ fn a_walker_who_stands_neither_flies_nor_pushes_nor_is_buckled_nor_pilots() {
 fn flying_thrusters_and_the_buckle_are_read_as_the_commands_set_them() {
     let (mut scene, mut player) = aboard();
     say(&mut scene, &mut player, "/ship buckle");
-    assert_eq!(say(&mut scene, &mut player, ">me.buckled"), "True");
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().buckled"),
+        "True"
+    );
     say(&mut scene, &mut player, "/ship unbuckle");
-    assert_eq!(say(&mut scene, &mut player, ">me.buckled"), "False");
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().buckled"),
+        "False"
+    );
     say(&mut scene, &mut player, "/thrusters");
-    assert_eq!(say(&mut scene, &mut player, ">me.thrusters"), "True");
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().thrusters"),
+        "True"
+    );
     say(&mut scene, &mut player, "/fly");
-    assert_eq!(say(&mut scene, &mut player, ">me.flying"), "True");
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().flying"),
+        "True"
+    );
     say(&mut scene, &mut player, "/fly");
-    assert_eq!(say(&mut scene, &mut player, ">me.flying"), "False");
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().flying"),
+        "False"
+    );
 }
 
 #[test]
@@ -87,13 +110,28 @@ fn a_pilot_and_their_ship_name_each_other() {
     let (mut scene, mut player) = aboard();
     say(&mut scene, &mut player, "/ship pilot");
     assert_eq!(
-        say(&mut scene, &mut player, ">me.piloting == me.ship"),
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().piloting == get_calling_player().ship"
+        ),
         "True"
     );
-    assert_eq!(say(&mut scene, &mut player, ">me.ship.pilot == me"), "True");
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().ship.pilot == get_calling_player()"
+        ),
+        "True"
+    );
     say(&mut scene, &mut player, "/ship pilot");
     assert_eq!(
-        say(&mut scene, &mut player, ">(me.piloting, me.ship.pilot)"),
+        say(
+            &mut scene,
+            &mut player,
+            ">(get_calling_player().piloting, get_calling_player().ship.pilot)"
+        ),
         "(None, None)"
     );
 }
@@ -114,7 +152,11 @@ fn a_walker_carried_by_a_ship_goes_with_it_in_the_level_and_not_at_all_in_the_sh
     let in_ship = velocity(&mut scene, &mut player, "velocity_in_ship");
     assert!(close(in_ship, [0.0; 3], 0.01), "{in_ship:?}");
     assert_eq!(
-        say(&mut scene, &mut player, ">me.ship.velocity_in_level.x"),
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().ship.velocity_in_level.x"
+        ),
         "3.0"
     );
 }
@@ -130,7 +172,11 @@ fn a_walker_who_is_falling_is_going_down() {
     let falling = velocity(&mut scene, &mut player, "velocity_in_level");
     assert!(falling[1] < -2.0, "{falling:?}");
     assert_eq!(
-        say(&mut scene, &mut player, ">me.velocity_in_ship is None"),
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().velocity_in_ship is None"
+        ),
         "True"
     );
 }
@@ -188,7 +234,7 @@ fn what_cave_shows_of_a_player_or_a_ship_is_their_own_business_and_the_mode_is_a
 #[test]
 fn help_in_cave_says_what_caves_plugins_declared() {
     let (mut scene, mut player) = aboard();
-    let me = say(&mut scene, &mut player, ">help(me)");
+    let me = say(&mut scene, &mut player, ">help(get_calling_player())");
     for line in [
         "a player has:",
         "  flying: whether they fly rather than walk",

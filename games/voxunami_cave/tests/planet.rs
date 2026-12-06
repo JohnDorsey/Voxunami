@@ -1193,27 +1193,35 @@ fn a_script_of_a_walker_on_a_planet_reads_the_planet_and_where_they_are_on_it() 
         say(
             &mut scene,
             &mut player,
-            ">(me.planet.number, me.ship, me.position_in_ship)"
+            ">(get_calling_player().planet.number, get_calling_player().ship, get_calling_player().position_in_ship)"
         ),
         "(0, None, None)"
     );
     // their place on the planet is their place in its own coordinates
     let [_, height, _] = in_voxels(player_pose(&scene, 1).position);
-    let said = say(&mut scene, &mut player, ">me.position_in_planet.y");
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">get_calling_player().position_in_planet.y",
+    );
     let on_it: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
     assert!((on_it - height).abs() < 0.05, "{on_it} against {height}");
     // in the level they are where the planet's middle and their place on it add up to
     let said = say(
         &mut scene,
         &mut player,
-        ">me.position_in_level.y - me.position_in_planet.y",
+        ">get_calling_player().position_in_level.y - get_calling_player().position_in_planet.y",
     );
     let difference: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
     assert!(
         (difference - centre).abs() < 0.05,
         "{difference} against {centre}"
     );
-    let said = say(&mut scene, &mut player, ">me.planet.position_in_level.y");
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">get_calling_player().planet.position_in_level.y",
+    );
     let middle: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
     assert!((middle - centre).abs() < 1e-6, "{middle} against {centre}");
     // standing still on it, they go nowhere against it
@@ -1221,24 +1229,28 @@ fn a_script_of_a_walker_on_a_planet_reads_the_planet_and_where_they_are_on_it() 
         say(
             &mut scene,
             &mut player,
-            ">v = me.velocity_in_planet
+            ">v = get_calling_player().velocity_in_planet
 abs(v.x) + abs(v.y) + abs(v.z) < 0.01"
         ),
         "True"
     );
     assert_eq!(
-        say(&mut scene, &mut player, ">me.velocity_in_ship is None"),
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().velocity_in_ship is None"
+        ),
         "True"
     );
     assert_eq!(
-        say(&mut scene, &mut player, ">me.planet.name"),
+        say(&mut scene, &mut player, ">get_calling_player().planet.name"),
         "'voxunami_cave:small_planet_v1'"
     );
     assert_eq!(
         say(
             &mut scene,
             &mut player,
-            ">server.planets.by_name('small_planet_v1') == me.planet"
+            ">server.planets.by_name('small_planet_v1') == get_calling_player().planet"
         ),
         "True"
     );

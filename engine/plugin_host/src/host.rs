@@ -25,11 +25,13 @@ use crate::forms::{UiAction, UiClose, UiResponse};
 use crate::hole::{HoleAnswer, HoleRequest};
 use crate::perm_command::{self, PERM_COMMAND};
 use crate::perm_queries::{A_BAN_WINS, A_DENY_GOES_DOWN, NARROWER_WINS};
+use crate::perm_words;
 use crate::permission::{Actor, Ops, Permissions, Refusal, Roots, Rules};
 use crate::prompt::{PromptAnswer, PromptClosed};
 use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
-use crate::script_data::ScriptAttribute;
+use crate::rules::Target;
+use crate::script_data::{ScriptAttribute, Thing};
 use crate::script_sharing;
 use crate::scripts::{self, Owner, ServerView, Unread};
 use crate::shared_command::{self, SHARED_COMMAND};
@@ -680,6 +682,77 @@ impl RunningCode<'_, '_> {
         })
     }
 
+    /// `player.may(command)`: whether a player may use a command, as the rules stand now. One may always ask it of oneself;
+    /// of another it is for those who may observe other players.
+    fn player_may(&mut self, call: &ScriptCall) -> Result<ScriptValue, ScriptError> {
+        let wrong = || {
+            ScriptError::new(
+                ErrorKind::Type,
+                "may() takes the name of a command, such as 'tp' or 'ship.push'",
+            )
+        };
+        let value = |message: String| ScriptError::new(ErrorKind::Value, message);
+        let ([ScriptValue::Text(typed)], true) =
+            (call.arguments.as_slice(), call.keywords.is_empty())
+        else {
+            return Err(wrong());
+        };
+        let receiver = call.receiver.expect("a method of a player has one");
+        let (thing, own, observes) = {
+            let view = self.view();
+            let thing = view
+                .thing(receiver)?
+                .expect("an id that stands for a player is a thing");
+            let own = match thing {
+                Thing::Player(key) => self.me == Some(key),
+                Thing::Console => self.me.is_none(),
+                _ => false,
+            };
+            (thing, own, view.observes)
+        };
+        if !own && !observes {
+            return Err(self.refused("what another player may do"));
+        }
+        let nodes = all_nodes(self.runner.registry);
+        let id = match perm_words::target(typed, &nodes).map_err(value)? {
+            Target::Command(id) => id,
+            _ => {
+                return Err(value(format!(
+                    "may() asks about one command: {typed} names several"
+                )));
+            }
+        };
+        let node = nodes
+            .iter()
+            .find(|node| node.id == id)
+            .ok_or_else(|| value(format!("there is no command {typed}")))?;
+        if !node.runs {
+            let below = nodes
+                .iter()
+                .find(|other| {
+                    other.runs
+                        && other.id.pack() == id.pack()
+                        && other.id.path().len() > id.path().len()
+                        && other.id.path().starts_with(id.path())
+                })
+                .map_or_else(String::new, |other| {
+                    format!(", as {}", other.id.path().join("."))
+                });
+            return Err(value(format!(
+                "/{} does nothing by itself: name one of its subcommands{below}",
+                id.path().join(" ")
+            )));
+        }
+        let asked = node.asked();
+        let now = self.runner.world.world_tick();
+        let permissions = &self.runner.queue.permissions;
+        Ok(ScriptValue::Boolean(match thing {
+            Thing::Player(key) => permissions.key_may(&key, &asked, now),
+            Thing::Console => true,
+            _ => permissions.ownerless_block_may(&asked, now),
+        }))
+    }
+
     /// `_run_command(path, ...)`: runs a command for the script and gives `(ok, value, message, reason)`.
     fn command_for_script(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
         let wrong = |message: &str| ScriptError::new(ErrorKind::Type, message);
@@ -741,6 +814,12 @@ impl ScriptWorld for RunningCode<'_, '_> {
             self.shared_variables(&call)
         } else if call.receiver.is_none() && call.function == scripts::RUN_COMMAND_FUNCTION {
             self.command_for_script(call)
+        } else if call.receiver.is_none() && call.function == scripts::CALLING_PLAYER_FUNCTION {
+            Ok(self.view().calling_player())
+        } else if call.function == scripts::MAY_METHOD
+            && call.receiver.is_some_and(scripts::is_a_player)
+        {
+            self.player_may(&call)
         } else if call.receiver.is_none() && call.function == scripts::DESCRIBE_FUNCTION {
             let [value] = call.arguments.as_slice() else {
                 return Err(ScriptError::new(ErrorKind::Type, "help() takes one thing"));

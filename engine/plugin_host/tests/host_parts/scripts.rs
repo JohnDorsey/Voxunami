@@ -169,16 +169,19 @@ fn a_player_who_says_goodbye_finds_their_variables_on_return() {
 // === what a script sees ===
 
 #[test]
-fn a_player_sees_themselves_by_me() {
+fn a_player_sees_themselves_by_get_calling_player() {
     let (mut rig, mut root, mut second, _third) = scripted();
     run(
         &mut rig,
         &mut root,
         "/perm grant everyone engine:script.run",
     );
-    assert_eq!(run(&mut rig, &mut second, ">me.nickname"), ["'player_2'"]);
     assert_eq!(
-        run(&mut rig, &mut second, ">me.key"),
+        run(&mut rig, &mut second, ">get_calling_player().nickname"),
+        ["'player_2'"]
+    );
+    assert_eq!(
+        run(&mut rig, &mut second, ">get_calling_player().key"),
         [format!("'{}'", key_of(2))]
     );
 }
@@ -249,7 +252,11 @@ fn two_players_are_the_same_only_when_they_are_the_same_player() {
         ["False"]
     );
     assert_eq!(
-        run(&mut rig, &mut root, ">me in server.players.all()"),
+        run(
+            &mut rig,
+            &mut root,
+            ">get_calling_player() in server.players.all()"
+        ),
         ["True"]
     );
 }
@@ -291,22 +298,262 @@ fn the_server_has_a_clock_in_ticks_and_the_script_cannot_set_it() {
             "AttributeError: cannot assign to attribute 'ticks' of 'Server': host objects are read-only"
         ]
     );
-    let said = run(&mut rig, &mut root, ">me.nickname = 'admin'");
+    let said = run(
+        &mut rig,
+        &mut root,
+        ">get_calling_player().nickname = 'admin'",
+    );
     assert!(said[0].contains("read-only"), "{said:?}");
-    assert_eq!(run(&mut rig, &mut root, ">me.nickname"), ["'player'"]);
+    assert_eq!(
+        run(&mut rig, &mut root, ">get_calling_player().nickname"),
+        ["'player'"]
+    );
 }
 
 #[test]
-fn the_console_runs_code_but_is_no_player() {
+fn the_console_runs_code_and_is_the_console_player() {
     let (mut rig, _root, _second, _third) = scripted();
     assert_eq!(rig.server.run_console_command(">1 + 1"), ["2"]);
     assert_eq!(
-        rig.server.run_console_command(">me"),
-        ["RuntimeError: the console is not a player, so it has no `me`"]
+        rig.server
+            .run_console_command(">get_calling_player() == CONSOLE_PLAYER"),
+        ["True"]
     );
     assert_eq!(
         rig.server.run_console_command(">len(server.players.all())"),
         ["3"]
+    );
+}
+
+#[test]
+fn me_is_not_a_name_in_code() {
+    let (mut rig, mut root, _second, _third) = scripted();
+    assert_eq!(
+        run(&mut rig, &mut root, ">me"),
+        ["NameError: name 'me' is not defined"]
+    );
+    assert_eq!(
+        rig.server.run_console_command(">me"),
+        ["NameError: name 'me' is not defined"]
+    );
+}
+
+#[test]
+fn the_console_player_has_a_name_and_no_key() {
+    let (mut rig, _root, _second, _third) = scripted();
+    let mut console = |code: &str| rig.server.run_console_command(code);
+    assert_eq!(console(">CONSOLE_PLAYER.nickname"), ["'console'"]);
+    assert_eq!(console(">CONSOLE_PLAYER.key is None"), ["True"]);
+    assert_eq!(console(">type(CONSOLE_PLAYER).__name__"), ["'Player'"]);
+    assert_eq!(
+        console(">CONSOLE_PLAYER.nothing_at_all"),
+        ["AttributeError: 'Player' object has no attribute 'nothing_at_all'"]
+    );
+    assert_eq!(console(">CONSOLE_PLAYER == CONSOLE_PLAYER"), ["True"]);
+    assert_eq!(
+        console(">CONSOLE_PLAYER in server.players.all()"),
+        ["False"]
+    );
+}
+
+#[test]
+fn the_stand_in_for_a_block_with_no_owner_is_another_player_that_is_not_the_console() {
+    let (mut rig, mut root, _second, _third) = scripted();
+    let mut console = |code: &str| rig.server.run_console_command(code);
+    assert_eq!(
+        console(">OWNERLESS_BLOCK_PLAYER.nickname"),
+        ["'server_block'"]
+    );
+    assert_eq!(console(">OWNERLESS_BLOCK_PLAYER.key is None"), ["True"]);
+    assert_eq!(
+        console(">OWNERLESS_BLOCK_PLAYER == CONSOLE_PLAYER"),
+        ["False"]
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">get_calling_player() == OWNERLESS_BLOCK_PLAYER"
+        ),
+        ["False"]
+    );
+}
+
+#[test]
+fn a_player_is_not_the_console_and_is_what_get_calling_player_gives_them() {
+    let (mut rig, mut root, _second, _third) = scripted();
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">get_calling_player() == CONSOLE_PLAYER"
+        ),
+        ["False"]
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">get_calling_player() == server.players.by_nickname('player')"
+        ),
+        ["True"]
+    );
+}
+
+// === what a player may do ===
+
+#[test]
+fn may_says_whether_a_player_may_use_a_command() {
+    let (mut rig, mut root, mut second, _third) = scripted();
+    run(
+        &mut rig,
+        &mut root,
+        "/perm grant everyone engine:script.run",
+    );
+    // (root may use all; /rule tides is for ops, /build is for everyone)
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">get_calling_player().may('rule.tides')"
+        ),
+        ["True"]
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut second,
+            ">get_calling_player().may('rule.tides')"
+        ),
+        ["False"]
+    );
+    assert_eq!(
+        run(&mut rig, &mut second, ">get_calling_player().may('/build')"),
+        ["True"]
+    );
+    // a rule changes the answer at once, as it changes what the command does
+    run(&mut rig, &mut root, "/perm grant player_2 rule.tides");
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut second,
+            ">get_calling_player().may('rule.tides')"
+        ),
+        ["True"]
+    );
+    run(&mut rig, &mut root, "/perm deny player_2 build");
+    assert_eq!(
+        run(&mut rig, &mut second, ">get_calling_player().may('build')"),
+        ["False"]
+    );
+    // the code to run code is among what can be asked about
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut second,
+            ">get_calling_player().may('engine:script.run')"
+        ),
+        ["True"]
+    );
+}
+
+#[test]
+fn the_console_may_use_everything_and_a_block_with_no_owner_what_an_op_may() {
+    let (mut rig, _root, _second, _third) = scripted();
+    let mut console = |code: &str| rig.server.run_console_command(code);
+    for (command, console_may, block_may) in [
+        ("build", "True", "True"),
+        ("rule.tides", "True", "True"),
+        ("perm.grant", "True", "False"),
+    ] {
+        assert_eq!(
+            console(&format!(">CONSOLE_PLAYER.may('{command}')")),
+            [console_may],
+            "{command}"
+        );
+        assert_eq!(
+            console(&format!(">OWNERLESS_BLOCK_PLAYER.may('{command}')")),
+            [block_may],
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_about_ops_reaches_a_block_with_no_owner_as_it_reaches_an_op() {
+    let (mut rig, mut root, _second, _third) = scripted();
+    run(&mut rig, &mut root, "/perm deny op rule.tides");
+    assert_eq!(
+        rig.server
+            .run_console_command(">OWNERLESS_BLOCK_PLAYER.may('rule.tides')"),
+        ["False"]
+    );
+}
+
+#[test]
+fn may_asks_about_one_command_and_says_what_it_could_not_read() {
+    let (mut rig, mut root, _second, _third) = scripted();
+    for (code, said) in [
+        (
+            ">get_calling_player().may('nothing')",
+            "ValueError: there is no command nothing; /help lists them",
+        ),
+        (
+            ">get_calling_player().may('rule.*')",
+            "ValueError: may() asks about one command: rule.* names several",
+        ),
+        (
+            ">get_calling_player().may('rule')",
+            "ValueError: /rule does nothing by itself: name one of its subcommands, as rule.tides",
+        ),
+        (
+            ">get_calling_player().may(5)",
+            "TypeError: may() takes the name of a command, such as 'tp' or 'ship.push'",
+        ),
+        (
+            ">get_calling_player().may()",
+            "TypeError: may() takes the name of a command, such as 'tp' or 'ship.push'",
+        ),
+    ] {
+        assert_eq!(run(&mut rig, &mut root, code), [said], "{code}");
+    }
+}
+
+#[test]
+fn what_another_player_may_do_is_for_those_who_may_observe_them() {
+    let (mut rig, mut root, mut second, _third) = scripted();
+    run(
+        &mut rig,
+        &mut root,
+        "/perm grant everyone engine:script.run",
+    );
+    let said = run(
+        &mut rig,
+        &mut second,
+        ">server.players.by_nickname('player').may('build')",
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("PermissionError: you may not read what another player may do")
+            && said[0].contains("engine:script.observe_other_players"),
+        "{said:?}"
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">server.players.by_nickname('player_2').may('build')"
+        ),
+        ["True"]
+    );
+    // and themselves they may always ask about
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut second,
+            ">server.players.by_nickname('player_2').may('build')"
+        ),
+        ["True"]
     );
 }
 
@@ -392,7 +639,11 @@ fn a_code_hole_in_a_command_gives_its_value_as_text() {
     let (mut rig, mut root, _second, _third) = scripted();
     assert_eq!(run(&mut rig, &mut root, "/word a{>40 + 2}b"), ["a42b"]);
     assert_eq!(
-        run(&mut rig, &mut root, "/word {>'x' * 3} {>me.nickname}"),
+        run(
+            &mut rig,
+            &mut root,
+            "/word {>'x' * 3} {>get_calling_player().nickname}"
+        ),
         ["xxx player"]
     );
 }
