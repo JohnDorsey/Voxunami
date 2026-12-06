@@ -207,3 +207,22 @@ Entities on the wire, who a player is, players as entities, ships a player can m
 - **Not yet:** characters walk the same on every block; bounce is none; a joint has no friction of its blocks.
 - **Cost, measured** (release, one awake ship resting flat on level terrain, microseconds a tick, ordinary against with surfaces): 4 x 4 bottom 13 and 38; 8 x 8 13 and 79; 16 x 16 13 and 253; 32 x 32 38 and 752. A ship that sleeps or touches nothing costs nothing more. Making a brick of terrain's collider costs about the same either way (1.1 ms in the test).
 - **A known unevenness:** the boxes of two bricks of terrain reach a twentieth of a voxel into one another at their seam, so a ship whose edge lies against a seam has a sliver of a second patch there, which carries a share of the weight far above its size: a ship half of one friction and half of another, with its edge on a seam, slid 5.46 where the average gives 4.39.
+
+## Probed, not built: bounce (restitution; 2026-12-06, the owner asked for the probe)
+
+**Do not use Rapier's own restitution; if bounce is built, apply it as an impulse of our own after each piece of a step, with Rapier's restitution left at zero.** Measured with throwaway code (kept outside the repository), release build, a cube or plate dropped on level terrain, rebound ratio (the best upward speed over the speed of the hit) and the greatest turn in radians a second in the four ticks after the first hit; the default settings throughout.
+
+| | Rapier's restitution | Our impulse at the impulse-weighted middle of the contact |
+|---|---|---|
+| 2-cube, e 0.6, hit at 5, 20, 60 | ratio 0.56, 0.58, 0.58; turn 0.48, 1.8, 5.5 | 0.57, 0.60, 0.60; turn 0.000 |
+| 8 x 8 plate landing flat, e 0.6 | ratio 0.38 to 0.41 (too little); turn 0.33, 1.3, 3.8 | 0.57, 0.60, 0.60; turn 0.000 |
+| plate on four legs, e 0.6 | turn 0.2, 0.76, 2.3 | turn 0.000, 0.000, 0.002 |
+| two cubes head on, e 0.5 and 1 (zero gravity) | ratio 0.49 and 0.98; turn up to 7.6 | 0.50 and 1.00; turn 0.0000 |
+
+- **Why Rapier's turns a body:** it drives each of a patch's four contact points to its own rebound speed once, one after the other, after all the substeps (`apply_restitution`), which is one sweep of a solver that needs several, so the points that come first bounce more. The turn grows with the speed of the hit (0.3 of it in radians a second for a cube). It is not the settling passes or the cut at first touch: the rebound ratio did not depend on either.
+- **What the impulse does** (prototype, about 80 lines): for each contact pair after a piece, if the pair's bodies were closing at over 1 voxel a second before it, add the impulse that makes the closing speed at the impulse-weighted middle of its contacts minus e times the speed of the hit. The middle that the impulses weigh is the centre of pressure, so a flat landing has no turn: with the plain middle of the points the plate on legs turned as Rapier's does, and with each point given e times its own impulse the first bounce was clean and later ones turned.
+- **Still needed, as before:** the settling passes and the extra passes of a hit. With one settling pass the cube turned 1.4 to 9.8 radians a second even with our impulse, and with no extra passes up to 2.4.
+- **At rest:** a stack of five and a single cube dropped and left (awake for 600 ticks): the same rest as with no bounce (a speed of 1e-14), and sleeping at 21 to 35 ticks for e up to 0.9 (a stack of five). A cube of e 0.9 dropped at 10 was still bouncing at 400 ticks, which is what 0.9 is. Same calls, same bits.
+- **Cost** of the prototype, six awake bodies resting: 413 to 475 microseconds a tick (+15%); it was not made lean. A body asleep costs nothing.
+- **Not probed:** cars coupled by joints hit by a stranger (their hits are chaotic, `loop-probe.md`); a ship that lands tilted on one corner first (it spins, as a rigid body does, and with Rapier's inelastic hit it did not); a body that bounces off a moving planet; characters; the property itself (`engine:restitution` would be a thousandths value like friction, the larger of the two sides' at each place, 0 for ordinary blocks, kept by the same hook in `bodies/surfaces.rs`, which can leave it in the patch's `user_data` for the pass to read); and no bounce is tied to any material yet.
+- **If built:** a protocol-free change, but the property's declaration moves every game's package and stream pins as friction's did (about 110 bytes), and the pinned scenes of the physics tests would need a bounce scene on Linux.

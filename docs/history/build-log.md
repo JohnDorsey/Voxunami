@@ -2974,3 +2974,7 @@ Friction by block, between the blocks of one ship too (`decisions/players-and-sh
 ## Procedural materials: friction (2026-12-06, branch `graphics-world-painting`)
 
 `materials/properties.rs` draws each material's `engine:friction` (a triangle over the logarithm, 50 to 1,500 thousandths, tied to roughness and metal) from its own property draw; `MaterialProperties::friction` and `for_the_server`. **Checked:** the whole numbers against floating point; never less for a rougher one, a metal within 0.2 to 0.9; rough grips 25% more on average over 8,000; pinned values for three materials; each planet material's friction in the server's table through a reload, and the default in what a client is sent. Density's pins did not move. No protocol or file change.
+
+## Bounce probed (2026-12-06, branch `graphics-world-painting`)
+
+No code kept: the findings and the numbers are in `decisions/players-and-ships.md`, "Probed, not built: bounce". Rapier's restitution turns bodies (0.3 of the speed of a hit, in radians a second, for a cube); an impulse of our own at the impulse-weighted middle of the contact gives the rebound of e and no turn. Docs only: checked with `cargo test -p launcher --test docs`.
