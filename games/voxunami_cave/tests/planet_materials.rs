@@ -785,6 +785,56 @@ fn a_ship_of_a_material_weighs_what_the_material_does() {
     assert_eq!(mass, 3.0 * f64::from(density));
 }
 
+/// What a block rubs with, in thousandths, in the table made of a package.
+fn friction_in(package: &PackageData, block: &NamespacedId) -> u16 {
+    let table = package.block_table().unwrap();
+    let friction = table
+        .handle::<u16>(&block_models::engine::FRICTION)
+        .unwrap();
+    table.get_of(friction, package.raw_of(block).unwrap(), 0)
+}
+
+#[test]
+fn each_planet_material_grips_on_the_server_as_the_secret_says_and_a_client_is_sent_the_default() {
+    let directory = scratch_directory();
+    let path = directory.join("cave.vox");
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, Some(&path), SEED).unwrap();
+    let private = world.private_world().expect("a secret was started");
+    let wanted: Vec<u16> = (0..)
+        .zip(materials(&world))
+        .map(|(slot, _)| {
+            let (_, draws) = private
+                .material(&MaterialOrigin {
+                    planet: planet(),
+                    slot,
+                })
+                .unwrap();
+            MaterialProperties::drawn(&draws).friction
+        })
+        .collect();
+    assert!(wanted.iter().any(|&friction| friction != 600), "{wanted:?}");
+    let package = content.package_data();
+    let got: Vec<u16> = materials(&world)
+        .iter()
+        .map(|material| friction_in(&package, material))
+        .collect();
+    assert_eq!(got, wanted);
+    // What a client is sent has the default for every one.
+    let sent = PackageData::decode(&package.encode()).unwrap();
+    for material in materials(&world) {
+        assert_eq!(friction_in(&sent, &material), 600);
+    }
+    // And a reload keeps them.
+    content.reload_packs(&[]).unwrap();
+    let again: Vec<u16> = materials(&world)
+        .iter()
+        .map(|material| friction_in(&content.package_data(), material))
+        .collect();
+    assert_eq!(again, wanted);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The replies that say what a material weighs.
 fn weights_told(replies: &[String]) -> Vec<&String> {
     replies

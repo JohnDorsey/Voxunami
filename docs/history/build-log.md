@@ -2970,3 +2970,7 @@ Friction by block, between the blocks of one ship too (`decisions/players-and-sh
 - **Pins moved, by the declaration of `engine:friction` alone:** each game's package and golden stream are 114 bytes longer, and the tests that list the declared properties list one more. No saved world's hash moved. Control: without the declaration the old pins held.
 - **Measured:** the cost per tick, and the seam unevenness, both in the decision.
 - **Not checked:** a game window; Linux; that no deliberate breakage passes (no mutation run).
+
+## Procedural materials: friction (2026-12-06, branch `graphics-world-painting`)
+
+`materials/properties.rs` draws each material's `engine:friction` (a triangle over the logarithm, 50 to 1,500 thousandths, tied to roughness and metal) from its own property draw; `MaterialProperties::friction` and `for_the_server`. **Checked:** the whole numbers against floating point; never less for a rougher one, a metal within 0.2 to 0.9; rough grips 25% more on average over 8,000; pinned values for three materials; each planet material's friction in the server's table through a reload, and the default in what a client is sent. Density's pins did not move. No protocol or file change.
