@@ -2,6 +2,10 @@
 
 **Status: waiting for the owner (2026-12-04). Nothing here is built.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7.
 
+## What marking is
+
+Normally a function runs with the power of **whoever calls it**: if you may not `/tp`, a function that does `commands.tp(...)` fails for you at that line. **Marking is its owner saying: when this function runs, use my power instead, but only for the commands I list** (the *ceiling*). So a player who may not `/tp` can call a marked `home` that does, and nothing else of the owner's power comes with it. Only the owner marks; the power is the owner's *at the moment of the call* and is cut to the list; anyone else's edit clears the mark; each call is logged "on behalf of" the caller. It is the pattern of a program that runs with its owner's rights (`setuid`, `sudo` for one command).
+
 ## What it would look like
 
 You (an op), typing:
@@ -48,7 +52,7 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 | | Question | Recommendation | Confidence |
 |---|---|---|---|
 | **F1** | What is a shared function? | **A copy of your definition that the server keeps, run in a new session at each call.** Not a window into your own session. | medium |
-| **F2** | What are the names in code? | `server.shared_functions` with `all()`, `by_name(name)`, `create("home")`; one is called like a function, and has `.name`, `.owner_key`, `.marked`, `source()`, `update()`, `delete()`. | medium |
+| **F2** | What are the names in code? | `server.shared_functions` with `all()`, `by_name(name)`, `create("home")`; one is called like a function, and has `.name`, `.owner_key`, `.marked`, `get_source()`, `update_shared_copy()`, `delete_shared_copy()`. | medium |
 | **F3** | How does someone call who may not run code? | **`/shared_function call NAME [WORDS...]`**, under a permission proposed for everyone. | high that there must be a way; medium on its spelling |
 | **F4** | The verbs | `call`, `call_as_owner`, `write`, `share`. **The verb needed follows the mark.** Only the owner gives `call_as_owner`. | medium |
 | **F5** | Marking | Only the owner: `/shared_function mark NAME WHAT...`, naming commands one by one or by subtree; no whole pack or class. | medium |
@@ -62,12 +66,12 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 | **F13** | What is logged? | A line on the server's console for each call of a marked function, and `/shared_function calls NAME` for its owner. | medium |
 | **F14** | Longer definitions | **Build the continuation prompt (S4, approved, not built) first.** | medium to high |
 
-**What the decided rule means, to be sure of it:** an unmarked function runs with **your** power. If you are an op and call a function a stranger shared, their code can do what you can, short of F9. `source()` lets you read it first, and its owner can change it afterwards. I would keep the rule as decided and not add a question at each call.
+**What the decided rule means, to be sure of it:** an unmarked function runs with **your** power. If you are an op and call a function a stranger shared, their code can do what you can, short of F9. `get_source()` lets you read it first, and its owner can change it afterwards. I would keep the rule as decided and not add a question at each call.
 
 ## F1: what a shared function is
 
 - `create("home")` takes the definition of `home` that your session saves, as typed. You must have defined it on an earlier line. It is run once on its own and refused if that fails: `home cannot stand on its own: NameError: name 'base' is not defined`.
-- Redefining `home` in your session changes nothing shared until `update()` (by one who may `write`, from their own definition of that name).
+- Redefining `home` in your session changes nothing shared until `update_shared_copy()` (by one who may `write`, from their own definition of that name).
 - A call keeps nothing for the next one. What lasts goes in shared variables. Your private variables and helpers are not there: **this narrows "the owner's data"** (F6).
 - **The other choice,** running it in your live session, gives it your variables and helpers as they are. It costs a change to the interpreter for `me`; every caller's call fills your session's memory; redefining changes what others run at once; and a function with your mark could see all you have.
 - Calls cost a new session each, about a millisecond. Command blocks that call every tick would need sessions kept ready (phase 8).
@@ -77,7 +81,7 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 - `create("home")` takes the name as text, since a function cannot be handed over. One set of names for the whole server, spelled as shared variables' are (V2).
 - `server.shared_functions.by_name("greet")("Blake")` calls one. Arguments and what it gives back are plain data (V4), copied; a player is passed as a nickname or key.
 - A failure inside is a `RuntimeError` in the caller that names the function and says what failed. Running out of anything stops the whole line.
-- `.all()` lists those you own or hold a verb on. Holding any verb lets you read `source()`.
+- `.all()` lists those you own or hold a verb on. Holding any verb lets you read `get_source()`.
 - A permission that is no command, `engine:script.create_shared_functions`, proposed for everyone who may run code.
 
 ## F3: calling from the command line
@@ -106,7 +110,7 @@ A throwaway test of the script host against a stand-in game (release build, Wind
 
 - Inside any shared function a shared variable is reached with **your own grants, and what its owner lent it.** A variable whose name the caller passes in is therefore not opened by the owner's grants unless it was lent.
 - A loan is cut to what the owner holds at the call.
-- If anyone but the owner changes the source, the mark and every loan go. Without that, `write` on a function would be `read` on all it is lent. The owner's own `update()` keeps them.
+- If anyone but the owner changes the source, the mark and every loan go. Without that, `write` on a function would be `read` on all it is lent. The owner's own `update_shared_copy()` keeps them.
 
 ## F8 to F10: the confused deputy
 
