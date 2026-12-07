@@ -416,8 +416,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// `/shared_variable` (2026-12-03, scripting phase 6): the list of commands in the reply to `/nonsense` names it and its subcommands, `, /shared_variable grant|revoke|list|rules|why`, 46 bytes, 7,223,058 to 7,223,104, as counted. **Control:** with the command left out of the list (that one line), this test and `play.rs` passed with the old numbers. The saved world's hash did not move (no shared variable is made). Windows only.
 /// `/shared_function` (2026-12-07, scripting phase 7): the list of commands in the reply to `/nonsense` names it and its subcommands, `, /shared_function call|grant|revoke|list|rules|why`, 51 bytes, 7,223,104 to 7,223,155, as predicted from the string (2 + 16 + 1 + 32). The stream's hash moved to 15_566_521_966_114_396_544; the saved world's did not (no function is made, so no section is written). **Control, run:** with the command left out of the list (that one line), this test passed with the old numbers, to the digit. Windows only.
 /// Marks (2026-12-07): that entry names three more subcommands, `|mark|unmark` and `|calls`, 12 + 6 = 18 bytes, 7,223,155 to 7,223,173, as predicted from the strings. The stream's hash moved to 121_018_833_340_437_326; the saved world's did not (marks are the server's, not the world's). **Control, run:** with the three left out of the command's tree, this test passed with the old numbers. Windows only.
+/// Loans (2026-12-07): that entry names two more subcommands, `|lend|take_back`, 15 bytes, 7,223,173 to 7,223,188, as predicted. The stream's hash moved to 14_922_073_175_431_588_958; the saved world's did not (loans are the server's). **Control, run:** with the two left out of the command's tree, this test passed with the old numbers. Windows only.
 const PINNED: (u64, usize, u64) = (
-    121_018_833_340_437_326,
-    7_223_173,
+    14_922_073_175_431_588_958,
+    7_223_188,
     10_072_587_723_607_525_272,
 );

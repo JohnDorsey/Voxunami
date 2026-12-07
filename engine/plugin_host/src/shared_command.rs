@@ -4,10 +4,12 @@
 //!
 //! The commands are for everyone: what each of their subcommands may do with a thing is a matter of that thing.
 
+use std::collections::BTreeSet;
+
 use server::ServerWorld;
 
 use crate::command::{Argument, Arguments, CommandClass, CommandNode, CommandSpec};
-use crate::marks::Mark;
+use crate::function_powers::{Loan, Powers};
 use crate::perm_command::for_how_long;
 use crate::perm_words::{self, named, subject_shown, time_shown};
 use crate::permission::{Actor, Permissions};
@@ -15,6 +17,7 @@ use crate::rules::{Effect, Subject, Target};
 use crate::scripts::Owner;
 use crate::shared_functions::SharedFunctions;
 use crate::shared_store::{Asker, Entry, Item, Payload, Refused, SharedStore, Verb, whose};
+use crate::shared_variables::SharedVariables;
 
 pub(crate) const SHARED_COMMAND: &str = "shared_variable";
 pub(crate) const FUNCTION_COMMAND: &str = "shared_function";
@@ -123,6 +126,21 @@ pub(crate) fn function_spec() -> CommandSpec {
         .shown_as(&["NAME WHAT..."]),
     )
     .subcommand(change("unmark", "takes the mark of a shared function away").argument(name()))
+    .subcommand(
+        change(
+            "lend",
+            "lets one of your shared functions read or write a shared variable for whoever calls it",
+        )
+        .argument(name())
+        .argument(Argument::choice("verb", &["read", "write"]))
+        .argument(Argument::word("variable")),
+    )
+    .subcommand(
+        change("take_back", "takes that back: * for both")
+            .argument(name())
+            .argument(Argument::choice("verb", &["read", "write", EVERY_VERB]))
+            .argument(Argument::word("variable")),
+    )
     .subcommand(CommandSpec::new(
         "list",
         "lists the shared functions you own or may use",
@@ -149,16 +167,27 @@ pub(crate) fn function_spec() -> CommandSpec {
 
 /// One who does something to shared things, as the store sees them.
 pub(crate) fn asker(permissions: &Permissions, actor: &Actor) -> Asker {
-    match actor {
-        Actor::Console => Asker {
-            owner: Owner::Console,
+    asker_of(
+        permissions,
+        match actor {
+            Actor::Console => Owner::Console,
+            Actor::Player { key, .. } => Owner::Player(*key),
+        },
+    )
+}
+
+/// The same of an owner of something, who need not be here.
+pub(crate) fn asker_of(permissions: &Permissions, owner: Owner) -> Asker {
+    match owner {
+        Owner::Console => Asker {
+            owner,
             groups: Default::default(),
             unrestricted: true,
         },
-        Actor::Player { key, .. } => Asker {
-            owner: Owner::Player(*key),
-            groups: permissions.who(key).groups,
-            unrestricted: permissions.is_root_key(key),
+        Owner::Player(key) => Asker {
+            owner,
+            groups: permissions.who(&key).groups,
+            unrestricted: permissions.is_root_key(&key),
         },
     }
 }
@@ -284,21 +313,108 @@ pub(crate) fn run<P: Payload>(
     }
 }
 
-/// The mark the function of a name has, if the mark is of its owner and of the source it has now.
+/// What the function of a name has been given, if that was to its owner and the source it has now.
+pub(crate) fn powers_of<'a>(
+    store: &SharedFunctions,
+    permissions: &'a Permissions,
+    name: &str,
+) -> Option<&'a Powers> {
+    let function = store.get(name).ok()?;
+    permissions
+        .function_powers()
+        .of(name, function.owner, &function.payload.0)
+}
+
+/// The same, of a function that is marked.
 pub(crate) fn mark_of<'a>(
     store: &SharedFunctions,
     permissions: &'a Permissions,
     name: &str,
-) -> Option<&'a Mark> {
-    let function = store.get(name).ok()?;
-    permissions
-        .marks()
-        .of(name, function.owner, &function.payload.0)
+) -> Option<&'a Powers> {
+    powers_of(store, permissions, name).filter(|powers| powers.ceiling.is_some())
 }
 
-/// `/shared_function mark`, `unmark` and `calls`. `nodes` are all the commands of the server.
-pub(crate) fn run_marks(
+/// What `/shared_function rules` says of what the function of a name was given: its mark, and the loans of variables that
+/// are still there.
+pub(crate) fn powers_said(
     store: &SharedFunctions,
+    variables: &SharedVariables,
+    permissions: &Permissions,
+    name: &str,
+) -> Vec<String> {
+    let Some(powers) = powers_of(store, permissions, name) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if powers.ceiling.is_some() {
+        lines.push(format!(
+            "{name} is marked: it runs with its owner's power, for {}",
+            powers.ceiling_written()
+        ));
+    }
+    let lent: Vec<String> = powers
+        .loans
+        .iter()
+        .filter(|loan| variables.the_one(&loan.variable, loan.serial).is_ok())
+        .map(|loan| format!("{} {}", loan.verb.name(), loan.variable))
+        .collect();
+    if !lent.is_empty() {
+        lines.push(format!("{name} is lent: {}", lent.join(", ")));
+    }
+    lines
+}
+
+/// What `/shared_variable rules` says of the functions the variable of a name is lent to.
+pub(crate) fn loans_of_variable(
+    functions: &SharedFunctions,
+    variables: &SharedVariables,
+    permissions: &Permissions,
+    variable: &str,
+    now: u64,
+) -> Vec<String> {
+    let Ok((serial, _)) = variables.find(variable) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for (function, _) in permissions.function_powers().all() {
+        let Some(powers) = powers_of(functions, permissions, function) else {
+            continue;
+        };
+        let lender = asker_of(permissions, powers.owner);
+        let (stands, empty): (Vec<Verb>, Vec<Verb>) = powers
+            .loans
+            .iter()
+            .filter(|loan| loan.variable == variable && loan.serial == serial)
+            .map(|loan| loan.verb)
+            .partition(|&verb| variables.may_pass_on(&lender, variable, serial, verb, now));
+        if !stands.is_empty() {
+            lines.push(format!(
+                "shared function {function} may {} it for whoever calls it",
+                both(&stands)
+            ));
+        }
+        if !empty.is_empty() {
+            lines.push(format!(
+                "shared function {function} was lent {} of it, which gives nothing: its owner may not hand that on now",
+                both(&empty)
+            ));
+        }
+    }
+    lines
+}
+
+/// `read and write`.
+fn both(verbs: &[Verb]) -> String {
+    verbs
+        .iter()
+        .map(|verb| verb.name())
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// `/shared_function mark`, `unmark`, `lend`, `take_back` and `calls`. `nodes` are all the commands of the server.
+pub(crate) fn run_powers(
+    (store, variables): (&SharedFunctions, &SharedVariables),
     permissions: &mut Permissions,
     actor: &Actor,
     arguments: &Arguments<'_>,
@@ -333,23 +449,22 @@ pub(crate) fn run_marks(
                     owner: function.owner,
                 }));
             }
-            let mark = Mark {
-                owner: function.owner,
-                source: function.payload.0.clone(),
-                ceiling: arguments
-                    .rest(1)
-                    .iter()
-                    .map(|typed| ceiling_of(typed, nodes))
-                    .collect::<Result<_, _>>()?,
-            };
-            let covered = mark.ceiling_written();
+            let (owner, source) = (function.owner, function.payload.0.clone());
+            let ceiling = arguments
+                .rest(1)
+                .iter()
+                .map(|typed| ceiling_of(typed, nodes))
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            let mut written: Vec<String> = ceiling.iter().map(Target::to_string).collect();
+            written.sort();
+            let covered = written.join(", ");
             let done = format!("{name} is marked: it runs with your power, for {covered}");
             permissions
-                .change_marks(
+                .change_function_powers(
                     now,
                     actor,
                     &format!("marked shared function {name} for {covered}"),
-                    |marks| marks.set(name, mark),
+                    |powers| powers.mark(name, owner, &source, ceiling),
                 )
                 .map_err(|ending| format!("{done}{ending}"))?;
             Ok(vec![done])
@@ -362,12 +477,90 @@ pub(crate) fn run_marks(
             let done =
                 format!("{name} is no longer marked: it runs with the power of whoever calls it");
             permissions
-                .change_marks(
+                .change_function_powers(
                     now,
                     actor,
                     &format!("unmarked shared function {name}"),
-                    |marks| {
-                        marks.remove(name);
+                    |powers| powers.unmark(name),
+                )
+                .map_err(|ending| format!("{done}{ending}"))?;
+            Ok(vec![done])
+        }
+        ["lend"] => {
+            if asker.owner != function.owner {
+                return Err(words(Refused::OnlyTheOwner {
+                    name: name.to_owned(),
+                    doing: "lends to",
+                    owner: function.owner,
+                }));
+            }
+            let verb = Verb::from_name(arguments.word(1)).expect("the tree takes only a verb");
+            let variable = arguments.word(2);
+            variables.usable().map_err(words)?;
+            let (serial, _) = variables.find(variable).map_err(words)?;
+            // (lending hands the right on to whoever may call, so it takes what granting it takes)
+            if !variables.may_pass_on(&asker, variable, serial, verb, now) {
+                return Err(format!(
+                    "you may not lend {} of {variable}: that takes owning it, or share and {} of it",
+                    verb.name(),
+                    verb.name()
+                ));
+            }
+            let (owner, source) = (function.owner, function.payload.0.clone());
+            let loan = Loan {
+                variable: variable.to_owned(),
+                serial,
+                verb,
+            };
+            let done = format!(
+                "{name} may now {} {variable} for whoever calls it",
+                verb.name()
+            );
+            permissions
+                .change_function_powers(
+                    now,
+                    actor,
+                    &format!(
+                        "lent {} of shared variable {variable} to shared function {name}",
+                        verb.name()
+                    ),
+                    |powers| powers.lend(name, owner, &source, loan),
+                )
+                .map_err(|ending| format!("{done}{ending}"))?;
+            Ok(vec![done])
+        }
+        ["take_back"] => {
+            theirs_or_roots("take back from")?;
+            let verbs = match arguments.word(1) {
+                EVERY_VERB => Verb::LENT.to_vec(),
+                one => vec![Verb::from_name(one).expect("the tree takes only a verb or *")],
+            };
+            let variable = arguments.word(2);
+            let had: Vec<Verb> = powers_of(store, permissions, name)
+                .into_iter()
+                .flat_map(|powers| &powers.loans)
+                .filter(|loan| loan.variable == variable && verbs.contains(&loan.verb))
+                .map(|loan| loan.verb)
+                .collect();
+            if had.is_empty() {
+                return Ok(vec![format!(
+                    "{name} was lent nothing of that of {variable}"
+                )]);
+            }
+            let done = format!(
+                "{name} may no longer {} {variable} for whoever calls it",
+                both(&had)
+            );
+            permissions
+                .change_function_powers(
+                    now,
+                    actor,
+                    &format!(
+                        "took {} of shared variable {variable} back from shared function {name}",
+                        both(&had)
+                    ),
+                    |powers| {
+                        powers.take_back(name, variable, &had);
                     },
                 )
                 .map_err(|ending| format!("{done}{ending}"))?;
@@ -376,7 +569,7 @@ pub(crate) fn run_marks(
         ["calls"] => {
             theirs_or_roots("see the calls of")?;
             let lines: Vec<String> = permissions
-                .marks()
+                .function_powers()
                 .calls_of(name)
                 .map(|call| format!("tick {}: on behalf of {}", call.when, call.caller))
                 .collect();
@@ -386,7 +579,7 @@ pub(crate) fn run_marks(
                 lines
             })
         }
-        other => unreachable!("/shared_function has no subcommand {other:?} of marks"),
+        other => unreachable!("/shared_function has no subcommand {other:?} of marks and loans"),
     }
 }
 

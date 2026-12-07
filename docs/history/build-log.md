@@ -3060,3 +3060,12 @@ Phase 7, step 5; what is built is in `scripting-spec.md` ("As built (phase 7, st
 - **Golden session:** `/nonsense`'s reply grew by `|mark|unmark` and `|calls`, 18 bytes, to 7,223,173; control run with the three hidden gave the old numbers.
 - **Broken on purpose 22 ways** (a function that may change rights, a ban passed over, a ceiling that covers all, an owner who may all, a check that ignores the function, a stranger's function callable, a marked run that compiles, another's edit keeping the mark, the owner's losing it, delete from a function, a delete keeping mark or calls, the verbs swapped, call_as_owner from a sharer, root marking another's, anyone unmarking, a pack or a rights command in a mark, stale marks kept at the start, calls not noted, marks not written, a failed writing not said): all noticed.
 - **Not run:** nothing in the game with a window, so neither the new commands as typed there nor the `.marks` file from a real `serve`; Linux; no call timed.
+
+## Scripting: loans and `variable.may` (2026-12-07, branch `scripting-integration`)
+
+Phase 7, step 6; what is built is in `scripting-spec.md` ("As built (phase 7, step 6)"). The record of marks was first widened and renamed (`function_powers.rs`, `<rules>.powers`), with the 373 tests of `plugin_host` passing before loans went in; then tests, 15 of 16 failing, then the build.
+
+- A lent read or write is done as the function's owner, and only where the caller may not and the owner could hand the right on; the store's own checks are as they were.
+- **Golden session:** `/nonsense`'s reply grew by `|lend|take_back`, 15 bytes, to 7,223,188; control run with the two hidden gave the old numbers.
+- **Broken on purpose 16 ways** (a loan worth more than its owner holds, of any variable of the name, of either verb, of any variable; nothing lent; lending without share; another lending; no check at lending; a lent function that compiles; loans surviving the variable's deletion or a restart without it; the owner's edit dropping them; `may` asked by anyone, a block holding nothing or in no group, `may` answered for the caller): 14 noticed at once. Two were not and got a test each: `may` answered for the caller (every question in the tests had one answer for both), and a loan matched by name alone (a second guard that nothing can reach through the game, now tested by itself).
+- **Not run:** nothing in the game with a window; Linux.

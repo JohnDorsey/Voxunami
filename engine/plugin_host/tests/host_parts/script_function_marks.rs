@@ -8,26 +8,37 @@ use plugin_host::{RuleKeeper, Rules};
 use super::script_commands::{calling, calling_in, calling_with, quietly, run_as_op, said};
 use super::*;
 
-fn short_key(number: u8) -> String {
+pub(super) fn short_key(number: u8) -> String {
     key_of(number).to_string()[..8].to_owned()
 }
 
 /// What a command says to the one who typed it; what the other is told is thrown away.
-fn command(rig: &mut Rig, client: &mut Client, other: &mut Client, line: &str) -> Vec<String> {
+pub(super) fn command(
+    rig: &mut Rig,
+    client: &mut Client,
+    other: &mut Client,
+    line: &str,
+) -> Vec<String> {
     let lines = said(rig, client, line);
     let _ = other.replies();
     lines
 }
 
 /// A command that says one thing.
-fn one(rig: &mut Rig, client: &mut Client, other: &mut Client, line: &str) -> String {
+pub(super) fn one(rig: &mut Rig, client: &mut Client, other: &mut Client, line: &str) -> String {
     let lines = command(rig, client, other, line);
     assert_eq!(lines.len(), 1, "{line}: {lines:?}");
     lines.into_iter().next().unwrap()
 }
 
 /// `owner` defines `name` with this source and shares it.
-fn share(rig: &mut Rig, owner: &mut Client, other: &mut Client, name: &str, source: &str) {
+pub(super) fn share(
+    rig: &mut Rig,
+    owner: &mut Client,
+    other: &mut Client,
+    name: &str,
+    source: &str,
+) {
     quietly(rig, owner, &format!(">{source}"));
     quietly(
         rig,
@@ -661,7 +672,7 @@ fn an_edit_by_anyone_but_the_owner_clears_the_mark() {
 
 #[test]
 fn deleting_a_function_takes_its_mark_and_its_remembered_calls_with_it() {
-    let kept = KeptMarks::default();
+    let kept = KeptPowers::default();
     let (mut rig, mut root, mut second) = calling_with(kept.rules_with(""));
     share(&mut rig, &mut root, &mut second, "warp_there", WARP);
     command(
@@ -702,14 +713,14 @@ fn deleting_a_function_takes_its_mark_and_its_remembered_calls_with_it() {
 
 /// What a program that runs a server is handed of the marks.
 #[derive(Clone, Default)]
-struct KeptMarks {
-    texts: Log,
-    notes: Log,
+pub(super) struct KeptPowers {
+    pub(super) texts: Log,
+    pub(super) notes: Log,
     /// Why the marks cannot be written, if they cannot.
     failure: Option<&'static str>,
 }
 
-impl RuleKeeper for KeptMarks {
+impl RuleKeeper for KeptPowers {
     fn keep(&mut self, _rules: &str) -> Result<(), String> {
         Ok(())
     }
@@ -718,7 +729,7 @@ impl RuleKeeper for KeptMarks {
         Ok(())
     }
 
-    fn keep_marks(&mut self, marks: &str) -> Result<(), String> {
+    fn keep_function_powers(&mut self, marks: &str) -> Result<(), String> {
         note(&self.texts, marks.to_owned());
         self.failure.map_or(Ok(()), |why| Err(why.to_owned()))
     }
@@ -728,15 +739,15 @@ impl RuleKeeper for KeptMarks {
     }
 }
 
-impl KeptMarks {
-    fn last(&self) -> String {
+impl KeptPowers {
+    pub(super) fn last(&self) -> String {
         lines(&self.texts).pop().expect("the marks were written")
     }
 
     /// The rules of a server that starts with these marks.
-    fn rules_with(&self, marks: &str) -> Rules {
+    pub(super) fn rules_with(&self, text: &str) -> Rules {
         Rules::none()
-            .with_marks(marks)
+            .with_function_powers(text)
             .unwrap()
             .kept_by(Box::new(self.clone()))
     }
@@ -744,7 +755,7 @@ impl KeptMarks {
 
 #[test]
 fn each_call_of_a_marked_function_is_noted_on_behalf_of_the_caller() {
-    let kept = KeptMarks::default();
+    let kept = KeptPowers::default();
     let (mut rig, mut root, mut second) = calling_with(kept.rules_with(""));
     share(&mut rig, &mut root, &mut second, "warp_there", WARP);
     for line in [
@@ -809,7 +820,7 @@ fn each_call_of_a_marked_function_is_noted_on_behalf_of_the_caller() {
 
 #[test]
 fn marks_are_kept_by_the_server_and_a_world_carries_none() {
-    let kept = KeptMarks::default();
+    let kept = KeptPowers::default();
     let (mut rig, mut root, mut second) = calling_with(kept.rules_with(""));
     share(&mut rig, &mut root, &mut second, "warp_there", WARP);
     command(
@@ -827,7 +838,7 @@ fn marks_are_kept_by_the_server_and_a_world_carries_none() {
     let marks = kept.last();
     drop((root, second));
     let restart = |rig: Rig, marks: &str| {
-        let kept = KeptMarks::default();
+        let kept = KeptPowers::default();
         let mut rig = calling_in(rig.server.into_world(), kept.rules_with(marks));
         let root = rig.join();
         let second = rig.join();
@@ -864,7 +875,7 @@ fn marks_are_kept_by_the_server_and_a_world_carries_none() {
         assert_eq!(
             lines(&noted.notes),
             [
-                "the mark of shared function warp_there is gone: the world has no function of that name with the source and the owner that were marked"
+                "what shared function warp_there was given by its owner is gone: the world has no function of that name with the source and the owner it was given to"
             ]
         );
         assert!(!noted.last().contains("warp_there"), "{}", noted.last());
@@ -874,15 +885,17 @@ fn marks_are_kept_by_the_server_and_a_world_carries_none() {
 
 #[test]
 fn a_line_of_the_marks_that_cannot_be_read_is_an_error_that_names_it() {
-    let error = Rules::none().with_marks("# marks\nnonsense\n").unwrap_err();
+    let error = Rules::none()
+        .with_function_powers("# marks\nnonsense\n")
+        .unwrap_err();
     assert!(error.contains("line 2"), "{error}");
 }
 
 #[test]
 fn a_mark_that_cannot_be_written_stands_until_the_server_stops_and_that_is_said() {
-    let kept = KeptMarks {
+    let kept = KeptPowers {
         failure: Some("the disk is full"),
-        ..KeptMarks::default()
+        ..KeptPowers::default()
     };
     let (mut rig, mut root, mut second) = calling_with(kept.rules_with(""));
     share(&mut rig, &mut root, &mut second, "warp_there", WARP);
@@ -893,11 +906,11 @@ fn a_mark_that_cannot_be_written_stands_until_the_server_stops_and_that_is_said(
             &mut second,
             "/shared_function mark warp_there warp"
         ),
-        "warp_there is marked: it runs with your power, for test:warp until the server stops, but the marks could not be written: the disk is full"
+        "warp_there is marked: it runs with your power, for test:warp until the server stops, but the marks and loans of functions could not be written: the disk is full"
     );
     assert_eq!(
         lines(&kept.notes),
-        ["the marks could not be written: the disk is full"]
+        ["the marks and loans of functions could not be written: the disk is full"]
     );
     command(
         &mut rig,

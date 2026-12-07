@@ -7,7 +7,7 @@ use line_language::{Call, CommandValue, Runner as HoleRunner, Sigil};
 use namespaced_id::NamespacedId;
 use protocol::{ClientId, Message, PlayerKey, Tick};
 use script_host::{
-    ErrorKind, KeptSession, ObjectId, ScriptCall, ScriptError, ScriptValue, ScriptWorld,
+    ErrorKind, KeptSession, KeptValue, ObjectId, ScriptCall, ScriptError, ScriptValue, ScriptWorld,
 };
 use server::{Audience, GameLogic, ServerWorld};
 use voxel_grid::ChannelIndex;
@@ -38,6 +38,7 @@ use crate::script_functions;
 use crate::script_sharing;
 use crate::scripts::{self, Owner, ServerView, Unread};
 use crate::shared_command::{self, FUNCTION_COMMAND, SHARED_COMMAND};
+use crate::shared_store::{Refused, Verb};
 use crate::spec::Phase;
 
 /// The most events delivered in one tick. A plugin whose handlers send events that make the same
@@ -114,19 +115,22 @@ impl PluginHost {
         self
     }
 
-    /// The same, with these rules and the marks of shared functions that come with them. Without them there are none, and
-    /// what is changed lasts as long as the server. A mark of a function the world does not have as it was marked is
-    /// dropped.
+    /// The same, with these rules and the marks and loans of shared functions that come with them. Without them there are
+    /// none, and what is changed lasts as long as the server. What was given to a function the world does not have as it
+    /// was then is dropped, and so is a loan of a variable it does not have.
     pub fn with_rules(mut self, rules: Rules) -> Self {
         self.queue.permissions.set_rules(rules);
-        // (a world whose functions cannot be read says nothing of which are there: the marks are left as they are)
-        let functions = &self.queue.scripts.functions;
-        if functions.usable().is_ok() {
-            self.queue.permissions.drop_marks(|name, mark| {
-                functions
-                    .get(name)
-                    .is_ok_and(|item| item.owner == mark.owner && item.payload.0 == mark.source)
-            });
+        // (a world whose functions or variables cannot be read says nothing of which are there: what is written stays)
+        let (functions, variables) = (&self.queue.scripts.functions, &self.queue.scripts.shared);
+        if functions.usable().is_ok() && variables.usable().is_ok() {
+            self.queue.permissions.drop_function_powers(
+                |name, powers| {
+                    functions.get(name).is_ok_and(|item| {
+                        item.owner == powers.owner && item.payload.0 == powers.source
+                    })
+                },
+                |variable, serial| variables.the_one(variable, serial).is_ok(),
+            );
         }
         self
     }
@@ -451,13 +455,22 @@ impl CommandRunner<'_> {
                     now,
                 )
                 .map_err(Fault::not_permitted)?;
-            let replies = shared_command::run(
+            let mut replies = shared_command::run(
                 &mut queue.scripts.shared,
                 &queue.permissions,
                 &caller.actor,
                 &arguments,
                 world,
             )?;
+            if subcommand == ["rules"] {
+                replies.extend(shared_command::loans_of_variable(
+                    &queue.scripts.functions,
+                    &queue.scripts.shared,
+                    &queue.permissions,
+                    arguments.word(0),
+                    now,
+                ));
+            }
             for reply in replies {
                 caller.tell(world, &reply);
             }
@@ -691,17 +704,25 @@ impl RunningCode<'_, '_> {
         )
     }
 
-    /// A call of `server.shared_variables` or of a variable it gave, as the one the script runs as.
+    /// A call of `server.shared_variables` or of a variable it gave, as the one the script runs as, with what the shared
+    /// function it is in was lent.
     fn shared_variables(&mut self, call: &ScriptCall) -> Result<ScriptValue, ScriptError> {
+        if call.function == script_sharing::MAY {
+            return self.variable_may(call);
+        }
         let now = self.runner.world.world_tick();
         let caller = &self.runner.caller;
         let queue = &mut *self.runner.queue;
         let permissions = &mut queue.permissions;
         let asker = shared_command::asker(permissions, &caller.actor);
+        let lent = caller
+            .acting
+            .last()
+            .and_then(|function| function.lent(permissions));
         let world = &*self.runner.world;
-        script_sharing::answer(
+        let answered = script_sharing::answer(
             &mut queue.scripts.shared,
-            &asker,
+            (&asker, lent.as_ref()),
             call,
             now,
             || {
@@ -723,7 +744,85 @@ impl RunningCode<'_, '_> {
                     })
             },
             &|owner| scripts::owner_handle(owner, world),
-        )
+        );
+        if call.function == script_sharing::DELETE
+            && answered.is_ok()
+            && let Some(ScriptValue::Data(KeptValue::Text(name))) = call.arguments.first()
+        {
+            let lost = queue
+                .permissions
+                .lose_loans_of(now, &self.runner.caller.actor, name);
+            if let Err(ending) = lost {
+                let said = format!("the loans of {name} are gone{ending}");
+                self.runner.caller.tell(self.runner.world, &said);
+            }
+        }
+        answered
+    }
+
+    /// `variable.may(player, verb)`: whether a player's own grants let them, with nothing that any function was lent. One
+    /// may always ask it of oneself; of another it is for those who may look at who holds what on the variable.
+    fn variable_may(&mut self, call: &ScriptCall) -> Result<ScriptValue, ScriptError> {
+        let wrong = || {
+            ScriptError::new(
+                ErrorKind::Type,
+                "may() takes a player and a verb, as 'write'",
+            )
+        };
+        let [
+            ScriptValue::Data(KeptValue::Text(name)),
+            ScriptValue::Data(KeptValue::Integer(serial)),
+            ScriptValue::Data(player),
+            ScriptValue::Data(KeptValue::Text(verb)),
+        ] = call.arguments.as_slice()
+        else {
+            return Err(wrong());
+        };
+        let serial = u64::try_from(*serial).map_err(|_| wrong())?;
+        let player = scripts::player_of_reference(player).ok_or_else(wrong)?;
+        let now = self.runner.world.world_tick();
+        let permissions = &self.runner.queue.permissions;
+        let store = &self.runner.queue.scripts.shared;
+        let refused = |why: Refused| ScriptError::new(why.kind(), why.to_string());
+        store.usable().map_err(refused)?;
+        let variable = store.the_one(name, serial).map_err(refused)?;
+        let verb = Verb::from_name(verb)
+            .filter(|verb| Verb::OF_A_VARIABLE.contains(verb))
+            .ok_or_else(|| {
+                ScriptError::new(
+                    ErrorKind::Value,
+                    format!("a shared variable has no verb {verb}: it has read, write, share"),
+                )
+            })?;
+        let of_oneself = match player {
+            Thing::Player(key) => self.me == Some(key),
+            Thing::Console => self.me.is_none(),
+            _ => false,
+        };
+        let asker = shared_command::asker(permissions, &self.runner.caller.actor);
+        if !of_oneself && !variable.is_known_to(&asker, now) {
+            return Err(refused(Refused::MayNot {
+                name: name.clone(),
+                doing: "look at",
+                owner: variable.owner,
+                taken: None,
+            }));
+        }
+        let may = match player {
+            Thing::Console => true,
+            Thing::Player(key) => {
+                let them = shared_command::asker_of(permissions, Owner::Player(key));
+                store.may(&them, name, serial, verb, now)
+            }
+            _ => store.granted_to_any_of(
+                &permissions.ownerless_block_groups(),
+                name,
+                serial,
+                verb,
+                now,
+            ),
+        };
+        Ok(ScriptValue::Boolean(may))
     }
 
     /// `player.may(command)`: whether a player may use a command, as the rules stand now. One may always ask it of oneself;

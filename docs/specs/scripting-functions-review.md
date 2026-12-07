@@ -1,6 +1,6 @@
 # Functions review: shared functions, marked functions, and what they are called
 
-**Status: F1 to F14 approved by the owner on 2026-12-07. Shared functions and marks (with `call_as_owner`, the log and the server file of marks) are built (2026-12-07); loans, `variable.may`, `.marked` and the continuation prompt are not.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7. The owner's answers of 2026-12-06 changed the plan (below), and **the three things they asked for first are built** (`me`, references, handles as arguments); the fourteen questions are put again.
+**Status: F1 to F14 approved by the owner on 2026-12-07. Shared functions, marks (with `call_as_owner` and the log), loans, `variable.may` and the server file of them are built (2026-12-07); `.marked` and the continuation prompt are not.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7. The owner's answers of 2026-12-06 changed the plan (below), and **the three things they asked for first are built** (`me`, references, handles as arguments); the fourteen questions are put again.
 
 ## Answers (the owner, 2026-12-06 and 2026-12-07)
 
@@ -162,7 +162,7 @@ A function that checks anything is cramped in one line of simple statements. The
 2. **Done (2026-12-07):** who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. See "As built (phase 7, step 5)" in `scripting-spec.md`.
 3. **Done (2026-12-07):** the script host runs a kept definition with arguments in a new session (`RunSettings::inputs`, a run handed values by name), paid from the caller's line in the way below.
 4. **Done (2026-12-07):** the store (one store for variables and functions now), `server.shared_functions`, `/shared_function` with `call`, `grant`, `revoke`, `list`, `rules` and `why`: unmarked functions. See "As built (phase 7, step 4)" in `scripting-spec.md`.
-5. **Done (2026-12-07):** marks and the log. **Not built:** loans, `variable.may`.
+5. **Done (2026-12-07):** marks and the log, then loans and `variable.may` ("As built (phase 7, step 6)").
 
 ## Not checked
 

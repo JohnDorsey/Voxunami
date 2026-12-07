@@ -12,8 +12,9 @@ use line_language::CommandValue;
 use protocol::{ClientId, PlayerKey};
 use rand_core::{OsRng, RngCore};
 use script_host::{
-    ErrorKind, FailureKind, KeptSession, ObjectId, Returned, RunSettings, ScriptCall, ScriptClass,
-    ScriptEngine, ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue, ScriptWorld,
+    ErrorKind, FailureKind, KeptSession, KeptValue, ObjectId, Returned, RunSettings, ScriptCall,
+    ScriptClass, ScriptEngine, ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue,
+    ScriptWorld,
 };
 use server::ServerWorld;
 use voxel_space::{GridId, LevelIndex};
@@ -242,6 +243,29 @@ pub(crate) fn owner_handle(owner: Owner, world: &ServerWorld) -> ScriptValue {
         },
         world,
     )
+}
+
+/// The player a handle that arrived as data stands for: a player (who need not be here), the console, or a block with no
+/// owner. `None` for anything else.
+pub(crate) fn player_of_reference(value: &KeptValue) -> Option<Thing> {
+    let KeptValue::Reference(reference) = value else {
+        return None;
+    };
+    if reference.class_id != PLAYER_CLASS {
+        return None;
+    }
+    let id = ObjectId(reference.id);
+    match id {
+        CONSOLE_ID => Some(Thing::Console),
+        OWNERLESS_BLOCK_ID => Some(Thing::OwnerlessBlock),
+        _ => reference.carries.iter().find_map(|(name, carried)| {
+            let KeptValue::Text(key) = carried else {
+                return None;
+            };
+            let key: PlayerKey = key.parse().ok()?;
+            (name == "key" && player_id(&key) == id).then_some(Thing::Player(key))
+        }),
+    }
 }
 
 fn handle(thing: Thing, world: &ServerWorld) -> ScriptValue {

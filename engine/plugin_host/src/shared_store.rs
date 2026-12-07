@@ -37,6 +37,8 @@ pub(crate) enum Verb {
 impl Verb {
     /// What a shared variable has.
     pub(crate) const OF_A_VARIABLE: [Self; 3] = [Self::Read, Self::Write, Self::Share];
+    /// What of a shared variable a function may be lent.
+    pub(crate) const LENT: [Self; 2] = [Self::Read, Self::Write];
     /// What a shared function has.
     pub(crate) const OF_A_FUNCTION: [Self; 4] =
         [Self::Call, Self::CallAsOwner, Self::Write, Self::Share];
@@ -538,6 +540,42 @@ impl<P: Payload> SharedStore<P> {
     pub(crate) fn may(&self, asker: &Asker, name: &str, serial: u64, verb: Verb, now: u64) -> bool {
         self.the_one(name, serial)
             .is_ok_and(|item| item.held(asker, verb, now).is_some())
+    }
+
+    /// Whether `asker` could hand `verb` of the thing on at `now`: they own it, may do anything, or hold `share` and the
+    /// verb itself.
+    pub(crate) fn may_pass_on(
+        &self,
+        asker: &Asker,
+        name: &str,
+        serial: u64,
+        verb: Verb,
+        now: u64,
+    ) -> bool {
+        self.the_one(name, serial)
+            .is_ok_and(|item| item.may_hand_on(asker, verb, Lasting::Until(now), now))
+    }
+
+    /// Whether `verb` of the thing is granted at `now` to everyone or to one of these groups: what one who is nobody in
+    /// particular holds by being in them.
+    pub(crate) fn granted_to_any_of(
+        &self,
+        groups: &BTreeSet<String>,
+        name: &str,
+        serial: u64,
+        verb: Verb,
+        now: u64,
+    ) -> bool {
+        self.the_one(name, serial).is_ok_and(|item| {
+            item.entries.iter().any(|((subject, of), entry)| {
+                let about_them = match subject {
+                    Subject::Everyone => true,
+                    Subject::Group(group) => groups.contains(group),
+                    Subject::Player(_) => false,
+                };
+                *of == verb && about_them && entry.holds(now)
+            })
+        })
     }
 
     /// What a thing holds, for one who holds `verb` of it.

@@ -7,8 +7,8 @@
 //! anyone's, a ban is only ever root's, and so on: [`Permissions::judge`]).
 //!
 //! Which keys are root and which are ops, and the rules, are for the program that runs the server to say ([`Roots`], [`Ops`],
-//! [`Rules`]) and to keep ([`ListKeeper`], [`RuleKeeper`]). The marks of shared functions, which give a function its owner's
-//! power ([`crate::marks`]), are kept with the rules. None of it is part of the world: a world that someone else made says
+//! [`Rules`]) and to keep ([`ListKeeper`], [`RuleKeeper`]). What shared functions have been given of their owners' power
+//! ([`crate::function_powers`]) is kept with the rules. None of it is part of the world: a world that someone else made says
 //! nothing of who may do what with the server that runs it. The times at which rules end are times of the world
 //! (`ServerWorld::world_tick`), which goes on across a restart and stands still while no server runs.
 
@@ -18,7 +18,7 @@ use std::fmt;
 use protocol::{Nickname, PlayerKey, Tick};
 
 use crate::command::{Asked, DefaultAccess};
-use crate::marks::{MarkedCall, Marks};
+use crate::function_powers::{FunctionPowers, MarkedCall, Powers};
 use crate::rules::{Cited, Judgement, OPS, RuleBook, Subject, Who};
 use crate::scripts::Owner;
 
@@ -172,8 +172,9 @@ pub trait RuleKeeper: Send {
     /// One more line of the log, which only ever grows.
     fn record(&mut self, line: &str) -> Result<(), String>;
 
-    /// The marks of shared functions changed; this is the whole text of them. The error is why they could not be kept.
-    fn keep_marks(&mut self, marks: &str) -> Result<(), String>;
+    /// What shared functions were given by their owners, their marks and loans, changed; this is the whole text of it. The
+    /// error is why it could not be kept.
+    fn keep_function_powers(&mut self, text: &str) -> Result<(), String>;
 
     /// Something for the server's console.
     fn note(&mut self, line: &str);
@@ -308,7 +309,7 @@ impl LogEntry {
 pub struct Rules {
     book: RuleBook,
     log: VecDeque<LogEntry>,
-    marks: Marks,
+    function_powers: FunctionPowers,
     keeper: Option<Box<dyn RuleKeeper>>,
 }
 
@@ -336,15 +337,15 @@ impl Rules {
         Ok(Self {
             book: RuleBook::read(rules)?,
             log: entries,
-            marks: Marks::default(),
+            function_powers: FunctionPowers::default(),
             keeper: None,
         })
     }
 
-    /// With the marks of shared functions of the text a [`RuleKeeper`] was given. A line that cannot be read is an error
-    /// that names it.
-    pub fn with_marks(mut self, marks: &str) -> Result<Self, String> {
-        self.marks = Marks::read(marks)?;
+    /// With what shared functions were given, from the text a [`RuleKeeper`] was given. A line that cannot be read is an
+    /// error that names it.
+    pub fn with_function_powers(mut self, text: &str) -> Result<Self, String> {
+        self.function_powers = FunctionPowers::read(text)?;
         Ok(self)
     }
 
@@ -461,12 +462,17 @@ impl Permissions {
         self.is_root_key(key) || self.judge(&self.who(key), asked, now).allowed
     }
 
+    /// The groups a block with no owner is in: the ops.
+    pub(crate) fn ownerless_block_groups(&self) -> BTreeSet<String> {
+        BTreeSet::from([OPS.to_owned()])
+    }
+
     /// Whether a block with no owner may use what is asked about: what any op may, by the rules about the group of ops
     /// (`scripting-spec.md` 6.3: it runs as `server block`, with the power of the `op` group and no identity).
     pub(crate) fn ownerless_block_may(&self, asked: &Asked, now: u64) -> bool {
         let who = Who {
             key: None,
-            groups: BTreeSet::from([OPS.to_owned()]),
+            groups: self.ownerless_block_groups(),
         };
         self.judge(&who, asked, now).allowed
     }
@@ -605,72 +611,109 @@ impl Permissions {
         (decision.rule == Rule::Banned).then(|| decision.reason_for_the_refused())
     }
 
-    pub(crate) fn marks(&self) -> &Marks {
-        &self.rules.marks
+    pub(crate) fn function_powers(&self) -> &FunctionPowers {
+        &self.rules.function_powers
     }
 
-    /// Makes a change to the marks and has them kept. The error is how to end the sentence that says what was done.
-    fn write_marks(&mut self) -> Result<(), String> {
+    fn write_function_powers(&mut self) -> Result<(), String> {
         let Some(keeper) = &mut self.rules.keeper else {
             return Ok(());
         };
         keeper
-            .keep_marks(&self.rules.marks.to_text())
+            .keep_function_powers(&self.rules.function_powers.to_text())
             .map_err(|error| {
-                keeper.note(&format!("the marks could not be written: {error}"));
-                format!(" until the server stops, but the marks could not be written: {error}")
+                keeper.note(&format!(
+                    "the marks and loans of functions could not be written: {error}"
+                ));
+                format!(
+                    " until the server stops, but the marks and loans of functions could not be written: {error}"
+                )
             })
     }
 
-    /// A change somebody makes to the marks: kept, and recorded in the log of who may do what.
-    pub(crate) fn change_marks(
+    /// A change somebody makes to what functions were given: kept, and recorded in the log of who may do what. The error
+    /// is how to end the sentence that says what was done.
+    pub(crate) fn change_function_powers(
         &mut self,
         now: u64,
         actor: &Actor,
         change: &str,
-        edit: impl FnOnce(&mut Marks),
+        edit: impl FnOnce(&mut FunctionPowers),
     ) -> Result<(), String> {
-        edit(&mut self.rules.marks);
-        let kept = self.write_marks();
+        edit(&mut self.rules.function_powers);
+        let kept = self.write_function_powers();
         let recorded = self.record(now, actor, change);
         kept.and(recorded)
     }
 
-    /// The function of this name is not the one a mark was given for any more (`why`): its mark goes, if it has one.
-    pub(crate) fn lose_mark(
+    /// The function of this name is not the one anything was given to any more (`why`): what it has goes, if it has any.
+    pub(crate) fn lose_function_powers(
         &mut self,
         now: u64,
         actor: &Actor,
         function: &str,
         why: &str,
     ) -> Result<(), String> {
-        if !self.rules.marks.has_one(function) {
+        if !self.rules.function_powers.has_any(function) {
             return Ok(());
         }
-        let change = format!("the mark of shared function {function} is gone: {why}");
-        self.change_marks(now, actor, &change, |marks| {
-            marks.remove(function);
+        let change = format!("shared function {function} lost its mark and loans: {why}");
+        self.change_function_powers(now, actor, &change, |powers| powers.lose(function))
+    }
+
+    /// A shared variable is deleted: the loans of it go with it.
+    pub(crate) fn lose_loans_of(
+        &mut self,
+        now: u64,
+        actor: &Actor,
+        variable: &str,
+    ) -> Result<(), String> {
+        let lent = self
+            .rules
+            .function_powers
+            .all()
+            .any(|(_, powers)| powers.loans.iter().any(|loan| loan.variable == variable));
+        if !lent {
+            return Ok(());
+        }
+        let change = format!("the loans of shared variable {variable} are gone: it was deleted");
+        self.change_function_powers(now, actor, &change, |powers| {
+            powers.forget_variable(variable);
         })
     }
 
     /// The calls remembered under this name are of a function that is not there any more.
     pub(crate) fn forget_calls(&mut self, function: &str) {
-        self.rules.marks.forget_calls(function);
+        self.rules.function_powers.forget_calls(function);
     }
 
-    /// Drops the marks that `stands` does not, which a server does when it starts, and says so on its console.
-    pub(crate) fn drop_marks(&mut self, stands: impl Fn(&str, &crate::marks::Mark) -> bool) {
-        let gone = self.rules.marks.keep_only(stands);
-        if gone.is_empty() {
+    /// Drops what was given to functions that `stands` does not, and loans of variables that are not there, which a server
+    /// does when it starts, and says so on its console.
+    pub(crate) fn drop_function_powers(
+        &mut self,
+        stands: impl Fn(&str, &Powers) -> bool,
+        variable_is_there: impl Fn(&str, u64) -> bool,
+    ) {
+        let (gone, loans) = self
+            .rules
+            .function_powers
+            .keep_only(stands, variable_is_there);
+        if gone.is_empty() && loans.is_empty() {
             return;
         }
         for name in &gone {
             self.note_rules(&format!(
-                "the mark of shared function {name} is gone: the world has no function of that name with the source and the owner that were marked"
+                "what shared function {name} was given by its owner is gone: the world has no function of that name with \
+                 the source and the owner it was given to"
+            ));
+        }
+        for (function, variable) in &loans {
+            self.note_rules(&format!(
+                "the loan of {variable} to shared function {function} is gone: the world has no such variable"
             ));
         }
         // (a failure was noted by the writing)
-        let _ = self.write_marks();
+        let _ = self.write_function_powers();
     }
 
     /// A marked function is called: said on the server's console, and remembered for its owner to see.
@@ -682,7 +725,7 @@ impl Permissions {
         self.note_rules(&format!(
             "function {function} of {owner} on behalf of {actor}"
         ));
-        self.rules.marks.remember(MarkedCall {
+        self.rules.function_powers.remember(MarkedCall {
             function: function.to_owned(),
             when: now,
             caller: actor.to_string(),

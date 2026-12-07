@@ -8,7 +8,8 @@ _NOT_ITS_VALUE = 'a shared variable is not its value: get() reads it'
 
 class SharedVariable:
     """A variable the server keeps for scripts to share: get() reads it, set(value) writes it, change(function) writes
-    what the function makes of it."""
+    what the function makes of it, and may(player, verb) says whether a player's own grants let them 'read', 'write' or
+    'share' it."""
 
     def __init__(self, name, serial, owner):
         self.name = name
@@ -28,6 +29,9 @@ class SharedVariable:
 
     def delete(self):
         _shared_delete(self.name, self._serial)
+
+    def may(self, player, verb):
+        return _shared_may(self.name, self._serial, player, verb)
 
     def __repr__(self):
         return 'SharedVariable(' + repr(self.name) + ')'
