@@ -718,6 +718,50 @@ fn what_stands_on_a_planet_is_on_that_planet() {
 }
 
 #[test]
+fn a_planet_lists_the_ships_near_it_as_a_ship_names_its_planet() {
+    let (mut rig, mut root, mut second) = reading();
+    run(&mut rig, &mut root, "/make planet 400");
+    run(&mut rig, &mut root, "/make ship 410");
+    run(&mut rig, &mut root, "/make ship 900");
+    run(&mut rig, &mut root, ">planet = server.planets.by_number(0)");
+    // the near ship is the planet's, the far one is nobody's
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">planet.ships == [server.ships.by_number(1)]"
+        ),
+        "True"
+    );
+    // each way is the other's: a ship names the planet that lists it, a planet lists the ships that name it
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">all(ship in ship.planet.ships for ship in server.ships.get_all() if ship.planet)"
+        ),
+        "True"
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut root,
+            ">all(ship.planet == planet for planet in server.planets.get_all() for ship in planet.ships)"
+        ),
+        "True"
+    );
+    // a ship is another's business, as a level's list of them says: one who may not observe others sees only their own
+    assert_eq!(
+        one(&mut rig, &mut second, ">server.planets.by_number(0).ships"),
+        "[]"
+    );
+    assert_eq!(
+        one(&mut rig, &mut second, ">len(server.planets.get_all())"),
+        "1"
+    );
+}
+
+#[test]
 fn what_is_near_a_planet_has_its_place_in_the_planets_own_coordinates_which_turn_with_it() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make planet 400");

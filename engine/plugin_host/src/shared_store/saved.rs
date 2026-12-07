@@ -1,29 +1,29 @@
-//! The shared variables in a world file: the section `engine:shared_variables`
+//! The shared things of one kind in a world file: the section `engine:shared_variables` or `engine:shared_functions`
 //! (`docs/reference/world-file-format.md`). A section this build cannot read is left in the file as it is, and nothing is
 //! shared while the server runs.
 
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use namespaced_id::NamespacedId;
 use protocol::PlayerKey;
-use script_host::KeptValue;
 use world_storage::Section;
 
-use super::{Entry, SharedVariables, TakenAway, Variable, Verb, is_a_name};
+use super::{Entry, Item, Payload, SharedStore, TakenAway, Verb, is_a_name};
 use crate::rules::Subject;
 use crate::scripts::Owner;
 
 const SECTION_VERSION: u32 = 1;
 
-fn section_identifier() -> NamespacedId {
-    "engine:shared_variables"
+fn section_identifier<P: Payload>() -> NamespacedId {
+    P::KIND
+        .section
         .parse()
         .expect("the identifier is well formed")
 }
 
-impl SharedVariables {
+impl<P: Payload> SharedStore<P> {
     /// What a world's sections hold.
     pub(crate) fn load(sections: &[Section]) -> Self {
-        let identifier = section_identifier();
+        let identifier = section_identifier::<P>();
         let Some(section) = sections
             .iter()
             .find(|section| section.identifier == identifier)
@@ -52,7 +52,7 @@ impl SharedVariables {
             return None;
         }
         Some(Section {
-            identifier: section_identifier(),
+            identifier: section_identifier::<P>(),
             version: SECTION_VERSION,
             payload: write(self),
         })
@@ -75,15 +75,15 @@ fn read_key(reader: &mut ByteReader<'_>) -> Result<PlayerKey, DecodeError> {
     Ok(PlayerKey::new(key))
 }
 
-fn write(store: &SharedVariables) -> Vec<u8> {
+fn write<P: Payload>(store: &SharedStore<P>) -> Vec<u8> {
     let mut writer = ByteWriter::new();
     writer.write_varint(store.last_serial);
-    writer.write_varint(store.variables.len() as u64);
-    for (name, variable) in &store.variables {
+    writer.write_varint(store.items.len() as u64);
+    for (name, variable) in &store.items {
         writer.write_string(name);
         writer.write_varint(variable.serial);
         write_owner(&mut writer, variable.owner);
-        variable.value.write(&mut writer);
+        variable.payload.write(&mut writer);
         writer.write_varint(variable.entries.len() as u64);
         for ((subject, verb), entry) in &variable.entries {
             match subject {
@@ -101,6 +101,8 @@ fn write(store: &SharedVariables) -> Vec<u8> {
                 Verb::Read => 0,
                 Verb::Write => 1,
                 Verb::Share => 2,
+                Verb::Call => 3,
+                Verb::CallAsOwner => 4,
             });
             match entry {
                 Entry::Granted { until: None } => writer.write_u8(0),
@@ -119,38 +121,34 @@ fn write(store: &SharedVariables) -> Vec<u8> {
     writer.into_bytes()
 }
 
-fn read(payload: &[u8]) -> Result<SharedVariables, DecodeError> {
+fn read<P: Payload>(payload: &[u8]) -> Result<SharedStore<P>, DecodeError> {
     let mut reader = ByteReader::new(payload);
-    let mut store = SharedVariables {
+    let mut store = SharedStore::<P> {
         last_serial: reader.read_varint()?,
-        ..SharedVariables::default()
+        ..SharedStore::default()
     };
     let count = reader.read_count(4)?;
     for _ in 0..count {
         let name = reader.read_string()?.to_owned();
         if !is_a_name(&name) {
-            return Err(DecodeError::Invalid("a shared variable of no proper name"));
+            return Err(DecodeError::Invalid("a shared thing of no proper name"));
         }
         let serial = reader.read_varint()?;
         if serial > store.last_serial {
-            return Err(DecodeError::Invalid(
-                "a shared variable newer than the newest",
-            ));
+            return Err(DecodeError::Invalid("a shared thing newer than the newest"));
         }
         let owner = match reader.read_u8()? {
             0 => Owner::Console,
             1 => Owner::Player(read_key(&mut reader)?),
             _ => {
-                return Err(DecodeError::Invalid(
-                    "an unknown owner of a shared variable",
-                ));
+                return Err(DecodeError::Invalid("an unknown owner of a shared thing"));
             }
         };
-        let value = KeptValue::read(&mut reader)?;
-        let mut variable = Variable {
+        let payload = P::read(&mut reader)?;
+        let mut variable = Item {
             serial,
             owner,
-            value,
+            payload,
             entries: Default::default(),
         };
         let entries = reader.read_count(3)?;
@@ -165,8 +163,15 @@ fn read(payload: &[u8]) -> Result<SharedVariables, DecodeError> {
                 0 => Verb::Read,
                 1 => Verb::Write,
                 2 => Verb::Share,
+                3 => Verb::Call,
+                4 => Verb::CallAsOwner,
                 _ => return Err(DecodeError::Invalid("an unknown verb of a grant")),
             };
+            if !P::KIND.verbs.contains(&verb) {
+                return Err(DecodeError::Invalid(
+                    "a verb of a grant this kind does not have",
+                ));
+            }
             let entry = match reader.read_u8()? {
                 0 => Entry::Granted { until: None },
                 1 => Entry::Granted {
@@ -182,8 +187,8 @@ fn read(payload: &[u8]) -> Result<SharedVariables, DecodeError> {
                 return Err(DecodeError::Invalid("one grant written twice"));
             }
         }
-        if store.variables.insert(name, variable).is_some() {
-            return Err(DecodeError::Invalid("two shared variables of one name"));
+        if store.items.insert(name, variable).is_some() {
+            return Err(DecodeError::Invalid("two shared things of one name"));
         }
     }
     reader.finish()?;
@@ -192,7 +197,10 @@ fn read(payload: &[u8]) -> Result<SharedVariables, DecodeError> {
 
 #[cfg(test)]
 mod tests {
+    use script_host::KeptValue;
+
     use super::*;
+    use crate::shared_variables::SharedVariables;
 
     #[test]
     fn what_is_written_is_read_back_and_a_cut_or_longer_one_is_refused() {
@@ -229,8 +237,8 @@ mod tests {
         assert!(next > gone, "{next} {gone}");
         assert!(serial < gone);
         for length in 0..bytes.len() {
-            assert!(read(&bytes[..length]).is_err(), "{length}");
+            assert!(read::<KeptValue>(&bytes[..length]).is_err(), "{length}");
         }
-        assert!(read(&[bytes.clone(), vec![0]].concat()).is_err());
+        assert!(read::<KeptValue>(&[bytes.clone(), vec![0]].concat()).is_err());
     }
 }

@@ -73,8 +73,9 @@ fn variables_their_values_and_grants_are_there_after_the_server_stops() {
         rules
     );
     assert_eq!(
-        rig.server
-            .run_console_command(">server.shared_variables.get_by_name('log').owner_key is None"),
+        rig.server.run_console_command(
+            ">server.shared_variables.get_by_name('log').owner == CONSOLE_PLAYER"
+        ),
         ["True"]
     );
 }
@@ -98,12 +99,91 @@ fn a_session_that_holds_a_shared_variable_still_holds_it_after_signing_off() {
     let mut root = sign_on(&mut rig, 1);
     // nothing is said to have been lost
     assert_eq!(run(&mut rig, &mut root, ">score.get()"), ["5"]);
+    // its owner is the player they are, asked of the game now (it is not asked of the game while the record is put back)
+    assert_eq!(
+        run(&mut rig, &mut root, ">score.owner == get_calling_player()"),
+        ["True"]
+    );
+    assert_eq!(
+        run(&mut rig, &mut root, ">score.owner.nickname"),
+        run(&mut rig, &mut root, ">get_calling_player().nickname")
+    );
     assert_eq!(
         run(
             &mut rig,
             &mut root,
             ">all_of_them.get_by_name('score') == score"
         ),
+        ["True"]
+    );
+}
+
+#[test]
+fn the_owner_of_a_variable_is_a_player_whether_or_not_they_are_here_and_after_a_restart() {
+    let mut rig = fresh();
+    let mut root = sign_on(&mut rig, 1);
+    let mut second = sign_on(&mut rig, 2);
+    run(
+        &mut rig,
+        &mut root,
+        "/perm grant everyone engine:script.run",
+    );
+    let _ = second.replies();
+    quietly(
+        &mut rig,
+        &mut second,
+        ">theirs = server.shared_variables.create('theirs', 1)",
+    );
+    let key = run(&mut rig, &mut second, ">get_calling_player().key");
+    quietly(
+        &mut rig,
+        &mut root,
+        ">held = server.shared_variables.get_by_name('theirs')",
+    );
+    assert_eq!(
+        run(&mut rig, &mut root, ">held.owner.key"),
+        key,
+        "while the owner is here"
+    );
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">held.owner == server.players.by_nickname('player_2')"
+        ),
+        ["True"]
+    );
+    sign_off(&mut rig, second);
+    sign_off(&mut rig, root);
+    let mut rig = restarted(rig);
+    let mut root = sign_on(&mut rig, 1);
+    // the owner is away: their key is still known, and what is asked of them says they are not here
+    assert_eq!(run(&mut rig, &mut root, ">held.owner.key"), key);
+    assert_eq!(
+        run(&mut rig, &mut root, ">held.owner.nickname"),
+        ["LookupError: that player is not here"]
+    );
+    let mut second = sign_on(&mut rig, 2);
+    let _ = second.replies();
+    assert_eq!(
+        run(
+            &mut rig,
+            &mut root,
+            ">held.owner == server.players.by_nickname('player_2')"
+        ),
+        ["True"]
+    );
+}
+
+#[test]
+fn the_variable_the_console_made_and_held_has_the_console_as_its_owner_after_a_restart() {
+    let mut rig = fresh();
+    rig.server
+        .run_console_command(">held = server.shared_variables.create('held', 1)");
+    let mut rig = restarted(rig);
+    assert_eq!(
+        rig.server
+            .run_console_command(">held.owner == CONSOLE_PLAYER"),
         ["True"]
     );
 }

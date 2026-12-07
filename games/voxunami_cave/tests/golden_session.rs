@@ -414,8 +414,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// `/perm` (2026-11-29, scripting phase 4a): the player of this session is root, being in the process, so the list of commands in the reply to `/nonsense` names `/perm [group]`, `, ` and 13 bytes, 15 in all, 7,222,992 to 7,223,007, as predicted. The saved world's hash did not move (a world with no op saves nothing of permissions).
 /// Rules (2026-11-30, scripting phase 4b): that entry names ten more subcommands, `|grant|deny|revoke|ban|unban|why|what|who|rules|log`, 51 bytes, 7,223,007 to 7,223,058, as predicted; with those 51 taken out of the reply again the old hashes came back. The saved world's hash did not move (rules are the server's, not the world's).
 /// `/shared_variable` (2026-12-03, scripting phase 6): the list of commands in the reply to `/nonsense` names it and its subcommands, `, /shared_variable grant|revoke|list|rules|why`, 46 bytes, 7,223,058 to 7,223,104, as counted. **Control:** with the command left out of the list (that one line), this test and `play.rs` passed with the old numbers. The saved world's hash did not move (no shared variable is made). Windows only.
+/// `/shared_function` (2026-12-07, scripting phase 7): the list of commands in the reply to `/nonsense` names it and its subcommands, `, /shared_function call|grant|revoke|list|rules|why`, 51 bytes, 7,223,104 to 7,223,155, as predicted from the string (2 + 16 + 1 + 32). The stream's hash moved to 15_566_521_966_114_396_544; the saved world's did not (no function is made, so no section is written). **Control, run:** with the command left out of the list (that one line), this test passed with the old numbers, to the digit. Windows only.
 const PINNED: (u64, usize, u64) = (
-    16_933_509_186_098_749_568,
-    7_223_104,
+    15_566_521_966_114_396_544,
+    7_223_155,
     10_072_587_723_607_525_272,
 );

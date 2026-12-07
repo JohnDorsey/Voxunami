@@ -85,7 +85,7 @@ fn plugin_to_call() -> Box<dyn Plugin> {
 }
 
 /// Root (`player`) and `player_2`, who has been allowed to run code.
-fn calling() -> (Rig, Client, Client) {
+pub(super) fn calling() -> (Rig, Client, Client) {
     let game = game();
     let world = sample_world(&game);
     let host = PluginHost::new(vec![plugin_to_call()], &world)
@@ -124,12 +124,12 @@ fn calling() -> (Rig, Client, Client) {
     (rig, root, second)
 }
 
-fn said(rig: &mut Rig, client: &mut Client, line: &str) -> Vec<String> {
+pub(super) fn said(rig: &mut Rig, client: &mut Client, line: &str) -> Vec<String> {
     say(rig, client, line)
 }
 
 /// A line that must say nothing.
-fn quietly(rig: &mut Rig, client: &mut Client, line: &str) {
+pub(super) fn quietly(rig: &mut Rig, client: &mut Client, line: &str) {
     assert_eq!(said(rig, client, line), Vec::<String>::new(), "{line}");
 }
 
@@ -368,7 +368,7 @@ fn the_permission_check_is_that_of_a_typed_line_and_is_remembered() {
     );
 }
 
-fn run_as_op(rig: &mut Rig, root: &mut Client, other: &mut Client) {
+pub(super) fn run_as_op(rig: &mut Rig, root: &mut Client, other: &mut Client) {
     say(rig, root, "/perm group add op player_2");
     let _ = other.replies();
 }

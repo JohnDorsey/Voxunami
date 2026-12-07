@@ -121,6 +121,35 @@ fn other_functions_are_still_not_given_a_dictionary() {
     );
 }
 
+#[test]
+fn a_run_is_handed_the_values_it_is_given_by_name_before_its_code() {
+    let mut fixture = Fixture::new();
+    fixture.settings.inputs = vec![
+        (
+            "_arguments".to_owned(),
+            KeptValue::List(vec![KeptValue::Integer(2), KeptValue::Text("x".to_owned())]),
+        ),
+        ("_more".to_owned(), KeptValue::Boolean(true)),
+    ];
+    assert_eq!(fixture.value("_arguments, _more"), "([2, 'x'], True)");
+    // (they are the session's own from then on, like what a record brings back)
+    fixture.settings.inputs.clear();
+    assert_eq!(fixture.value("len(_arguments)"), "2");
+}
+
+#[test]
+fn a_value_that_cannot_be_handed_in_ends_the_run_with_words_and_runs_nothing() {
+    let mut fixture = Fixture::new();
+    // (a name that is none)
+    fixture.settings.inputs = vec![("not a name".to_owned(), KeptValue::Integer(1))];
+    let (_, message) = fixture.failure("print('ran')");
+    assert!(
+        message.starts_with("what the run was given could not be handed in"),
+        "{message}"
+    );
+    assert_eq!(fixture.world.heard, Vec::<String>::new());
+}
+
 const KEEPING: &str = "
 class Tag:
     def __init__(self, number):
@@ -160,6 +189,104 @@ fn an_object_of_the_preludes_is_kept_as_the_prelude_writes_it() {
     fixture.session = keeping_session(Some(record));
     let outcome = fixture.run("tag.number");
     assert_eq!(outcome.result.unwrap().repr, "7");
+    assert!(
+        outcome.not_restored.is_empty(),
+        "{:?}",
+        outcome.not_restored
+    );
+}
+
+/// An object of the prelude's that asks the game, as it is made again, for something the game can answer from nothing
+/// but its arguments (a player's handle from a key, the owner of a shared variable).
+const ASKING: &str = "
+class Tag:
+    def __init__(self, number, taken):
+        self.number = number
+        self.taken = taken
+_Tag = Tag
+def _again(number):
+    return _Tag(number, _take())
+def _kept(value, bound_to):
+    if type(value) is _Tag:
+        return bound_to + ' = _again(' + repr(value.number) + ')'
+    return None
+";
+
+fn asking_session(
+    limits: ScriptLimits,
+    record: Option<KeptSession>,
+    allowed: &[&str],
+) -> ScriptSession {
+    let session = ScriptSession::with_prelude(limits, ASKING.into())
+        .keeping_objects(&["Tag"], "_kept")
+        .answering_while_restoring(allowed);
+    match record {
+        Some(record) => session.with_kept(record),
+        None => session,
+    }
+}
+
+#[test]
+fn a_record_is_put_back_asking_the_game_only_what_the_session_may_ask_then() {
+    let mut fixture = Fixture::new();
+    fixture.session = asking_session(ScriptLimits::default(), None, &["_take"]);
+    fixture.world.stored = Some(KeptValue::Integer(42));
+    fixture.run("tag = _again(7)");
+    assert_eq!(fixture.value("tag.taken"), "42");
+    let record = fixture.session.kept().clone();
+
+    // the game answers as it does then, not as it did when the record was written
+    fixture.world.stored = Some(KeptValue::Integer(43));
+    fixture.world.asked.clear();
+    fixture.session = asking_session(ScriptLimits::default(), Some(record.clone()), &["_take"]);
+    let outcome = fixture.run("tag.taken");
+    assert_eq!(outcome.result.unwrap().repr, "43");
+    assert!(
+        outcome.not_restored.is_empty(),
+        "{:?}",
+        outcome.not_restored
+    );
+    assert!(
+        fixture.world.asked.contains(&"call _take".to_owned()),
+        "{:?}",
+        fixture.world.asked
+    );
+
+    // what it is not told it may ask stays refused, and the entry waits in the record
+    fixture.session = asking_session(ScriptLimits::default(), Some(record), &[]);
+    let outcome = fixture.run("2");
+    assert_eq!(outcome.not_restored.len(), 1, "{:?}", outcome.not_restored);
+    assert_eq!(outcome.not_restored[0].name, "tag");
+    assert!(
+        format!("{:?}", outcome.not_restored[0].why).contains("cannot ask anything of the game"),
+        "{:?}",
+        outcome.not_restored
+    );
+    assert!(
+        fixture
+            .session
+            .kept()
+            .entries()
+            .iter()
+            .any(|entry| entry.name == "tag"),
+        "the entry stays in the record"
+    );
+}
+
+#[test]
+fn what_a_record_asks_of_the_game_as_it_comes_back_is_no_part_of_the_runs_allowance() {
+    let limits = || ScriptLimits {
+        game_requests_per_run: 5,
+        ..ScriptLimits::default()
+    };
+    let mut fixture = Fixture::new();
+    fixture.session = asking_session(limits(), None, &["_take"]);
+    fixture.run("a = _again(1)\nb = _again(2)\nc = _again(3)\nd = _again(4)");
+    let record = fixture.session.kept().clone();
+    fixture.session = asking_session(limits(), Some(record), &["_take"]);
+    // four questions came back with the record; the line may still ask its five
+    let outcome = fixture.run("[_take() for n in range(5)]");
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
     assert!(
         outcome.not_restored.is_empty(),
         "{:?}",

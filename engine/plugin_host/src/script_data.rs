@@ -191,6 +191,14 @@ impl<'a> Reading<'a> {
             .find(|&client| self.world.player_key(client) == Some(key))
     }
 
+    /// Who is connected, in the order the world has them.
+    pub fn connected_players(&self) -> Vec<PlayerKey> {
+        self.world
+            .clients()
+            .filter_map(|client| self.world.player_key(client))
+            .collect()
+    }
+
     /// The ship the reader is aboard, if they are aboard one.
     pub fn my_ship(&self) -> Option<GridId> {
         let frame = frame_of_client(self.world, self.client_of(self.me?)?)?;
@@ -605,6 +613,24 @@ pub(crate) fn engine_attributes() -> Vec<Declared> {
                 planet_name(reading.world.data(), grid_of(thing))
                     .map(Datum::Text)
                     .ok_or_else(|| "the generator of that planet is not known".to_owned())
+            },
+        ),
+        declare(
+            Planet,
+            "ships",
+            "the ships on or near it (all of them for who may observe other players, else the reader's own)",
+            ByAnyone,
+            |reading, thing| {
+                let planet = grid_of(thing);
+                let (level, _) = whereabouts(reading.world.data(), planet)?;
+                let mine = reading.my_ship();
+                let ships = grids_of(reading.world.data(), Some(level), false)
+                    .into_iter()
+                    .filter(|&ship| reading.observes || mine == Some(ship))
+                    .filter(|&ship| planet_of_ship(reading, ship).ok().flatten() == Some(planet));
+                Ok(Datum::List(
+                    ships.map(|ship| Datum::Thing(Thing::Ship(ship))).collect(),
+                ))
             },
         ),
         // --- levels

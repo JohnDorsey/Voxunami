@@ -1,10 +1,12 @@
 # Functions review: shared functions, marked functions, and what they are called
 
-**Status: waiting for the owner (2026-12-04, revised 2026-12-06). The shared and marked functions are not built.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7. The owner's answers of 2026-12-06 changed the plan (below), and **the three things they asked for first are built** (`me`, references, handles as arguments); the fourteen questions are put again.
+**Status: F1 to F14 approved by the owner on 2026-12-07. Shared functions without marks are built (2026-12-07); marks, loans, `call_as_owner`, the log, `variable.may` and the continuation prompt are not.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7. The owner's answers of 2026-12-06 changed the plan (below), and **the three things they asked for first are built** (`me`, references, handles as arguments); the fourteen questions are put again.
 
-## Answers so far (the owner, 2026-12-06)
+## Answers (the owner, 2026-12-06 and 2026-12-07)
 
-The owner approved "mostly" and decided these. The rest of F1 to F14 is not answered yet.
+**2026-12-07: F1 to F14 are approved as recommended, with `.owner` for variables and functions, and `variable.may(get_calling_player(), "write")` for the check on a variable (F10).** The owner took gaps 5 and 8 of `scripting-spec.md` 9.4a (links, names): `all()` and `by_name()` are `get_all()` and `get_by_name()` (`by_nickname`, `by_key` and `by_number` stay), and `.owner` is built for variables. Then: "continue with phase 7".
+
+On 2026-12-06 the owner approved "mostly" and decided these.
 
 - **Renames:** `update_shared_copy()`, `delete_shared_copy()`, `get_source()` (done in the text below).
 - **`me` is removed entirely, for now** (it can come back if it is needed). `get_calling_player()` replaces it everywhere: in a typed line it is the one typing, in a shared function the caller. **Built**, as the first step of three.
@@ -101,7 +103,7 @@ What the answers above changed is marked **(changed)**.
 
 - `create("home")` takes the name as text, since a function cannot be handed over. One set of names for the whole server, spelled as shared variables' are (V2).
 - `server.shared_functions.get_by_name("greet")("Blake")` calls one. **(changed)** Arguments and what it gives back are plain data (V4) **and references to players, ships, planets and levels** (a player is passed as the player), copied; a function is not.
-- `.owner` replaces `.owner_key` (**changed**): a player, which is `CONSOLE_PLAYER` for the console, so that `function.owner == get_calling_player()` says it is yours. The same change would be made to shared variables' `.owner_key`, which is built: **a question for the owner**, to be done with the rest if yes.
+- `.owner` replaces `.owner_key` (**changed**): a player, which is `CONSOLE_PLAYER` for the console, so that `function.owner == get_calling_player()` says it is yours. **Done 2026-12-07 for shared variables, which was built with `.owner_key`** (the owner accepted it).
 - A failure inside is a `RuntimeError` in the caller that names the function and says what failed. Running out of anything stops the whole line.
 - `.get_all()` lists those you own or hold a verb on. Holding any verb lets you read `get_source()`.
 - A permission that is no command, `engine:script.create_shared_functions`, proposed for everyone who may run code.
@@ -153,14 +155,14 @@ What the answers above changed is marked **(changed)**.
 
 A function that checks anything is cramped in one line of simple statements. The continuation prompt (the box stays open over several lines until a blank one) was approved as S4 and is not built. It needs a way to type and send several lines in the window, and I have not looked at what that costs there.
 
-## Order of building, if approved
+## Order of building
 
 0. **Done (2026-12-06):** `me` out, `get_calling_player()`, the two constants and `.may()`; references in shared variables and saved sessions; handles as arguments of commands.
-1. The continuation prompt (F14).
-2. Who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. Tests first.
-3. The script host: run a kept definition with arguments in a new session, paid from the caller's line.
-4. The store, `server.shared_functions`, `/shared_function`, grants: unmarked functions.
-5. Marks, loans, `variable.may`, the log.
+1. The continuation prompt (F14). **Not built.**
+2. Who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. Tests first. **Not built.**
+3. **Done (2026-12-07):** the script host runs a kept definition with arguments in a new session (`RunSettings::inputs`, a run handed values by name), paid from the caller's line in the way below.
+4. **Done (2026-12-07):** the store (one store for variables and functions now), `server.shared_functions`, `/shared_function` with `call`, `grant`, `revoke`, `list`, `rules` and `why`: unmarked functions. See "As built (phase 7, step 4)" in `scripting-spec.md`.
+5. Marks, loans, `variable.may`, the log. **Not built.** `call_as_owner` can be granted and means nothing until a function can be marked.
 
 ## Not checked
 

@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use line_language::{Call, CommandValue, Runner as HoleRunner, Sigil};
 use namespaced_id::NamespacedId;
 use protocol::{ClientId, Message, PlayerKey, Tick};
-use script_host::{ErrorKind, ObjectId, ScriptCall, ScriptError, ScriptValue, ScriptWorld};
+use script_host::{
+    ErrorKind, KeptSession, ObjectId, ScriptCall, ScriptError, ScriptValue, ScriptWorld,
+};
 use server::{Audience, GameLogic, ServerWorld};
 use voxel_grid::ChannelIndex;
 use voxel_space::{GridId, VoxelCoordinate};
@@ -32,9 +34,10 @@ use crate::registrar::{Builder, Plugin, Registrar, finish, registration_order};
 use crate::registry::{HandlerKind, Registry, Runner};
 use crate::rules::Target;
 use crate::script_data::{ScriptAttribute, Thing};
+use crate::script_functions;
 use crate::script_sharing;
 use crate::scripts::{self, Owner, ServerView, Unread};
-use crate::shared_command::{self, SHARED_COMMAND};
+use crate::shared_command::{self, FUNCTION_COMMAND, SHARED_COMMAND};
 use crate::spec::Phase;
 
 /// The most events delivered in one tick. A plugin whose handlers send events that make the same
@@ -370,6 +373,9 @@ fn typed(spec: &CommandSpec, subcommand: &[&str]) -> String {
 impl CommandRunner<'_> {
     /// Runs one command of the server: checks that the caller may, hands it to its plugin, and delivers what it sent.
     fn perform(&mut self, call: &Call) -> Result<CommandValue, Fault> {
+        if call.name == FUNCTION_COMMAND && !self.registry.commands.is_empty() {
+            return self.shared_function_command(call);
+        }
         let Self {
             registry,
             queue,
@@ -501,6 +507,9 @@ impl CommandRunner<'_> {
             HELP_COMMAND if !registry.commands.is_empty() => Some(help_spec()),
             PERM_COMMAND if !registry.commands.is_empty() => Some(perm_command::spec(true)),
             SHARED_COMMAND if !registry.commands.is_empty() => Some(shared_command::spec()),
+            FUNCTION_COMMAND if !registry.commands.is_empty() => {
+                Some(shared_command::function_spec())
+            }
             _ => registry.commands.get(name).map(|entry| entry.spec.clone()),
         };
         let Some(spec) = spec else {
@@ -609,7 +618,16 @@ struct RunningCode<'line, 'host> {
     runner: &'line mut CommandRunner<'host>,
     me: Option<PlayerKey>,
     commands_called: u32,
+    /// What the session of the line held when the line began, for the definitions a shared function is made from. `None`
+    /// inside a shared function, which cannot make or change them.
+    before: Option<Arc<KeptSession>>,
+    /// How deep in shared functions this is, how many have been called by the line, and the steps they have taken.
+    depth: u32,
+    functions_called: u32,
+    function_steps: u64,
 }
+
+mod functions;
 
 impl RunningCode<'_, '_> {
     fn view(&self) -> ServerView<'_> {
@@ -662,24 +680,32 @@ impl RunningCode<'_, '_> {
         let queue = &mut *self.runner.queue;
         let permissions = &mut queue.permissions;
         let asker = shared_command::asker(permissions, &caller.actor);
-        script_sharing::answer(&mut queue.scripts.shared, &asker, call, now, || {
-            let create = scripts::create_shared_permission();
-            caller
-                .check_and_remember(permissions, &create.asked(), &create.typed(), now)
-                .map_err(|refusal| {
-                    let reason = caller
-                        .check(permissions, &create.asked(), now)
-                        .err()
-                        .unwrap_or(refusal);
-                    ScriptError::new(
-                        ErrorKind::Permission,
-                        format!(
-                            "you may not create shared variables: {reason} ({})",
-                            create.id
-                        ),
-                    )
-                })
-        })
+        let world = &*self.runner.world;
+        script_sharing::answer(
+            &mut queue.scripts.shared,
+            &asker,
+            call,
+            now,
+            || {
+                let create = scripts::create_shared_permission();
+                caller
+                    .check_and_remember(permissions, &create.asked(), &create.typed(), now)
+                    .map_err(|refusal| {
+                        let reason = caller
+                            .check(permissions, &create.asked(), now)
+                            .err()
+                            .unwrap_or(refusal);
+                        ScriptError::new(
+                            ErrorKind::Permission,
+                            format!(
+                                "you may not create shared variables: {reason} ({})",
+                                create.id
+                            ),
+                        )
+                    })
+            },
+            &|owner| scripts::owner_handle(owner, world),
+        )
     }
 
     /// `player.may(command)`: whether a player may use a command, as the rules stand now. One may always ask it of oneself;
@@ -814,8 +840,14 @@ impl ScriptWorld for RunningCode<'_, '_> {
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
         if call.receiver.is_none() && script_sharing::FUNCTIONS.contains(&call.function.as_str()) {
             self.shared_variables(&call)
+        } else if call.receiver.is_none()
+            && script_functions::FUNCTIONS.contains(&call.function.as_str())
+        {
+            self.shared_functions(&call)
         } else if call.receiver.is_none() && call.function == scripts::RUN_COMMAND_FUNCTION {
             self.command_for_script(call)
+        } else if call.receiver.is_none() && call.function == script_sharing::OWNER {
+            self.view().owner_from_key(&call)
         } else if call.receiver.is_none() && call.function == scripts::CALLING_PLAYER_FUNCTION {
             Ok(self.view().calling_player())
         } else if call.function == scripts::MAY_METHOD
@@ -868,10 +900,15 @@ impl HoleRunner for CommandRunner<'_> {
         };
         let mut loan = self.queue.scripts.lend(owner, now)?;
         let in_a_hole = !self.line_is_code;
+        let before = Some(loan.kept_before());
         let mut running = RunningCode {
             runner: self,
             me,
             commands_called: 0,
+            before,
+            depth: 0,
+            functions_called: 0,
+            function_steps: 0,
         };
         let gave = loan.run(code, in_a_hole, &mut running);
         let notices = loan.take_notices();
@@ -953,6 +990,7 @@ fn command_list(registry: &Registry) -> Vec<CommandSpec> {
     specs.push(help_spec());
     specs.push(perm_command::spec(true));
     specs.push(shared_command::spec());
+    specs.push(shared_command::function_spec());
     specs.sort_by_key(CommandSpec::name);
     specs
 }
@@ -1416,6 +1454,7 @@ impl GameLogic for PluginHost {
             .collect();
         sections.extend(self.queue.scripts.section());
         sections.extend(self.queue.scripts.shared.section());
+        sections.extend(self.queue.scripts.functions.section());
         sections.sort_by(|first, second| first.identifier.cmp(&second.identifier));
         sections
     }

@@ -147,12 +147,29 @@ _SHARED_VARIABLES = [
 
 _SHARED_VARIABLE = [
     'a shared variable has:',
-    "  name, and owner_key: its owner's key, None for the console's",
+    '  name, and owner: the player who owns it (CONSOLE_PLAYER for the console)',
     '  get(): a copy of its value',
     '  set(value)',
     '  change(function): writes what the function makes of the value, and gives it',
     '  delete(): for its owner',
     'who else may read, write or share it: /help shared_variable',
+]
+
+_SHARED_FUNCTIONS = [
+    'server.shared_functions has:',
+    '  get_all(): the shared functions you own or may use',
+    '  get_by_name(name): the one of a name',
+    '  create(name): shares the definition of name that you saved on a line of its own; the function is yours',
+]
+
+_SHARED_FUNCTION = [
+    'a shared function has:',
+    '  name, and owner: the player who owns it (CONSOLE_PLAYER for the console)',
+    '  (arguments...): runs it, in a session of its own, as you',
+    '  get_source(): its source',
+    '  update_shared_copy(): takes your definition of the same name instead',
+    '  delete_shared_copy(): for its owner',
+    'who else may call it: /help shared_function',
 ]
 
 _FAILURE = [
@@ -185,6 +202,10 @@ def help(*things):
         lines = _SHARED_VARIABLES
     elif isinstance(things[0], _SharedVariable):
         lines = _SHARED_VARIABLE
+    elif isinstance(things[0], _SharedFunctions):
+        lines = _SHARED_FUNCTIONS
+    elif isinstance(things[0], _SharedFunction):
+        lines = _SHARED_FUNCTION
     else:
         try:
             lines = _describe(things[0])

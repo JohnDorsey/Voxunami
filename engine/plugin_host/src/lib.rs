@@ -27,10 +27,13 @@ mod registrar;
 mod registry;
 mod rules;
 mod script_data;
+mod script_functions;
 mod script_saves;
 mod script_sharing;
 mod scripts;
 mod shared_command;
+mod shared_functions;
+mod shared_store;
 mod shared_variables;
 mod spec;
 

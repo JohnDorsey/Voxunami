@@ -16,8 +16,12 @@ pub(crate) const GET: &str = "_shared_get";
 pub(crate) const SET: &str = "_shared_set";
 pub(crate) const DELETE: &str = "_shared_delete";
 
-/// The kinds of the prelude's objects a session's record keeps, and the function of the prelude that writes the
-/// statement that makes one again.
+/// The function of the prelude's that gives the player who owns a variable, from the key the record keeps: `None` for the
+/// console. It is answered while a record is put back too, since the game needs nothing but the key to answer it.
+pub(crate) const OWNER: &str = "_shared_owner";
+
+/// The kinds of the prelude's objects a session's record keeps (the functions' are in `script_functions`), and the function
+/// of the prelude that writes the statement that makes one again.
 pub(crate) const KEPT_KINDS: [&str; 2] = ["SharedVariable", "_SharedVariables"];
 pub(crate) const KEPT_AS: &str = "_shared_kept";
 
@@ -28,26 +32,31 @@ fn refused(refused: Refused) -> ScriptError {
     ScriptError::new(refused.kind(), refused.to_string())
 }
 
-/// A variable as the prelude makes its object: its name, its serial, and its owner's key (`None` for the console's).
-fn found(name: &str, serial: u64, owner: Owner) -> ScriptValue {
+/// A variable as the prelude makes its object: its name, its serial, and its owner as the player they are
+/// (`handle_of_owner`).
+fn found(
+    name: &str,
+    serial: u64,
+    owner: Owner,
+    handle_of_owner: &dyn Fn(Owner) -> ScriptValue,
+) -> ScriptValue {
     ScriptValue::Tuple(vec![
         ScriptValue::text(name),
         ScriptValue::Data(KeptValue::Integer(serial as i64)),
-        match owner {
-            Owner::Console => ScriptValue::None,
-            Owner::Player(key) => ScriptValue::Text(key.to_string()),
-        },
+        handle_of_owner(owner),
     ])
 }
 
 /// Answers one call of a function of [`FUNCTIONS`] for `asker`, at the time `now` of the world. `may_create` says
-/// whether they may make a variable, or why not; it is asked only of one who tries.
+/// whether they may make a variable, or why not; it is asked only of one who tries. `handle_of_owner` makes the player
+/// that an owner is, as the script holds them.
 pub(crate) fn answer(
     store: &mut SharedVariables,
     asker: &Asker,
     call: &ScriptCall,
     now: u64,
     may_create: impl FnOnce() -> Result<(), ScriptError>,
+    handle_of_owner: &dyn Fn(Owner) -> ScriptValue,
 ) -> Result<ScriptValue, ScriptError> {
     let wrong = || {
         ScriptError::new(
@@ -79,13 +88,13 @@ pub(crate) fn answer(
         (ALL, []) => Ok(ScriptValue::List(
             store
                 .listed(asker, now)
-                .map(|(name, serial, owner)| found(name, serial, owner))
+                .map(|(name, serial, owner)| found(name, serial, owner, handle_of_owner))
                 .collect(),
         )),
         (FIND, [wanted]) => {
             let wanted = name(wanted)?;
             let (serial, owner) = store.find(&wanted).map_err(refused)?;
-            Ok(found(&wanted, serial, owner))
+            Ok(found(&wanted, serial, owner, handle_of_owner))
         }
         (CREATE, [wanted, value]) => {
             let wanted = name(wanted)?;
@@ -93,7 +102,7 @@ pub(crate) fn answer(
             let serial = store
                 .create(asker, &wanted, (*value).clone())
                 .map_err(refused)?;
-            Ok(found(&wanted, serial, asker.owner))
+            Ok(found(&wanted, serial, asker.owner, handle_of_owner))
         }
         (GET, [wanted, number]) => store
             .read(asker, &name(wanted)?, serial(number)?, now)

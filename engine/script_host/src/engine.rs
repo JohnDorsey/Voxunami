@@ -20,7 +20,7 @@ use monty_types::{
 
 use self::keeping::Surroundings;
 use crate::{
-    kept::{KeptSession, NotRestored},
+    kept::{KeptSession, KeptValue, NotRestored},
     value::{
         Allowance, ObjectId, Refusal, ScriptValue, arguments_room, data_from_monty, from_monty,
         id_of,
@@ -95,6 +95,9 @@ pub struct RunSettings {
     /// name of a function of the session, the function is called with the value and what it gives is the run's value: a
     /// place that needs a value, such as a hole in a line, says here how the session turns its own objects into one.
     pub value_through: Option<String>,
+    /// Values the session is handed by name before the code runs, which then holds them like what a record brings back:
+    /// how a function that is run for another is given its arguments.
+    pub inputs: Vec<(String, KeptValue)>,
 }
 
 /// Why a run ended without a value.
@@ -166,6 +169,8 @@ pub struct ScriptSession {
     offered: Arc<[String]>,
     /// The functions of the game that are given plain data of every kind.
     data_functions: Arc<BTreeSet<String>>,
+    /// The functions of the game that may be asked while the prelude runs and a record is put back.
+    restoring_functions: Arc<BTreeSet<String>>,
     /// How the record keeps objects of the prelude's, if it keeps any.
     kept_objects: Option<Arc<keeping::KeptObjects>>,
     /// The classes of the game's handles that a record and a function that takes data may hold as references.
@@ -185,6 +190,7 @@ impl ScriptSession {
             unprepared: false,
             offered: Arc::from([]),
             data_functions: Arc::default(),
+            restoring_functions: Arc::default(),
             kept_objects: None,
             references: Arc::default(),
             kept: Arc::default(),
@@ -211,6 +217,16 @@ impl ScriptSession {
     /// sets among them ([`ScriptValue::Data`]). Any other function is given only what [`ScriptValue`] otherwise holds.
     pub fn giving_data_to(mut self, functions: &[&str]) -> Self {
         self.data_functions = Arc::new(functions.iter().map(|name| (*name).to_owned()).collect());
+        self
+    }
+
+    /// Lets these functions of the game be asked while the prelude runs and the record is put back, which asks nothing
+    /// else. They must be answered from their arguments alone, with no effect on the world and no time to answer: the
+    /// handle of a player from their key is one. What they are asked then does not count in the allowance of the first
+    /// line (at most as many are answered as a run may ask).
+    pub fn answering_while_restoring(mut self, functions: &[&str]) -> Self {
+        self.restoring_functions =
+            Arc::new(functions.iter().map(|name| (*name).to_owned()).collect());
         self
     }
 
@@ -248,6 +264,11 @@ impl ScriptSession {
     /// What the prelude and the game bound is no part of it.
     pub fn kept(&self) -> &KeptSession {
         &self.kept
+    }
+
+    /// The same, to keep what a later run may look at while this session is lent out.
+    pub fn kept_shared(&self) -> Arc<KeptSession> {
+        Arc::clone(&self.kept)
     }
 
     pub fn limits(&self) -> &ScriptLimits {
@@ -328,6 +349,7 @@ struct Job {
     prelude: Option<Arc<str>>,
     offered: Arc<[String]>,
     data_functions: Arc<BTreeSet<String>>,
+    restoring_functions: Arc<BTreeSet<String>>,
     kept_objects: Option<Arc<keeping::KeptObjects>>,
     references: Arc<BTreeSet<u128>>,
     kept: Arc<KeptSession>,
@@ -389,6 +411,7 @@ impl ScriptEngine {
             prelude: session.prelude.clone(),
             offered: Arc::clone(&session.offered),
             data_functions: Arc::clone(&session.data_functions),
+            restoring_functions: Arc::clone(&session.restoring_functions),
             kept_objects: session.kept_objects.clone(),
             references: Arc::clone(&session.references),
             kept: Arc::clone(&session.kept),
@@ -530,6 +553,7 @@ struct Questions {
     events: Sender<Event>,
     answers: Arc<Mutex<Receiver<Answer>>>,
     data_functions: Arc<BTreeSet<String>>,
+    restoring_functions: Arc<BTreeSet<String>>,
     references: Arc<BTreeSet<u128>>,
     ledger: Mutex<Ledger>,
 }
@@ -647,7 +671,7 @@ impl Questions {
     ) -> Result<ExtFunctionResult, MontyException> {
         {
             let mut ledger = self.ledger();
-            if !ledger.may_ask {
+            if !ledger.may_ask && !self.restoring_functions.contains(function) {
                 return Err(not_while_preparing());
             }
             self.count(&mut ledger)?;
@@ -929,6 +953,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         prelude,
         offered,
         data_functions,
+        restoring_functions,
         kept_objects,
         references,
         kept,
@@ -946,6 +971,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         events: events.clone(),
         answers: Arc::clone(answers),
         data_functions,
+        restoring_functions,
         references: Arc::clone(&references),
         ledger: Mutex::default(),
     });
@@ -1000,7 +1026,33 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         not_restored = restored.not_restored;
         around.waiting = restored.waiting;
         drive.printed.clear();
-        drive.questions.ledger().told = 0;
+        {
+            let mut ledger = drive.questions.ledger();
+            ledger.told = 0;
+            // (what the record asked as it came back is the server's, not the line's)
+            ledger.requests = 0;
+        }
+    }
+    if !settings.inputs.is_empty() {
+        let values: Vec<(&str, &KeptValue)> = settings
+            .inputs
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
+            .collect();
+        let mut failures = BTreeMap::new();
+        let Some(handed) = drive.hand_in(repl, &values, &mut failures) else {
+            return abandoned();
+        };
+        repl = handed;
+        if let Some((name, message)) = failures.into_iter().next() {
+            let failure = ScriptFailure {
+                kind: FailureKind::Raised,
+                message: format!(
+                    "what the run was given could not be handed in ({name}): {message}"
+                ),
+            };
+            return finish(drive, Some(repl), true, Err(failure), 0);
+        }
     }
     drive.questions.ledger().may_ask = true;
     let steps_before = repl.tracker().steps();

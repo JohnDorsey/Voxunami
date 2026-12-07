@@ -1255,3 +1255,92 @@ abs(v.x) + abs(v.y) + abs(v.z) < 0.01"
         "True"
     );
 }
+
+#[test]
+fn a_planet_lists_the_players_who_name_it_and_the_level_lists_them_too() {
+    let mut scene = Scene::new();
+    make_the_planet(&mut scene);
+    let mut player = scene
+        .rig
+        .join_walking([0.5, TOP_OF_THE_PLANET + 15.0, 0.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+    tick_and_follow(&mut scene, &mut player, 80);
+    assert_eq!(player_pose(&scene, 1).grid, planet(), "aboard the planet");
+    // the player names the planet, and the planet lists the player
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player() in get_calling_player().planet.players"
+        ),
+        "True"
+    );
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">server.planets.get_all()[0].players == [get_calling_player()]"
+        ),
+        "True"
+    );
+    // a planet the player is not on or near has no one: only the players that name a planet are listed by it
+    scene.run(|world| {
+        let generator = world
+            .data()
+            .main()
+            .terrain
+            .generators()
+            .runtime_id(&voxunami_cave::generators::small_planet_generator_identifier())
+            .expect("the world has the planet's generator");
+        let other = world
+            .create_grid(
+                LevelIndex::MAIN,
+                GridPose::new(
+                    WorldPosition::new(BrickCoordinate::ORIGIN, [30_000_000.0, 0.0, 0.0]),
+                    Orientation::IDENTITY,
+                ),
+            )
+            .unwrap();
+        world
+            .set_grid_terrain(
+                other,
+                GridTerrain {
+                    generator,
+                    extent: BrickBox::around(BrickCoordinate::ORIGIN, 2000),
+                    mass: MASS,
+                },
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">[(planet.number, len(planet.players)) for planet in server.planets.get_all()]"
+        ),
+        "[(0, 1), (1, 0)]"
+    );
+    // another player on it is listed too
+    let mut second = scene
+        .rig
+        .join_walking([6.5, TOP_OF_THE_PLANET + 15.0, 0.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player, &mut second]);
+    tick_and_follow(&mut scene, &mut player, 80);
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">[p.nickname for p in server.planets.get_all()[0].players]"
+        ),
+        "['player', 'player_2']"
+    );
+    // everyone on a planet is in its level
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">all(p in p.level.players for p in server.planets.get_all()[0].players)"
+        ),
+        "True"
+    );
+}

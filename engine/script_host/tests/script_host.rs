@@ -199,6 +199,7 @@ impl Fixture {
             settings: RunSettings {
                 random_seed: b"secret|key1|7".to_vec(),
                 value_through: None,
+                inputs: Vec::new(),
             },
         }
     }

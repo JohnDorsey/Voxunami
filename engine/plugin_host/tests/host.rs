@@ -1041,9 +1041,9 @@ fn a_command_gets_its_arguments_and_an_unknown_one_is_answered_with_the_usages()
         client.replies(),
         [
             "teleported",
-            "unknown command; try /fly, /help [COMMAND], /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
-            "unknown command; try /fly, /help [COMMAND], /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
-            "unknown command; try /fly, /help [COMMAND], /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
+            "unknown command; try /fly, /help [COMMAND], /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
+            "unknown command; try /fly, /help [COMMAND], /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
+            "unknown command; try /fly, /help [COMMAND], /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
         ]
     );
 }
@@ -1399,6 +1399,7 @@ fn help_lists_every_command_or_explains_one() {
             "/give BLOCK [COUNT]: gives a block to a player",
             "/help [COMMAND]: lists the commands; /help NAME says what one does",
             "/say WORDS...: says words",
+            "/shared_function call|grant|revoke|list|rules|why: says who may call and change the functions scripts share, and calls one",
             "/shared_variable grant|revoke|list|rules|why: says who may use the variables scripts share",
             "/say WORDS...: says words",
             "/give BLOCK [COUNT]: gives a block to a player",
@@ -1524,7 +1525,7 @@ fn a_command_that_has_subcommands_and_does_not_run_alone_answers_a_bare_call_wit
             "usage: /pen up, /pen down",
             "[\"up\"]",
             "usage: /pen up, /pen down",
-            "unknown command; try /help [COMMAND], /pen up|down, /shared_variable grant|revoke|list|rules|why",
+            "unknown command; try /help [COMMAND], /pen up|down, /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why",
         ]
     );
 }
@@ -1542,8 +1543,12 @@ fn help_comes_from_the_tree_for_a_command_a_subcommand_and_one_below_it() {
         "/zone mark remove N: unmarks a zone",
     ];
     // every command in a line of its own
+    let functions = "/shared_function call|grant|revoke|list|rules|why: says who may call and change the functions scripts share, and calls one";
     let shared = "/shared_variable grant|revoke|list|rules|why: says who may use the variables scripts share";
-    assert_eq!(replies_to(&mut rig, &["/help"]), [help, shared, zone[0]]);
+    assert_eq!(
+        replies_to(&mut rig, &["/help"]),
+        [help, functions, shared, zone[0]]
+    );
     // one command: a line for it and one for each subcommand below it
     assert_eq!(replies_to(&mut rig, &["/help zone"]), zone);
     assert_eq!(replies_to(&mut rig, &["/help zone mark"]), zone[3..]);
@@ -1553,7 +1558,7 @@ fn help_comes_from_the_tree_for_a_command_a_subcommand_and_one_below_it() {
         replies_to(&mut rig, &["/help zone nothing", "/nonsense"]),
         [
             help,
-            "unknown command; try /help [COMMAND], /shared_variable grant|revoke|list|rules|why, /zone [list|go|mark]",
+            "unknown command; try /help [COMMAND], /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /zone [list|go|mark]",
         ]
     );
 }
@@ -1597,7 +1602,19 @@ fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcomm
             ("engine:perm.who".to_owned(), read, true),
             ("engine:perm.rules".to_owned(), read, true),
             ("engine:perm.log".to_owned(), read, true),
-            // `/shared_variable`, the host's own too: it reads, and its changes of grants are about permissions
+            // `/shared_function` and `/shared_variable`, the host's own too: they read, and their changes of grants are about
+            // permissions; `call` makes something happen, as code does
+            ("engine:shared_function".to_owned(), read, false),
+            (
+                "engine:shared_function.call".to_owned(),
+                Some(CommandClass::Automation),
+                true,
+            ),
+            ("engine:shared_function.grant".to_owned(), permission, true),
+            ("engine:shared_function.revoke".to_owned(), permission, true),
+            ("engine:shared_function.list".to_owned(), read, true),
+            ("engine:shared_function.rules".to_owned(), read, true),
+            ("engine:shared_function.why".to_owned(), read, true),
             ("engine:shared_variable".to_owned(), read, false),
             ("engine:shared_variable.grant".to_owned(), permission, true),
             ("engine:shared_variable.revoke".to_owned(), permission, true),
@@ -1621,6 +1638,11 @@ fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcomm
             ("engine:script.observe_other_players".to_owned(), read, true),
             (
                 "engine:script.create_shared_variables".to_owned(),
+                Some(CommandClass::Automation),
+                true
+            ),
+            (
+                "engine:script.create_shared_functions".to_owned(),
                 Some(CommandClass::Automation),
                 true
             ),
@@ -1876,7 +1898,7 @@ fn a_failing_hole_stops_the_line_and_says_which_hole_and_what_already_ran() {
         [
             "hole 1 (at character 8): it broke",
             "hole 2 (at character 14): it broke (1 hole before it already ran and is not undone)",
-            "hole 1 (at character 6): unknown command; try /braces, /broken, /chatty, /empty, /five_as_text, /give BLOCK [COUNT], /go X, /half, /help [COMMAND], /name, /nothing, /pair, /pick WORD, /say WORDS..., /shared_variable grant|revoke|list|rules|why, /two, /yes",
+            "hole 1 (at character 6): unknown command; try /braces, /broken, /chatty, /empty, /five_as_text, /give BLOCK [COUNT], /go X, /half, /help [COMMAND], /name, /nothing, /pair, /pick WORD, /say WORDS..., /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /two, /yes",
         ]
     );
     // `say` never ran, and the hole after the failing one never ran
@@ -2704,6 +2726,12 @@ mod script_shared_grants;
 #[path = "host_parts/script_shared_saves.rs"]
 mod script_shared_saves;
 
+#[path = "host_parts/script_functions.rs"]
+mod script_functions;
+
+#[path = "host_parts/script_function_grants.rs"]
+mod script_function_grants;
+
 #[path = "host_parts/script_help.rs"]
 mod script_help;
 
@@ -2901,17 +2929,17 @@ fn the_list_of_commands_and_help_show_each_player_what_they_may_use() {
     assert_eq!(
         say(&mut rig, &mut other, "/nonsense"),
         [
-            "unknown command; try /build, /help [COMMAND], /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
+            "unknown command; try /build, /help [COMMAND], /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
         ]
     );
     assert_eq!(
         say(&mut rig, &mut root, "/nonsense"),
         [
-            "unknown command; try /build, /help [COMMAND], /perm [group|grant|deny|revoke|ban|unban|why|what|who|rules|log], /rule tides, /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
+            "unknown command; try /build, /help [COMMAND], /perm [group|grant|deny|revoke|ban|unban|why|what|who|rules|log], /rule tides, /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
         ]
     );
-    assert_eq!(say(&mut rig, &mut other, "/help").len(), 4);
-    assert_eq!(say(&mut rig, &mut root, "/help").len(), 6);
+    assert_eq!(say(&mut rig, &mut other, "/help").len(), 5);
+    assert_eq!(say(&mut rig, &mut root, "/help").len(), 7);
     assert_eq!(
         say(&mut rig, &mut other, "/help rule"),
         ["you may not use /rule: it is for ops"]
@@ -2932,7 +2960,7 @@ fn the_first_player_to_give_the_setup_code_becomes_root_and_wrong_codes_are_coun
     assert_eq!(
         say(&mut rig, &mut alex, "/nonsense"),
         [
-            "unknown command; try /build, /help [COMMAND], /perm [become_root], /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
+            "unknown command; try /build, /help [COMMAND], /perm [become_root], /shared_function call|grant|revoke|list|rules|why, /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
         ]
     );
     assert_eq!(
@@ -3003,7 +3031,7 @@ fn the_console_is_root_and_runs_what_needs_no_player() {
         rig.server.run_console_command("/build"),
         ["/build needs a player: the console is not one"]
     );
-    assert_eq!(rig.server.run_console_command("/help").len(), 6);
+    assert_eq!(rig.server.run_console_command("/help").len(), 7);
 }
 
 #[test]

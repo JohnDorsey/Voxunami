@@ -71,6 +71,10 @@ Written by `plugin_host`: the variables scripts share (`docs/specs/scripting-sha
 
 A section of another version, or one that does not read, is written back as it was, and the server shares nothing while it holds it.
 
+## `engine:shared_functions`
+
+Written by `plugin_host`: the functions scripts share (`docs/specs/scripting-functions-review.md`). Version 1: laid out as `engine:shared_variables`, with the source of the function (text; the definition as its owner's session saved it) where a variable has its value, and two more verbs: `3` call, `4` call as owner. A grant of a verb a function has not (`0` read) does not read. The marks and loans of the review (F12) are not here: they are in a file of the server's. Written once a function has been made, and from then on. Not in a description. A section that does not read is written back as it was, and no function is shared while the server holds it.
+
 ## Descriptions
 
 `WorldData::describe` writes the same container with only `engine:header`, `engine:registries`, `engine:channels` and

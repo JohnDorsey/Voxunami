@@ -277,7 +277,7 @@ impl Drive {
     }
 
     /// Hands values to the session, all at once; should that fail, one at a time, to bring back all that can be.
-    fn hand_in<'record>(
+    pub(super) fn hand_in<'record>(
         &mut self,
         mut repl: Box<MontyRepl>,
         values: &[(&'record str, &KeptValue)],

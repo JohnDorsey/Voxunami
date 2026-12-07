@@ -48,12 +48,25 @@ fn one_creates_a_shared_variable_and_reads_writes_and_changes_it() {
     );
     assert_eq!(one(&mut rig, &mut root, ">score.name"), "'red_score'");
     assert_eq!(
+        one(&mut rig, &mut root, ">score.owner == get_calling_player()"),
+        "True"
+    );
+    // (a player, not a key: what a player has can be read of it)
+    assert_eq!(
+        one(&mut rig, &mut root, ">score.owner.nickname"),
+        one(&mut rig, &mut root, ">get_calling_player().nickname")
+    );
+    assert_eq!(
         one(
             &mut rig,
             &mut root,
-            ">score.owner_key == get_calling_player().key"
+            ">score.owner.key == get_calling_player().key"
         ),
         "True"
+    );
+    assert_eq!(
+        one(&mut rig, &mut root, ">hasattr(score, 'owner_key')"),
+        "False"
     );
 }
 
@@ -258,9 +271,15 @@ fn root_and_the_console_may_use_what_others_made() {
         ["'xx'"]
     );
     assert_eq!(
+        rig.server.run_console_command(
+            ">server.shared_variables.create('mine', 1).owner == CONSOLE_PLAYER"
+        ),
+        ["True"]
+    );
+    assert_eq!(
         rig.server
-            .run_console_command(">server.shared_variables.create('mine', 1).owner_key"),
-        Vec::<String>::new()
+            .run_console_command(">server.shared_variables.get_by_name('mine').owner.key is None"),
+        ["True"]
     );
 }
 
@@ -436,7 +455,7 @@ fn help_says_what_there_is() {
         "set(value)",
         "change(function)",
         "delete()",
-        "owner_key",
+        "owner",
     ] {
         assert!(
             variable.iter().any(|line| line.contains(way)),

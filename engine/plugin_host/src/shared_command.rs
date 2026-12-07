@@ -1,8 +1,8 @@
-//! `/shared_variable`: who may read, write and share the variables scripts keep on the server
-//! (`docs/specs/scripting-sharing-review.md` V5 to V8). The values are written by code (`shared.py`); who may is said
-//! here, and by what code calls of this.
+//! `/shared_variable` and `/shared_function`: who may do what with the variables and the functions scripts keep on the
+//! server (`docs/specs/scripting-sharing-review.md` V5 to V8, `scripting-functions-review.md` F3 to F5). The values and the
+//! sources are written by code (`shared.py`); who may is said here, and by what code calls of this.
 //!
-//! The command is for everyone: what each of its subcommands may do with a variable is a matter of that variable.
+//! The commands are for everyone: what each of their subcommands may do with a thing is a matter of that thing.
 
 use server::ServerWorld;
 
@@ -12,9 +12,10 @@ use crate::perm_words::{self, named, subject_shown, time_shown};
 use crate::permission::{Actor, Permissions};
 use crate::rules::Subject;
 use crate::scripts::Owner;
-use crate::shared_variables::{Asker, Entry, Refused, SharedVariables, Variable, Verb, whose};
+use crate::shared_store::{Asker, Entry, Item, Payload, Refused, SharedStore, Verb, whose};
 
 pub(crate) const SHARED_COMMAND: &str = "shared_variable";
+pub(crate) const FUNCTION_COMMAND: &str = "shared_function";
 
 /// What `revoke` takes for every verb.
 const EVERY_VERB: &str = "*";
@@ -66,7 +67,65 @@ pub(crate) fn spec() -> CommandSpec {
     )
 }
 
-/// One who does something to shared variables, as the store sees them.
+/// `/shared_function`: the same, with the verbs of a function, and a way for one who may not run code to call one.
+pub(crate) fn function_spec() -> CommandSpec {
+    let who = || Argument::word("who");
+    let name = || Argument::word("name");
+    let change =
+        |called, summary| CommandSpec::new(called, summary).class(CommandClass::Permission);
+    CommandSpec::new(
+        FUNCTION_COMMAND,
+        "says who may call and change the functions scripts share, and calls one",
+    )
+    .class(CommandClass::Read)
+    .subcommand(
+        CommandSpec::new("call", "calls a shared function, with your own power")
+            .class(CommandClass::Automation)
+            .argument(name())
+            .argument(Argument::rest("words").optional())
+            .shown_as(&["NAME [WORDS...]"]),
+    )
+    .subcommand(
+        change(
+            "grant",
+            "lets a player or a group call, change or share one of your shared functions",
+        )
+        .argument(who())
+        .argument(Argument::choice(
+            "verb",
+            &["call", "call_as_owner", "write", "share"],
+        ))
+        .argument(name())
+        .argument(Argument::rest("time").optional())
+        .shown_as(&["WHO call|call_as_owner|write|share NAME [for TIME]"]),
+    )
+    .subcommand(
+        change("revoke", "takes that back: * for all four")
+            .argument(who())
+            .argument(Argument::choice(
+                "verb",
+                &["call", "call_as_owner", "write", "share", EVERY_VERB],
+            ))
+            .argument(name()),
+    )
+    .subcommand(CommandSpec::new(
+        "list",
+        "lists the shared functions you own or may use",
+    ))
+    .subcommand(
+        CommandSpec::new("rules", "says who holds what on a shared function").argument(name()),
+    )
+    .subcommand(
+        CommandSpec::new(
+            "why",
+            "says what someone may do with a shared function, and why",
+        )
+        .argument(who())
+        .argument(name()),
+    )
+}
+
+/// One who does something to shared things, as the store sees them.
 pub(crate) fn asker(permissions: &Permissions, actor: &Actor) -> Asker {
     match actor {
         Actor::Console => Asker {
@@ -83,8 +142,8 @@ pub(crate) fn asker(permissions: &Permissions, actor: &Actor) -> Asker {
 }
 
 /// Runs a call. The lines are for whoever called.
-pub(crate) fn run(
-    store: &mut SharedVariables,
+pub(crate) fn run<P: Payload>(
+    store: &mut SharedStore<P>,
     permissions: &Permissions,
     actor: &Actor,
     arguments: &Arguments<'_>,
@@ -100,8 +159,12 @@ pub(crate) fn run(
             let to = subject(arguments.word(0))?;
             let verb = Verb::from_name(arguments.word(1)).expect("the tree takes only a verb");
             let name = arguments.word(2);
-            let usage = "/shared_variable grant WHO read|write|share NAME [for TIME]";
-            let length = for_how_long(arguments.rest(3), usage)?
+            let usage = format!(
+                "/shared_{} grant WHO {} NAME [for TIME]",
+                P::KIND.noun,
+                verbs_written(P::KIND.verbs)
+            );
+            let length = for_how_long(arguments.rest(3), &usage)?
                 .map(|typed| perm_words::ticks_of(typed, permissions.ticks_per_second()))
                 .transpose()?;
             let until = length.map(|length| now.saturating_add(length));
@@ -123,7 +186,7 @@ pub(crate) fn run(
         ["revoke"] => {
             let from = subject(arguments.word(0))?;
             let verbs = match arguments.word(1) {
-                EVERY_VERB => Verb::ALL.to_vec(),
+                EVERY_VERB => P::KIND.verbs.to_vec(),
                 one => vec![Verb::from_name(one).expect("the tree takes only a verb or *")],
             };
             let name = arguments.word(2);
@@ -144,15 +207,20 @@ pub(crate) fn run(
                     if owner == asker.owner {
                         return format!("{name}: yours");
                     }
-                    let may: Vec<Verb> = Verb::ALL
-                        .into_iter()
+                    let may: Vec<Verb> = P::KIND
+                        .verbs
+                        .iter()
+                        .copied()
                         .filter(|&verb| store.may(&asker, name, serial, verb, now))
                         .collect();
                     format!("{name}: {}; you may {}", whose(owner), listed(&may))
                 })
                 .collect();
             Ok(if lines.is_empty() {
-                vec!["you own no shared variable and may use none".to_owned()]
+                vec![format!(
+                    "you own no shared {} and may use none",
+                    P::KIND.noun
+                )]
             } else {
                 lines
             })
@@ -190,18 +258,18 @@ pub(crate) fn run(
             let variable = looked_at(store, &asker, name, now)?;
             Ok(why(variable, name, &about, permissions, world, now))
         }
-        other => unreachable!("/shared_variable has no subcommand {other:?}"),
+        other => unreachable!("/shared_{} has no subcommand {other:?}", P::KIND.noun),
     }
 }
 
 /// The variable of a name, for one who may look at who holds what on it: its owner, who holds anything on it, root and
 /// the console.
-fn looked_at<'store>(
-    store: &'store SharedVariables,
+fn looked_at<'store, P: Payload>(
+    store: &'store SharedStore<P>,
     asker: &Asker,
     name: &str,
     now: u64,
-) -> Result<&'store Variable, String> {
+) -> Result<&'store Item<P>, String> {
     let variable = store.get(name).map_err(|refused| refused.to_string())?;
     if variable.is_known_to(asker, now) {
         Ok(variable)
@@ -217,8 +285,8 @@ fn looked_at<'store>(
 }
 
 /// A line for each verb: whether `about` may, and what says so.
-fn why(
-    variable: &Variable,
+fn why<P: Payload>(
+    variable: &Item<P>,
     name: &str,
     about: &Subject,
     permissions: &Permissions,
@@ -242,7 +310,7 @@ fn why(
         Subject::Player(key) => *about == Subject::Player(*key),
     };
     let mut lines = vec![format!("{shown} and {name}:")];
-    for verb in Verb::ALL {
+    for &verb in P::KIND.verbs {
         let written = || {
             variable
                 .entries
@@ -286,6 +354,15 @@ fn left(permissions: &Permissions, until: Option<u64>, now: u64) -> String {
             time_shown(until.saturating_sub(now), permissions.ticks_per_second())
         )
     })
+}
+
+/// The verbs of a kind as a command line writes them: `read|write|share`.
+fn verbs_written(verbs: &[Verb]) -> String {
+    verbs
+        .iter()
+        .map(|verb| verb.name())
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 fn listed(verbs: &[Verb]) -> String {

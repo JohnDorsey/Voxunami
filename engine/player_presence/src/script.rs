@@ -199,4 +199,33 @@ pub(crate) fn declare(registrar: &mut Registrar<'_>, presence: &SharedPresence) 
             },
         );
     }
+    // the other way round from a player's `planet`: the players that name a planet, as a level lists its own (the reader's
+    // business, and with `engine:script.observe_other_players` everyone's)
+    let presence = std::sync::Arc::clone(presence);
+    registrar.script_attribute(
+        ScriptAttribute::new(
+            Subject::Planet,
+            "players",
+            "who is on or near it (all of them for who may observe other players, else the reader)",
+        )
+        .seen_by_anyone(),
+        move |reading, thing| {
+            let Thing::Planet(wanted) = thing else {
+                unreachable!("declared for planets");
+            };
+            let presence = lock(&presence);
+            let there = reading
+                .connected_players()
+                .into_iter()
+                .filter(|&key| reading.may_observe_other_players() || reading.me() == Some(key))
+                .filter(|&key| {
+                    body(&presence, reading, Thing::Player(key))
+                        .ok()
+                        .is_some_and(|body| planet(reading, &body) == Some(wanted))
+                });
+            Ok(Datum::List(
+                there.map(|key| Datum::Thing(Thing::Player(key))).collect(),
+            ))
+        },
+    );
 }

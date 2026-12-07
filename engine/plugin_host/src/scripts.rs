@@ -12,8 +12,8 @@ use line_language::CommandValue;
 use protocol::{ClientId, PlayerKey};
 use rand_core::{OsRng, RngCore};
 use script_host::{
-    ErrorKind, FailureKind, ObjectId, Returned, RunSettings, ScriptCall, ScriptClass, ScriptEngine,
-    ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue, ScriptWorld,
+    ErrorKind, FailureKind, KeptSession, ObjectId, Returned, RunSettings, ScriptCall, ScriptClass,
+    ScriptEngine, ScriptError, ScriptLimits, ScriptObject, ScriptSession, ScriptValue, ScriptWorld,
 };
 use server::ServerWorld;
 use voxel_space::{GridId, LevelIndex};
@@ -25,8 +25,10 @@ use crate::script_data::{
     Datum, Reading, Seen, Subject, Thing, grid_number, grids_of, is_planet, is_ship, planet_name,
     voxel_of,
 };
+use crate::script_functions;
 use crate::script_saves::{self, SavedScripts};
 use crate::script_sharing;
+use crate::shared_functions::SharedFunctions;
 use crate::shared_variables::SharedVariables;
 
 /// Whose variables a script has.
@@ -72,12 +74,25 @@ pub(crate) fn create_shared_permission() -> CommandNode {
     }
 }
 
+/// To create shared functions: of who may run code, everyone, until an administrator says otherwise
+/// (`scripting-functions-review.md` F2). Calling one is a matter of its own grants.
+pub(crate) fn create_shared_functions_permission() -> CommandNode {
+    CommandNode {
+        id: CommandId::new("engine", &["script", "create_shared_functions"]),
+        class: Some(CommandClass::Automation),
+        runs: true,
+        access: DefaultAccess::Everyone,
+        typed_as: Some("create_shared_functions"),
+    }
+}
+
 /// The permissions that are not commands, which the list of what can be granted holds besides the commands.
 pub(crate) fn permission_nodes() -> Vec<CommandNode> {
     vec![
         run_permission(),
         observe_permission(),
         create_shared_permission(),
+        create_shared_functions_permission(),
     ]
 }
 
@@ -218,6 +233,17 @@ fn object(
 }
 
 /// The handle of a thing. What it carries is what names it, which is read without asking.
+/// The player an owner is, as a script holds them: the player, or the console's stand-in.
+pub(crate) fn owner_handle(owner: Owner, world: &ServerWorld) -> ScriptValue {
+    handle(
+        match owner {
+            Owner::Console => Thing::Console,
+            Owner::Player(key) => Thing::Player(key),
+        },
+        world,
+    )
+}
+
 fn handle(thing: Thing, world: &ServerWorld) -> ScriptValue {
     let name = thing.subject().type_name();
     match thing {
@@ -474,6 +500,27 @@ impl<'world> ServerView<'world> {
         }
     }
 
+    /// The player a key stands for, or for `None` the console's: what a shared variable's `owner` is when it is made again
+    /// from a record, from the key alone (the player need not be here).
+    pub(crate) fn owner_from_key(&self, call: &ScriptCall) -> Result<ScriptValue, ScriptError> {
+        let owner = match call.arguments.as_slice() {
+            [ScriptValue::None] => Owner::Console,
+            [ScriptValue::Text(text)] => Owner::Player(text.parse().map_err(|_| {
+                ScriptError::new(
+                    ErrorKind::Value,
+                    format!("'{text}' is not a key: a key is 64 hexadecimal digits"),
+                )
+            })?),
+            _ => {
+                return Err(ScriptError::new(
+                    ErrorKind::Type,
+                    format!("{} takes a key, or None", call.function),
+                ));
+            }
+        };
+        Ok(owner_handle(owner, self.world))
+    }
+
     /// The player whose line this is: the player who typed it, or for the console the player that stands for it.
     pub(crate) fn calling_player(&self) -> ScriptValue {
         handle(self.me.map_or(Thing::Console, Thing::Player), self.world)
@@ -517,6 +564,11 @@ impl<'world> ServerView<'world> {
                 "shared_variables" => {
                     return Ok(Some(ScriptValue::Offered(
                         script_sharing::OFFERED.to_owned(),
+                    )));
+                }
+                "shared_functions" => {
+                    return Ok(Some(ScriptValue::Offered(
+                        script_functions::OFFERED.to_owned(),
                     )));
                 }
                 // anything else of the server is declared like an attribute of any thing
@@ -581,6 +633,10 @@ impl<'world> ServerView<'world> {
                     (
                         "shared_variables",
                         "variables the server keeps for scripts to share",
+                    ),
+                    (
+                        "shared_functions",
+                        "functions the server keeps for scripts to share",
                     ),
                 ] {
                     lines.push(format!("  {collection}: {what}: help(server.{collection})"));
@@ -822,6 +878,7 @@ impl Loan {
         let settings = RunSettings {
             random_seed: self.random_seed.clone(),
             value_through: in_a_hole.then(|| HOLE_VALUE_FUNCTION.to_owned()),
+            inputs: Vec::new(),
         };
         let limits = self.session.limits().clone();
         let left_out_before = self.session.kept().left_out();
@@ -864,6 +921,11 @@ impl Loan {
 }
 
 impl Loan {
+    /// What the session held when the run began, for the definitions a shared function is made from.
+    pub(crate) fn kept_before(&self) -> Arc<KeptSession> {
+        self.session.kept_shared()
+    }
+
     /// The lines the owner is to be told, each once.
     pub(crate) fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notices)
@@ -879,6 +941,8 @@ pub(crate) struct Scripts {
     saved: SavedScripts,
     /// The variables scripts share.
     pub(crate) shared: SharedVariables,
+    /// The functions scripts share.
+    pub(crate) functions: SharedFunctions,
     /// Whose connection is whose, because by the time a client has left the world no longer says.
     keys: BTreeMap<ClientId, PlayerKey>,
     secret: Option<[u8; 32]>,
@@ -892,6 +956,7 @@ impl Default for Scripts {
             sessions: BTreeMap::new(),
             saved: SavedScripts::default(),
             shared: SharedVariables::default(),
+            functions: SharedFunctions::default(),
             keys: BTreeMap::new(),
             secret: None,
             prelude: prelude(&[]),
@@ -923,6 +988,7 @@ impl Scripts {
     pub(crate) fn load(&mut self, sections: &[Section]) {
         self.saved = SavedScripts::read(sections);
         self.shared = SharedVariables::load(sections);
+        self.functions = SharedFunctions::load(sections);
     }
 
     /// The section a save of the world holds of scripts, if it is to be written.
@@ -970,6 +1036,42 @@ impl Scripts {
         seed
     }
 
+    /// A session as every one starts: the prelude, and what the game offers, answers and keeps of it. Nothing of anyone's is
+    /// in it.
+    pub(crate) fn new_session(&self, limits: ScriptLimits) -> ScriptSession {
+        let data_functions: Vec<&str> = script_sharing::FUNCTIONS
+            .iter()
+            .chain(&script_functions::FUNCTIONS)
+            .copied()
+            .collect();
+        let kept_kinds: Vec<&str> = script_sharing::KEPT_KINDS
+            .iter()
+            .chain(&script_functions::KEPT_KINDS)
+            .copied()
+            .collect();
+        ScriptSession::with_prelude(limits, Arc::clone(&self.prelude))
+            .offering(&[script_sharing::OFFERED, script_functions::OFFERED])
+            .giving_data_to(&data_functions)
+            .answering_while_restoring(&[script_sharing::OWNER])
+            .keeping_objects(&kept_kinds, script_sharing::KEPT_AS)
+            .keeping_references_to(&REFERENCE_CLASSES)
+    }
+
+    /// Where the random numbers of a function start: the caller's seed, and which function and which call of the line.
+    pub(crate) fn seed_for_function(
+        &mut self,
+        owner: &Owner,
+        tick: u64,
+        name: &str,
+        calls: u32,
+    ) -> Vec<u8> {
+        let mut seed = self.seed(owner, tick);
+        seed.push(2);
+        seed.extend_from_slice(name.as_bytes());
+        seed.extend_from_slice(&calls.to_le_bytes());
+        seed
+    }
+
     /// Lends `owner`'s session and the interpreter for a run at world time `tick`; [`Scripts::take_back`] returns them. The
     /// error: they are out already, which is code running code.
     pub(crate) fn lend(&mut self, owner: Owner, tick: u64) -> Result<Loan, String> {
@@ -980,12 +1082,7 @@ impl Scripts {
         let random_seed = self.seed(&owner, tick);
         let mut notices = Vec::new();
         let session = self.sessions.remove(&owner).unwrap_or_else(|| {
-            let session =
-                ScriptSession::with_prelude(ScriptLimits::default(), Arc::clone(&self.prelude))
-                    .offering(&[script_sharing::OFFERED])
-                    .giving_data_to(&script_sharing::FUNCTIONS)
-                    .keeping_objects(&script_sharing::KEPT_KINDS, script_sharing::KEPT_AS)
-                    .keeping_references_to(&REFERENCE_CLASSES);
+            let session = self.new_session(ScriptLimits::default());
             match self.saved.record(owner) {
                 Ok(Some(record)) => session.with_kept(record),
                 Ok(None) => session,

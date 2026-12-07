@@ -1,8 +1,11 @@
 //! What the store of shared variables promises (`docs/specs/scripting-sharing-review.md` V2 and V5 to V9).
 
+use std::collections::BTreeSet;
+
 use protocol::PlayerKey;
 
 use super::*;
+use crate::permission::short;
 
 fn key(number: u8) -> PlayerKey {
     PlayerKey::new([number; 32])
@@ -89,7 +92,7 @@ fn a_name_is_lower_case_letters_digits_and_underscores_with_a_letter_first() {
         &"x".repeat(33),
     ] {
         let error = store.create(&player(1), bad, number(1)).unwrap_err();
-        assert!(matches!(error, Refused::BadName(_)), "{bad:?}: {error:?}");
+        assert!(matches!(error, Refused::BadName(..)), "{bad:?}: {error:?}");
     }
 }
 
@@ -219,7 +222,7 @@ fn what_was_taken_away_is_said_with_who_took_it_and_when() {
             &player(1),
             "score",
             &one_player(2),
-            &Verb::ALL,
+            &Verb::OF_A_VARIABLE,
             "Alex",
             12_000
         ),
@@ -258,7 +261,7 @@ fn the_owner_cannot_be_granted_or_lose_what_is_theirs() {
                 &console(),
                 "score",
                 &one_player(1),
-                &Verb::ALL,
+                &Verb::OF_A_VARIABLE,
                 "console",
                 0,
             )
@@ -358,7 +361,14 @@ fn a_revoke_of_several_that_one_may_not_make_whole_changes_nothing() {
     grant(&mut store, &player(1), one_player(3), Verb::Write);
     assert!(
         store
-            .revoke(&player(2), "score", &one_player(3), &Verb::ALL, "two", 0)
+            .revoke(
+                &player(2),
+                "score",
+                &one_player(3),
+                &Verb::OF_A_VARIABLE,
+                "two",
+                0
+            )
             .is_err()
     );
     assert!(read(&store, &player(3), serial, 0).is_ok());
@@ -367,7 +377,7 @@ fn a_revoke_of_several_that_one_may_not_make_whole_changes_nothing() {
 #[test]
 fn only_the_owner_root_and_the_console_delete_and_a_new_one_of_the_name_is_another() {
     let (mut store, serial) = with_score();
-    for verb in Verb::ALL {
+    for verb in Verb::OF_A_VARIABLE {
         grant(&mut store, &player(1), one_player(2), verb);
     }
     let owner = short(&key(1));
@@ -453,7 +463,7 @@ fn an_owner_has_a_hundred_variables_at_most() {
     }
     assert!(matches!(
         store.create(&player(1), "one_more", number(0)),
-        Err(Refused::TooMany)
+        Err(Refused::TooMany(KeptValue::KIND))
     ));
     store.create(&player(2), "one_more", number(0)).unwrap();
 }
@@ -484,7 +494,7 @@ fn a_variable_keeps_only_so_many_grants_and_makes_way_by_dropping_what_is_over()
     let one_more = Subject::Group("late".to_owned());
     assert_eq!(
         store.grant(&player(1), "score", one_more.clone(), Verb::Read, None, 0),
-        Err(Refused::TooManyGrants)
+        Err(Refused::TooManyGrants(KeptValue::KIND))
     );
     store
         .revoke(
