@@ -44,6 +44,19 @@ GPU_PROGRAMS = (
 # What in a test program's source opens a device (used to check the list above, not to make it).
 DEVICE_CALLS = re.compile(r"all_physical_adapters\(|GraphicsContext::(headless|new|with_adapter)\(|request_adapter\(|request_device\(")
 TIMES_FILE = os.path.join("target", "test-gate-times.json")
+# Where no earlier run is known (a fresh checkout) these start first: the longest programs of 2026-12-06 (docs/test-suite.md), longest first.
+LONGEST_PROGRAMS = (
+    "engine/world_view/tests/lod.rs",
+    "games/voxunami_cave/tests/golden_session.rs",
+    "games/voxunami_cave/tests/ship_parity.rs",
+    "games/voxunami_cave/tests/multiscale.rs",
+    "games/voxunami_cave/tests/play.rs",
+    "games/voxunami_cave/tests/docking.rs",
+    "engine/world_view/tests/coarse_agreement.rs",
+    "games/voxunami_cave/src/lib.rs",
+    "engine/coarse_cells/tests/progressive_swaps.rs",
+    "games/voxunami_cave/tests/group_goes_on_a_rail.rs",
+)
 
 
 def kill_tree(process):
@@ -54,6 +67,12 @@ def kill_tree(process):
         import signal
 
         os.killpg(process.pid, signal.SIGKILL)
+
+
+def clipped(output, width=300, keep=8000):
+    """The end of a program's output with long lines cut: a failed picture comparison prints both pictures, which would bury the message."""
+    lines = [line if len(line) <= width else f"{line[:width]} ... ({len(line)} characters)" for line in output.splitlines()]
+    return "\n".join(lines)[-keep:]
 
 
 def test_programs(workspace, cargo_arguments):
@@ -124,7 +143,14 @@ def main():
         earlier = json.load(open(os.path.join(workspace, TIMES_FILE)))
     except (OSError, ValueError):
         earlier = {}
-    programs.sort(key=lambda program: -earlier.get(program["source"], 0))
+    def expected_seconds(program):
+        if program["source"] in earlier:
+            return earlier[program["source"]]
+        if program["source"] in LONGEST_PROGRAMS:
+            return 10000 - LONGEST_PROGRAMS.index(program["source"])
+        return 0
+
+    programs.sort(key=lambda program: -expected_seconds(program))
     if options.skip_gpu:
         programs = [program for program in programs if not program["gpu"]]
     if options.only_gpu:
@@ -211,7 +237,7 @@ def main():
           f"build {built - began:.0f} s, run {ran - built:.0f} s ({options.workers} at a time and the graphics lane), doc tests {doc_seconds:.0f} s, "
           f"all {time.time() - began:.0f} s", flush=True)
     for source, output in failures:
-        print(f"\n===== FAILED: {source} =====\n{output[-6000:]}")
+        print(f"\n===== FAILED: {source} =====\n{clipped(output)}")
     sys.exit(1 if failures else 0)
 
 

@@ -17,7 +17,7 @@ cores and 12 threads, 31 GB, the dev profile, `VOX_REQUIRE_GPU=1`, four graphics
 | `python tools/test_gate.py` | **11.0 min** (658 s) | idle machine; 4,552 passed, 0 failed; the first run, with the graphics lane at normal priority, took 16.2 min |
 
 The script builds once (`cargo test --workspace --no-run`) and runs the 247 test programs from a pool, longest first (the times of the last
-run are in `target/test-gate-times.json`). The programs that open a graphics device (`GPU_PROGRAMS` in the script: `gpu_rendering` and seven
+run are in `target/test-gate-times.json`; with no file, as on a fresh checkout, the ten longest programs of 2026-12-06 start first, and such a run took 10.6 min). The programs that open a graphics device (`GPU_PROGRAMS` in the script: `gpu_rendering` and seven
 of Cave's and 2048's) run one at a time in a lane of their own beside the pool, at above normal priority on Windows: the GPU tests take turns
 because devices used at once have hung this machine twice (`GPU_TURN`). A program that opens a device and is not in the list is found in its
 source, run in the lane, and reported, so the list cannot go stale quietly. Arguments after `--` go to cargo (`-- --exclude renderer`).
@@ -63,6 +63,9 @@ Measured with a runner that timed every test program (wall time, CPU time of the
   a setting of the machine, so it is not touched.
 - Building a subset (`-p x`) unifies features differently and compiles some dependencies again (53 s for two small crates); a `--workspace`
   build keeps one set. A `--workspace --test x` build does the same when the test names fewer packages.
+- **One failure in five gate runs**: a byte-exact picture comparison in `gpu_rendering` (`pack_settings.rs`, the cel pack's steps), of the same kind
+  as two failures of 2026-11-19 on the integrated AMD adapter, so *believed* the known fault; it passed 30 of 30 alone with the adapters opened once and
+  30 of 30 as it was. Whether opening them once makes it likelier cannot be told from 7 runs against 2 (`test-flakes.md` has the entry and what would settle it).
 - Old notes said that nothing else can build while `cargo test` runs. In cargo 1.99 a second `cargo test --no-run` returned in 1.7 s while the
   first was running tests; while it builds, the lock is held as before (not tried again).
 
