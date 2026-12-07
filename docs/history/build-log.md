@@ -3050,3 +3050,13 @@ Phase 7 after the owner approved F1 to F14. Tests first in each piece; what is b
 - **Found while testing:** a failure chain says `shared function loop failed:` once for each function that called another, which I first expected to be said once; I kept it, since it shows the chain. A test of mine ran a command with `quietly` that gives a value, three times.
 - **Not run:** nothing in the game with a window; Linux; no call was timed in a real server (the review's 1.1 ms is from a throwaway test, not this code).
 
+## Scripting: marks and the actor with a ceiling (2026-12-07, branch `scripting-integration`)
+
+Phase 7, step 5; what is built is in `scripting-spec.md` ("As built (phase 7, step 5)"). Tests first.
+
+- **A fault of step 4, pushed that morning:** `commands.shared_function.call(...)` reset the line's depth, call, step and command counts, so a function could recurse through it without end. Reproduced with a test that stops itself at 12 (12 levels where 4 is the limit), then fixed by keeping the counts on the line. The test of step 4 only called through `server.shared_functions`.
+- **Fork:** `MontyRepl::set_runtime_compilation(false)` (4756ff2b), 3 tests; the interpreter's tests 1,415 passed. `monty-datatest` and the Python and JavaScript suites were not run (the switch is off by default).
+- **Lookups renamed** (the owner): `get_by_nickname`, `get_by_key`, `get_by_number`.
+- **Golden session:** `/nonsense`'s reply grew by `|mark|unmark` and `|calls`, 18 bytes, to 7,223,173; control run with the three hidden gave the old numbers.
+- **Broken on purpose 22 ways** (a function that may change rights, a ban passed over, a ceiling that covers all, an owner who may all, a check that ignores the function, a stranger's function callable, a marked run that compiles, another's edit keeping the mark, the owner's losing it, delete from a function, a delete keeping mark or calls, the verbs swapped, call_as_owner from a sharer, root marking another's, anyone unmarking, a pack or a rights command in a mark, stale marks kept at the start, calls not noted, marks not written, a failed writing not said): all noticed.
+- **Not run:** nothing in the game with a window, so neither the new commands as typed there nor the `.marks` file from a real `serve`; Linux; no call timed.

@@ -141,7 +141,7 @@ impl ScriptWorld for StandInWorld {
                 .stored
                 .clone()
                 .map_or(ScriptValue::None, ScriptValue::Data)),
-            (Some(ObjectId(PLAYERS)), "by_nickname", [ScriptValue::Text(wanted)]) => [1, 2]
+            (Some(ObjectId(PLAYERS)), "get_by_nickname", [ScriptValue::Text(wanted)]) => [1, 2]
                 .into_iter()
                 .find(|number| nickname(*number).eq_ignore_ascii_case(wanted))
                 .map(player)
@@ -579,11 +579,11 @@ fn the_operating_system_is_out_of_reach() {
 fn a_player_is_found_by_nickname_and_read_live() {
     let mut fixture = Fixture::new();
     assert_eq!(
-        fixture.value("server.players.by_nickname('Alex').nickname"),
+        fixture.value("server.players.get_by_nickname('Alex').nickname"),
         "'Alex'"
     );
     assert_eq!(
-        fixture.value("server.players.by_nickname('blake').key"),
+        fixture.value("server.players.get_by_nickname('blake').key"),
         "'key2'"
     );
     assert_eq!(fixture.value("me.nickname"), "'Alex'");
@@ -592,7 +592,7 @@ fn a_player_is_found_by_nickname_and_read_live() {
 #[test]
 fn a_nickname_nobody_has_is_an_error_that_says_so() {
     let mut fixture = Fixture::new();
-    let (kind, message) = fixture.failure("server.players.by_nickname('Nobody')");
+    let (kind, message) = fixture.failure("server.players.get_by_nickname('Nobody')");
     assert_eq!(
         (kind, message.as_str()),
         (
@@ -607,7 +607,7 @@ fn a_script_can_catch_what_the_game_refuses() {
     let mut fixture = Fixture::new();
     let code = "
 try:
-    server.players.by_nickname('Nobody')
+    server.players.get_by_nickname('Nobody')
     found = True
 except LookupError:
     found = False
@@ -620,11 +620,11 @@ found
 fn two_players_are_equal_only_when_they_are_the_same_player() {
     let mut fixture = Fixture::new();
     assert_eq!(
-        fixture.value("server.players.by_nickname('Alex') == me"),
+        fixture.value("server.players.get_by_nickname('Alex') == me"),
         "True"
     );
     assert_eq!(
-        fixture.value("server.players.by_nickname('Blake') == me"),
+        fixture.value("server.players.get_by_nickname('Blake') == me"),
         "False"
     );
     assert_eq!(fixture.value("me in server.players.all()"), "True");
@@ -680,7 +680,7 @@ fn two_positions_are_equal_when_their_three_numbers_are() {
     let mut fixture = Fixture::new();
     assert_eq!(fixture.value("me.position == me.position"), "True");
     assert_eq!(
-        fixture.value("me.position == server.players.by_nickname('Blake').position"),
+        fixture.value("me.position == server.players.get_by_nickname('Blake').position"),
         "False"
     );
 }
@@ -689,7 +689,7 @@ fn two_positions_are_equal_when_their_three_numbers_are() {
 fn what_the_game_refuses_to_show_this_actor_is_a_permission_error() {
     let mut fixture = Fixture::new();
     assert_eq!(fixture.value("me.inventory"), "[('voxunami_cave:iron', 3)]");
-    let (kind, message) = fixture.failure("server.players.by_nickname('Blake').inventory");
+    let (kind, message) = fixture.failure("server.players.get_by_nickname('Blake').inventory");
     assert_eq!(kind, FailureKind::Raised);
     assert_eq!(
         message,
@@ -697,7 +697,7 @@ fn what_the_game_refuses_to_show_this_actor_is_a_permission_error() {
     );
     fixture.world.may_observe_others = true;
     assert_eq!(
-        fixture.value("len(server.players.by_nickname('Blake').inventory)"),
+        fixture.value("len(server.players.get_by_nickname('Blake').inventory)"),
         "1"
     );
 }
@@ -826,7 +826,7 @@ fn a_handle_given_back_to_the_game_is_the_handle_it_gave() {
         "'Player 3 101 key=Text(\"key1\")'"
     );
     // also one kept from an earlier line, and one inside a list
-    fixture.run("kept = server.players.by_nickname('Blake')");
+    fixture.run("kept = server.players.get_by_nickname('Blake')");
     assert!(
         fixture
             .value("server.players.which(kept)")

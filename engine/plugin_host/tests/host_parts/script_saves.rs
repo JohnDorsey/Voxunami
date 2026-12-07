@@ -310,7 +310,7 @@ fn a_reference_to_a_player_or_to_a_list_of_them_is_saved_and_comes_back_a_handle
     quietly(
         &mut rig,
         &mut root,
-        ">friend = server.players.by_nickname('player_2')",
+        ">friend = server.players.get_by_nickname('player_2')",
     );
     quietly(
         &mut rig,
@@ -331,7 +331,7 @@ fn a_reference_to_a_player_or_to_a_list_of_them_is_saved_and_comes_back_a_handle
         run(
             &mut rig,
             &mut root,
-            ">friend == server.players.by_nickname('player_2')"
+            ">friend == server.players.get_by_nickname('player_2')"
         ),
         ["True"]
     );
@@ -346,7 +346,7 @@ fn a_reference_survives_the_server_stopping_and_to_one_who_is_away_it_says_so() 
     quietly(
         &mut rig,
         &mut root,
-        ">friend = server.players.by_nickname('player_2')",
+        ">friend = server.players.get_by_nickname('player_2')",
     );
     let mut rig = restarted(rig);
     let mut root = sign_on(&mut rig, 1);

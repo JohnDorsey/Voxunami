@@ -108,7 +108,7 @@ fn a_player_aboard_a_ship_reads_their_place_in_it_and_in_the_level() {
         say(
             &mut scene,
             &mut player,
-            ">get_calling_player().ship == server.ships.by_number(0)"
+            ">get_calling_player().ship == server.ships.get_by_number(0)"
         ),
         "True"
     );
@@ -213,7 +213,7 @@ fn a_ship_a_level_and_a_planet_are_kept_by_a_shared_variable_as_references_and_r
         say(
             &mut scene,
             &mut player,
-            ">v = kept.get()\n(v['ship'] == server.ships.by_number(0), v['ship'].number, v['level'].name, v['me'] == get_calling_player())"
+            ">v = kept.get()\n(v['ship'] == server.ships.get_by_number(0), v['ship'].number, v['level'].name, v['me'] == get_calling_player())"
         ),
         "(True, 0, 'voxunami_cave:overworld', True)"
     );

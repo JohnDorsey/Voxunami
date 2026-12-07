@@ -118,16 +118,16 @@ const NEEDS_TO_OBSERVE: &str = " (needs engine:script.observe_other_players)";
 /// The ways of finding things that each of `server`'s collections has, as `help()` says them.
 const PLAYER_WAYS: &[(&str, &str)] = &[
     ("get_all()", "every player who is connected"),
-    ("by_nickname(name)", "the player of a nickname"),
-    ("by_key(key)", "the player of a key"),
+    ("get_by_nickname(name)", "the player of a nickname"),
+    ("get_by_key(key)", "the player of a key"),
 ];
 const SHIP_WAYS: &[(&str, &str)] = &[
     ("get_all()", "every ship"),
-    ("by_number(number)", "the ship of a number"),
+    ("get_by_number(number)", "the ship of a number"),
 ];
 const PLANET_WAYS: &[(&str, &str)] = &[
     ("get_all()", "every planet"),
-    ("by_number(number)", "the planet of a number"),
+    ("get_by_number(number)", "the planet of a number"),
     (
         "get_by_name(name)",
         "the planet of the generator a name names",
@@ -755,7 +755,7 @@ impl<'world> ServerView<'world> {
             (_, "get_all", []) => Ok(ScriptValue::List(
                 all.iter().map(|&thing| handle(thing, self.world)).collect(),
             )),
-            (Some(PLAYERS_ID), "by_nickname", [ScriptValue::Text(wanted)]) => {
+            (Some(PLAYERS_ID), "get_by_nickname", [ScriptValue::Text(wanted)]) => {
                 named(wanted, &|thing| {
                     let Thing::Player(key) = thing else {
                         return None;
@@ -764,7 +764,7 @@ impl<'world> ServerView<'world> {
                     Some(self.world.nickname(client)?.as_str().to_owned())
                 })
             }
-            (Some(PLAYERS_ID), "by_key", [ScriptValue::Text(wanted)]) => {
+            (Some(PLAYERS_ID), "get_by_key", [ScriptValue::Text(wanted)]) => {
                 let key: PlayerKey = wanted.parse().map_err(|_| {
                     ScriptError::new(
                         ErrorKind::Value,
@@ -775,7 +775,7 @@ impl<'world> ServerView<'world> {
                     .then(|| handle(Thing::Player(key), self.world))
                     .ok_or_else(|| missing("no player with that key is here"))
             }
-            (Some(SHIPS_ID | PLANETS_ID), "by_number", [ScriptValue::Integer(number)]) => all
+            (Some(SHIPS_ID | PLANETS_ID), "get_by_number", [ScriptValue::Integer(number)]) => all
                 .iter()
                 .copied()
                 .find(|thing| match thing {
@@ -804,9 +804,11 @@ impl<'world> ServerView<'world> {
                     Some(data.level_id(level)?.to_string())
                 })
             }
-            (_, "get_all" | "by_nickname" | "by_key" | "by_number" | "get_by_name", _) => {
-                Err(wrong())
-            }
+            (
+                _,
+                "get_all" | "get_by_nickname" | "get_by_key" | "get_by_number" | "get_by_name",
+                _,
+            ) => Err(wrong()),
             _ => Err(unknown()),
         }
     }

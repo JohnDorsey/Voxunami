@@ -189,7 +189,7 @@ pub(super) fn one(rig: &mut Rig, client: &mut Client, line: &str) -> String {
     said.into_iter().next().unwrap()
 }
 
-const OTHER: &str = ">other = server.players.by_nickname('player')";
+const OTHER: &str = ">other = server.players.get_by_nickname('player')";
 
 pub(super) fn refused(what: &str) -> String {
     format!("PermissionError: you may not read {what}: it is for ops ({SECRET})")
@@ -240,7 +240,7 @@ fn a_plugin_declares_what_a_script_reads_and_who_may() {
         one(
             &mut rig,
             &mut root,
-            ">server.players.by_nickname('player_2').mood"
+            ">server.players.get_by_nickname('player_2').mood"
         ),
         "'calm'"
     );
@@ -450,7 +450,7 @@ fn ships_are_listed_and_read() {
         ),
         "[0, 1]"
     );
-    run(&mut rig, &mut root, ">ship = server.ships.by_number(1)");
+    run(&mut rig, &mut root, ">ship = server.ships.get_by_number(1)");
     assert_eq!(
         one(
             &mut rig,
@@ -493,7 +493,7 @@ fn ships_are_listed_and_read() {
         "(None, None, [], [])"
     );
     assert_eq!(
-        one(&mut rig, &mut root, ">server.ships.by_number(7)"),
+        one(&mut rig, &mut root, ">server.ships.get_by_number(7)"),
         "LookupError: there is no ship 7"
     );
 }
@@ -505,7 +505,7 @@ fn a_position_is_three_numbers_with_no_arithmetic() {
     run(
         &mut rig,
         &mut root,
-        ">ship = server.ships.by_number(0)\np = ship.velocity_in_level",
+        ">ship = server.ships.get_by_number(0)\np = ship.velocity_in_level",
     );
     assert_eq!(
         one(&mut rig, &mut root, ">p"),
@@ -539,7 +539,7 @@ fn another_ship_is_read_only_by_who_may_observe_but_everyone_may_count_them() {
             one(
                 &mut rig,
                 &mut second,
-                &format!(">server.ships.by_number(0).{name}")
+                &format!(">server.ships.get_by_number(0).{name}")
             ),
             refused(&format!("the {name} of a ship you are not aboard")),
             "{name}"
@@ -572,14 +572,14 @@ fn the_ship_one_is_aboard_is_ones_own_business() {
     let _ = second.replies();
     assert_eq!(run(&mut rig, &mut second, "/board 1"), ["aboard"]);
     assert_eq!(
-        one(&mut rig, &mut second, ">server.ships.by_number(1).mass"),
+        one(&mut rig, &mut second, ">server.ships.get_by_number(1).mass"),
         "500.0"
     );
     assert_eq!(
         one(
             &mut rig,
             &mut second,
-            ">server.ships.by_number(1).players == [get_calling_player()]"
+            ">server.ships.get_by_number(1).players == [get_calling_player()]"
         ),
         "True"
     );
@@ -592,7 +592,7 @@ fn the_ship_one_is_aboard_is_ones_own_business() {
         "[1]"
     );
     assert_eq!(
-        one(&mut rig, &mut second, ">server.ships.by_number(0).mass"),
+        one(&mut rig, &mut second, ">server.ships.get_by_number(0).mass"),
         refused("the mass of a ship you are not aboard")
     );
 }
@@ -601,7 +601,7 @@ fn the_ship_one_is_aboard_is_ones_own_business() {
 fn a_ship_in_a_file_has_its_number_level_and_position_and_is_not_brought_out_by_reading() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make ship 10");
-    run(&mut rig, &mut root, ">ship = server.ships.by_number(0)");
+    run(&mut rig, &mut root, ">ship = server.ships.get_by_number(0)");
     assert_eq!(run(&mut rig, &mut root, "/park 0"), ["parked"]);
     assert_eq!(
         one(&mut rig, &mut root, ">(ship.number, ship.loaded)"),
@@ -629,7 +629,7 @@ fn a_ship_in_a_file_has_its_number_level_and_position_and_is_not_brought_out_by_
 fn a_ship_that_is_gone_is_an_error_to_read_but_still_says_which_it_was() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make ship 10");
-    run(&mut rig, &mut root, ">ship = server.ships.by_number(0)");
+    run(&mut rig, &mut root, ">ship = server.ships.get_by_number(0)");
     run(&mut rig, &mut root, "/remove 0");
     assert_eq!(
         one(&mut rig, &mut root, ">ship.mass"),
@@ -665,7 +665,7 @@ fn a_planet_is_no_ship_and_anyone_may_read_it() {
     run(
         &mut rig,
         &mut second,
-        ">planet = server.planets.by_number(0)",
+        ">planet = server.planets.get_by_number(0)",
     );
     assert_eq!(
         one(
@@ -689,7 +689,7 @@ fn a_planet_is_no_ship_and_anyone_may_read_it() {
         "True"
     );
     assert_eq!(
-        one(&mut rig, &mut second, ">server.ships.by_number(0)"),
+        one(&mut rig, &mut second, ">server.ships.get_by_number(0)"),
         "LookupError: there is no ship 0"
     );
     // two of one generator have one name between them
@@ -712,7 +712,11 @@ fn what_stands_on_a_planet_is_on_that_planet() {
     // a planet one stands on is no ship one is aboard: its own business is not thereby one's own
     assert_eq!(one(&mut rig, &mut root, ">server.ships.get_all()"), "[]");
     assert_eq!(
-        one(&mut rig, &mut root, ">server.planets.by_number(0).number"),
+        one(
+            &mut rig,
+            &mut root,
+            ">server.planets.get_by_number(0).number"
+        ),
         "0"
     );
 }
@@ -723,13 +727,17 @@ fn a_planet_lists_the_ships_near_it_as_a_ship_names_its_planet() {
     run(&mut rig, &mut root, "/make planet 400");
     run(&mut rig, &mut root, "/make ship 410");
     run(&mut rig, &mut root, "/make ship 900");
-    run(&mut rig, &mut root, ">planet = server.planets.by_number(0)");
+    run(
+        &mut rig,
+        &mut root,
+        ">planet = server.planets.get_by_number(0)",
+    );
     // the near ship is the planet's, the far one is nobody's
     assert_eq!(
         one(
             &mut rig,
             &mut root,
-            ">planet.ships == [server.ships.by_number(1)]"
+            ">planet.ships == [server.ships.get_by_number(1)]"
         ),
         "True"
     );
@@ -752,7 +760,11 @@ fn a_planet_lists_the_ships_near_it_as_a_ship_names_its_planet() {
     );
     // a ship is another's business, as a level's list of them says: one who may not observe others sees only their own
     assert_eq!(
-        one(&mut rig, &mut second, ">server.planets.by_number(0).ships"),
+        one(
+            &mut rig,
+            &mut second,
+            ">server.planets.get_by_number(0).ships"
+        ),
         "[]"
     );
     assert_eq!(
@@ -772,7 +784,7 @@ fn what_is_near_a_planet_has_its_place_in_the_planets_own_coordinates_which_turn
         one(
             &mut rig,
             &mut root,
-            ">server.ships.by_number(1).planet == server.planets.by_number(0)"
+            ">server.ships.get_by_number(1).planet == server.planets.get_by_number(0)"
         ),
         "True"
     );
@@ -780,7 +792,7 @@ fn what_is_near_a_planet_has_its_place_in_the_planets_own_coordinates_which_turn
         one(
             &mut rig,
             &mut root,
-            ">server.ships.by_number(2).planet is None"
+            ">server.ships.get_by_number(2).planet is None"
         ),
         "True"
     );
@@ -789,19 +801,19 @@ fn what_is_near_a_planet_has_its_place_in_the_planets_own_coordinates_which_turn
         one(
             &mut rig,
             &mut root,
-            ">p = server.ships.by_number(1).position_in_planet
+            ">p = server.ships.get_by_number(1).position_in_planet
 (8 < abs(p.x) < 13, abs(p.z) < 2)"
         ),
         "(True, True)"
     );
     assert_eq!(run(&mut rig, &mut root, "/rail 0"), ["on a rail"]);
     rig.server.step();
-    run(&mut rig, &mut root, ">ship = server.ships.by_number(1)");
+    run(&mut rig, &mut root, ">ship = server.ships.get_by_number(1)");
     assert_eq!(
         one(
             &mut rig,
             &mut root,
-            ">ship.planet == server.planets.by_number(0)"
+            ">ship.planet == server.planets.get_by_number(0)"
         ),
         "True"
     );
@@ -819,7 +831,7 @@ fn what_is_near_a_planet_has_its_place_in_the_planets_own_coordinates_which_turn
         one(
             &mut rig,
             &mut root,
-            ">server.ships.by_number(2).planet is None"
+            ">server.ships.get_by_number(2).planet is None"
         ),
         "True"
     );
@@ -854,7 +866,7 @@ fn a_level_shows_who_is_in_it_only_to_who_may_observe_but_everyone_sees_themselv
         one(
             &mut rig,
             &mut second,
-            ">[p.nickname for p in server.ships.by_number(0).players]"
+            ">[p.nickname for p in server.ships.get_by_number(0).players]"
         ),
         "['player', 'player_2']"
     );
@@ -869,7 +881,7 @@ fn the_voxel_of_a_place_below_zero_is_the_one_below() {
         one(
             &mut rig,
             &mut root,
-            ">server.ships.by_number(0).voxel_in_level[0]"
+            ">server.ships.get_by_number(0).voxel_in_level[0]"
         ),
         "-10"
     );
@@ -887,7 +899,7 @@ fn a_ship_near_a_planet_has_a_speed_against_it_which_takes_the_planets_turning_i
         one(
             &mut rig,
             &mut root,
-            ">import math\nv = server.ships.by_number(1).velocity_in_planet\n4.5 < math.sqrt(v.x * v.x + v.z * v.z) < 6.0"
+            ">import math\nv = server.ships.get_by_number(1).velocity_in_planet\n4.5 < math.sqrt(v.x * v.x + v.z * v.z) < 6.0"
         ),
         "True"
     );
@@ -895,7 +907,7 @@ fn a_ship_near_a_planet_has_a_speed_against_it_which_takes_the_planets_turning_i
         one(
             &mut rig,
             &mut root,
-            ">server.ships.by_number(2).velocity_in_planet is None"
+            ">server.ships.get_by_number(2).velocity_in_planet is None"
         ),
         "True"
     );
@@ -938,7 +950,7 @@ fn a_handle_given_to_a_command_is_what_the_command_calls_that_thing() {
         run(
             &mut rig,
             &mut root,
-            ">r = commands.show(server.players.by_nickname('player_2'), server.ships.by_number(0), server.planets.by_number(1), server.levels.get_all()[0])"
+            ">r = commands.show(server.players.get_by_nickname('player_2'), server.ships.get_by_number(0), server.planets.get_by_number(1), server.levels.get_all()[0])"
         ),
         [format!("{}|0|1|{level}", key_of(2))]
     );
@@ -946,7 +958,7 @@ fn a_handle_given_to_a_command_is_what_the_command_calls_that_thing() {
         run(
             &mut rig,
             &mut root,
-            ">r = commands.show(words=[get_calling_player(), server.ships.by_number(0)])"
+            ">r = commands.show(words=[get_calling_player(), server.ships.get_by_number(0)])"
         ),
         [format!("{}|0", key_of(1))]
     );
@@ -960,7 +972,7 @@ fn a_command_that_takes_a_ship_by_number_takes_the_ship() {
         run(
             &mut rig,
             &mut root,
-            ">r = commands.board(server.ships.by_number(0))"
+            ">r = commands.board(server.ships.get_by_number(0))"
         ),
         ["aboard"]
     );
@@ -968,7 +980,7 @@ fn a_command_that_takes_a_ship_by_number_takes_the_ship() {
         one(
             &mut rig,
             &mut root,
-            ">server.ships.by_number(0).players == [get_calling_player()]"
+            ">server.ships.get_by_number(0).players == [get_calling_player()]"
         ),
         "True"
     );
@@ -978,11 +990,11 @@ fn a_command_that_takes_a_ship_by_number_takes_the_ship() {
 fn a_thing_that_is_gone_is_said_so_where_a_command_would_have_been_given_it() {
     let (mut rig, mut root, mut second) = reading();
     run(&mut rig, &mut root, "/make ship 10");
-    quietly_one(&mut rig, &mut root, ">ship = server.ships.by_number(0)");
+    quietly_one(&mut rig, &mut root, ">ship = server.ships.get_by_number(0)");
     quietly_one(
         &mut rig,
         &mut root,
-        ">friend = server.players.by_nickname('player_2')",
+        ">friend = server.players.get_by_nickname('player_2')",
     );
     run(&mut rig, &mut root, "/remove 0");
     assert_eq!(
@@ -1021,7 +1033,7 @@ fn what_is_no_thing_of_the_game_is_still_no_argument() {
         one(
             &mut rig,
             &mut root,
-            ">commands.show(server.ships.by_number(0).position_in_level)"
+            ">commands.show(server.ships.get_by_number(0).position_in_level)"
         ),
         "TypeError: a command takes numbers, truths, texts, lists of these, and players, ships, planets and levels"
     );

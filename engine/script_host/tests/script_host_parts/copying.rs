@@ -160,7 +160,7 @@ fn an_argument_that_is_refused_for_what_it_is_was_copied_all_the_same() {
 #[test]
 fn arguments_for_a_function_that_takes_no_data_count_as_well() {
     let mut fixture = copying(400);
-    too_much(&mut fixture, "server.players.by_nickname('x' * 500)");
+    too_much(&mut fixture, "server.players.get_by_nickname('x' * 500)");
     assert!(calls(&fixture).is_empty(), "{:?}", fixture.world.asked);
 }
 

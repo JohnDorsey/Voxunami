@@ -1,6 +1,7 @@
 //! What a line of code does with shared functions that needs a run of code: making one, changing one, and calling one
-//! (`docs/specs/scripting-functions-review.md` F1, F2 and F11). A call is a run in a session of its own, with nothing of its
-//! owner's or its caller's in it, on an interpreter of its own, and paid for out of the line that called it.
+//! (`docs/specs/scripting-functions-review.md` F1, F2, F7 to F9 and F11). A call is a run in a session of its own, with
+//! nothing of its owner's or its caller's in it, on an interpreter of its own, and paid for out of the line that called
+//! it. While it runs it is [`Acting`] for the caller, which is what a mark and the limits on every function are about.
 
 use script_host::{
     ErrorKind, FailureKind, Kept, KeptValue, RunSettings, ScriptCall, ScriptEngine, ScriptError,
@@ -9,12 +10,13 @@ use script_host::{
 
 use line_language::{Call, CommandValue};
 
-use super::{CommandRunner, Fault, HELP_PACK, RunningCode, typed};
-use crate::command::Arguments;
-use crate::permission::Actor;
+use super::{CommandRunner, Fault, HELP_PACK, RunningCode, all_nodes, typed};
+use crate::command::{Arguments, Asked, CommandClass};
+use crate::marks::Mark;
+use crate::permission::{Actor, Permissions};
 use crate::script_functions::{
-    self, CALL, CREATE, MAXIMUM_CALLS_PER_LINE, MAXIMUM_DEPTH, UPDATE, data_of, name_of, serial_of,
-    wrong,
+    self, CALL, CREATE, DELETE, MAXIMUM_CALLS_PER_LINE, MAXIMUM_DEPTH, UPDATE, data_of, name_of,
+    serial_of, wrong,
 };
 use crate::scripts::{self, Owner};
 use crate::shared_functions::FunctionSource;
@@ -23,6 +25,70 @@ use crate::shared_store::{Asker, Refused, Verb};
 /// The names a function's arguments and what it gave are held under in the session that runs it.
 const ARGUMENTS: &str = "_arguments";
 const RESULT: &str = "_result";
+
+/// A shared function that is running for the one whose line it is. It is who a check is about (F8, F9): the caller stays
+/// who commands act on.
+#[derive(Debug)]
+pub(super) struct Acting {
+    function: String,
+    owner: Owner,
+    /// Its mark, if it has one: then it runs with its owner's power, cut to this, and not with the caller's.
+    mark: Option<Mark>,
+}
+
+impl Acting {
+    /// What this function may of what is asked, where that is not simply what its caller may: `None` leaves it to the
+    /// caller's own rights.
+    pub(super) fn check(
+        &self,
+        permissions: &Permissions,
+        caller: &Actor,
+        asked: &Asked,
+        now: u64,
+    ) -> Option<Result<(), String>> {
+        if asked.class == CommandClass::Permission {
+            return Some(Err(
+                "a shared function may not change who may do what".to_owned()
+            ));
+        }
+        let mark = self.mark.as_ref()?;
+        // a ban holds whatever anyone's mark says
+        if let Some(reason) = permissions.banned(caller, asked, now) {
+            return Some(Err(reason));
+        }
+        if !mark.covers(asked) {
+            return Some(Err(format!(
+                "the mark of {} does not cover it",
+                self.function
+            )));
+        }
+        let owner_may = match self.owner {
+            Owner::Console => true,
+            Owner::Player(key) => permissions.key_may(&key, asked, now),
+        };
+        Some(if owner_may {
+            Ok(())
+        } else {
+            Err(format!("the owner of {} may not use it", self.function))
+        })
+    }
+}
+
+/// What a line has used of what is bounded for a line, however the code that uses it was reached.
+#[derive(Debug, Default)]
+pub(super) struct Spent {
+    pub(super) commands_called: u32,
+    functions_called: u32,
+    function_steps: u64,
+}
+
+/// A function cannot make, change or delete shared functions.
+fn not_from_a_function() -> ScriptError {
+    ScriptError::new(
+        ErrorKind::Permission,
+        "a shared function cannot make or change shared functions",
+    )
+}
 
 fn refused(refused: Refused) -> ScriptError {
     ScriptError::new(refused.kind(), refused.to_string())
@@ -50,6 +116,9 @@ impl RunningCode<'_, '_> {
         let now = self.runner.world.world_tick();
         let asker =
             crate::shared_command::asker(&self.runner.queue.permissions, &self.runner.caller.actor);
+        if call.function == DELETE && !self.runner.caller.acting.is_empty() {
+            return Err(not_from_a_function());
+        }
         let answered = {
             let world = &*self.runner.world;
             script_functions::answer(
@@ -61,6 +130,9 @@ impl RunningCode<'_, '_> {
             )
         };
         if let Some(answered) = answered {
+            if call.function == DELETE && answered.is_ok() {
+                self.lose_the_function(call, now)?;
+            }
             return answered;
         }
         match call.function.as_str() {
@@ -71,13 +143,34 @@ impl RunningCode<'_, '_> {
         }
     }
 
+    /// A function was deleted: what the server held of it by its name goes with it.
+    fn lose_the_function(&mut self, call: &ScriptCall, now: u64) -> Result<(), ScriptError> {
+        let Some(wanted) = data_of(call)?.first().copied() else {
+            return Err(wrong(call));
+        };
+        let name = name_of(wanted)?;
+        self.runner.queue.permissions.forget_calls(&name);
+        self.lose_the_mark(&name, "the function was deleted", now);
+        Ok(())
+    }
+
+    /// Takes the mark of a function away, if it has one, and says so if that could not be written down.
+    fn lose_the_mark(&mut self, name: &str, why: &str, now: u64) {
+        let lost =
+            self.runner
+                .queue
+                .permissions
+                .lose_mark(now, &self.runner.caller.actor, name, why);
+        if let Err(ending) = lost {
+            let said = format!("the mark of {name} is gone{ending}");
+            self.runner.caller.tell(self.runner.world, &said);
+        }
+    }
+
     /// The definition of `name` that the session of the line, as it was when the line began, saved on a line of its own.
     fn the_definition_of(&self, name: &str) -> Result<String, ScriptError> {
         let Some(before) = &self.before else {
-            return Err(ScriptError::new(
-                ErrorKind::Permission,
-                "a shared function cannot make or change shared functions",
-            ));
+            return Err(not_from_a_function());
         };
         let prefix = format!("def {name}(");
         before
@@ -141,7 +234,7 @@ impl RunningCode<'_, '_> {
                     ),
                 )
             })?;
-        self.stands_on_its_own(&name, &source)?;
+        self.stands_on_its_own(&name, asker.owner, &source)?;
         let serial = self
             .runner
             .queue
@@ -177,13 +270,20 @@ impl RunningCode<'_, '_> {
             .map_err(refused)?;
         // (refused before anything is run for one who may not)
         let functions = &self.runner.queue.scripts.functions;
-        functions
-            .the_one(&name, serial)
-            .map_err(refused)?
+        let function = functions.the_one(&name, serial).map_err(refused)?;
+        function
             .require(&name, asker, Verb::Write, now)
             .map_err(refused)?;
+        let owner = function.owner;
+        let mark = self
+            .runner
+            .queue
+            .permissions
+            .marks()
+            .of(&name, owner, &function.payload.0)
+            .cloned();
         let source = self.the_definition_of(&name)?;
-        self.stands_on_its_own(&name, &source)?;
+        self.stands_on_its_own(&name, owner, &source)?;
         self.runner
             .queue
             .scripts
@@ -193,16 +293,41 @@ impl RunningCode<'_, '_> {
                 &name,
                 serial,
                 Verb::Write,
-                FunctionSource(source),
+                FunctionSource(source.clone()),
                 now,
             )
             .map_err(refused)?;
+        // anyone's edit but the owner's clears the mark; the owner's own goes with them to the new source (F7)
+        if asker.owner != owner {
+            self.lose_the_mark(&name, "one who is not its owner changed it", now);
+        } else if let Some(mark) = mark {
+            let kept = self.runner.queue.permissions.change_marks(
+                now,
+                &self.runner.caller.actor,
+                &format!("changed marked shared function {name}"),
+                |marks| marks.set(&name, Mark { source, ..mark }),
+            );
+            if let Err(ending) = kept {
+                let said = format!("{name} is changed{ending}");
+                self.runner.caller.tell(self.runner.world, &said);
+            }
+        }
         Ok(ScriptValue::None)
     }
 
     /// Runs a definition alone, to see that it can be made without the names of its owner's session.
-    fn stands_on_its_own(&mut self, name: &str, source: &str) -> Result<(), ScriptError> {
-        let (outcome, _) = self.run_in_a_new_session(name, source, Vec::new(), false)?;
+    fn stands_on_its_own(
+        &mut self,
+        name: &str,
+        owner: Owner,
+        source: &str,
+    ) -> Result<(), ScriptError> {
+        let acting = Acting {
+            function: name.to_owned(),
+            owner,
+            mark: None,
+        };
+        let (outcome, _) = self.run_in_a_new_session(acting, source, Vec::new())?;
         match outcome {
             Ok(_) => Ok(()),
             Err(failure) => Err(ScriptError::new(
@@ -250,32 +375,71 @@ impl RunningCode<'_, '_> {
             .functions
             .usable()
             .map_err(refused)?;
-        let source = script_functions::may_call(
+        let function = self
+            .runner
+            .queue
+            .scripts
+            .functions
+            .the_one(name, serial)
+            .map_err(refused)?;
+        let (owner, source) = (function.owner, function.payload.0.clone());
+        // a function hands what it runs with to no stranger's code (F9)
+        if let Some(running) = self.runner.caller.acting.last()
+            && running.owner != owner
+        {
+            return Err(ScriptError::new(
+                ErrorKind::Permission,
+                format!(
+                    "{} may not call {name}: a function calls only functions of its own owner",
+                    running.function
+                ),
+            ));
+        }
+        let mark = self
+            .runner
+            .queue
+            .permissions
+            .marks()
+            .of(name, owner, &source)
+            .cloned();
+        script_functions::may_call(
             &self.runner.queue.scripts.functions,
             asker,
             name,
             serial,
+            mark.is_some(),
             now,
         )?;
-        if self.depth >= MAXIMUM_DEPTH {
+        if self.runner.caller.acting.len() >= MAXIMUM_DEPTH as usize {
             return Err(ScriptError::new(
                 ErrorKind::Runtime,
                 format!("shared functions may call each other at most {MAXIMUM_DEPTH} deep"),
             ));
         }
-        if self.functions_called >= MAXIMUM_CALLS_PER_LINE {
+        if self.runner.spent.functions_called >= MAXIMUM_CALLS_PER_LINE {
             return Err(ScriptError::new(
                 ErrorKind::Runtime,
                 format!("a line may call shared functions at most {MAXIMUM_CALLS_PER_LINE} times"),
             ));
         }
-        self.functions_called += 1;
+        self.runner.spent.functions_called += 1;
+        if mark.is_some() {
+            self.runner
+                .queue
+                .permissions
+                .marked_call(name, owner, &self.runner.caller.actor, now);
+        }
         let mut code = format!("{source}\n{RESULT} = {name}(*{ARGUMENTS})");
         if says_what_it_gives {
             code.push_str(&format!("\nif {RESULT} is not None:\n    print({RESULT})"));
         }
         let inputs = vec![(ARGUMENTS.to_owned(), arguments.clone())];
-        let (outcome, session) = self.run_in_a_new_session(name, &code, inputs, true)?;
+        let acting = Acting {
+            function: name.to_owned(),
+            owner,
+            mark,
+        };
+        let (outcome, session) = self.run_in_a_new_session(acting, &code, inputs)?;
         if let Err(failure) = outcome {
             return Err(ScriptError::new(
                 ErrorKind::Runtime,
@@ -307,17 +471,17 @@ impl RunningCode<'_, '_> {
     }
 
     /// Runs `code` in a session that holds only what every session starts with and what it is handed, on an interpreter of
-    /// its own, for the one who runs this line. Its steps come out of what the line may spend on functions. The first of
-    /// the answer is the run's own failure, if it failed; the error is why none could be started.
+    /// its own, for the one who runs this line, with `acting` for what it may do. Its steps come out of what the line may
+    /// spend on functions. The first of the answer is the run's own failure, if it failed; the error is why none could be
+    /// started.
     fn run_in_a_new_session(
         &mut self,
-        name: &str,
+        acting: Acting,
         code: &str,
         inputs: Vec<(String, KeptValue)>,
-        is_a_call: bool,
     ) -> Result<(Result<(), ScriptFailure>, script_host::ScriptSession), ScriptError> {
         let allowed = ScriptLimits::default().steps_per_run;
-        let steps_left = allowed.saturating_sub(self.function_steps);
+        let steps_left = allowed.saturating_sub(self.runner.spent.function_steps);
         if steps_left == 0 {
             return Err(ScriptError::new(
                 ErrorKind::Runtime,
@@ -333,27 +497,32 @@ impl RunningCode<'_, '_> {
             Some(key) => Owner::Player(key),
             None => Owner::Console,
         };
+        let call = self.runner.spent.functions_called;
         let scripts = &mut self.runner.queue.scripts;
         let mut session = scripts.new_session(limits);
+        // (what has more power than its caller turns none of the caller's text into code)
+        if acting.mark.is_some() {
+            session = session.without_runtime_compilation();
+        }
         let settings = RunSettings {
-            random_seed: scripts.seed_for_function(&owner, now, name, self.functions_called),
+            random_seed: scripts.seed_for_function(&owner, now, &acting.function, call),
             value_through: None,
             inputs,
         };
         let mut engine = ScriptEngine::new();
+        self.runner.caller.acting.push(acting);
         let mut running = RunningCode {
             runner: &mut *self.runner,
             me: self.me,
-            commands_called: self.commands_called,
             before: None,
-            depth: self.depth + u32::from(is_a_call),
-            functions_called: self.functions_called,
-            function_steps: self.function_steps,
         };
         let outcome = engine.run(&mut session, code, &settings, &mut running);
-        self.commands_called = running.commands_called;
-        self.functions_called = running.functions_called;
-        self.function_steps = running.function_steps.saturating_add(outcome.steps);
+        self.runner.caller.acting.pop();
+        self.runner.spent.function_steps = self
+            .runner
+            .spent
+            .function_steps
+            .saturating_add(outcome.steps);
         Ok((outcome.result.map(|_| ()), session))
     }
 }
@@ -394,13 +563,39 @@ impl CommandRunner<'_> {
         if subcommand == ["call"] {
             return self.call_by_command(&arguments, now);
         }
-        let replies = crate::shared_command::run(
-            &mut self.queue.scripts.functions,
-            &self.queue.permissions,
-            &self.caller.actor,
-            &arguments,
-            self.world,
-        )?;
+        let replies = if matches!(subcommand, ["mark" | "unmark" | "calls"]) {
+            crate::shared_command::run_marks(
+                &self.queue.scripts.functions,
+                &mut self.queue.permissions,
+                &self.caller.actor,
+                &arguments,
+                &all_nodes(self.registry),
+                self.world,
+            )?
+        } else {
+            let mut replies = crate::shared_command::run(
+                &mut self.queue.scripts.functions,
+                &self.queue.permissions,
+                &self.caller.actor,
+                &arguments,
+                self.world,
+            )?;
+            if subcommand == ["rules"]
+                && let Some(mark) = crate::shared_command::mark_of(
+                    &self.queue.scripts.functions,
+                    &self.queue.permissions,
+                    arguments.word(0),
+                )
+            {
+                let said = format!(
+                    "{} is marked: it runs with its owner's power, for {}",
+                    arguments.word(0),
+                    mark.ceiling_written()
+                );
+                replies.insert(1.min(replies.len()), said);
+            }
+            replies
+        };
         for reply in replies {
             self.caller.tell(self.world, &reply);
         }
@@ -436,11 +631,7 @@ impl CommandRunner<'_> {
         let mut running = RunningCode {
             runner: self,
             me,
-            commands_called: 0,
             before: None,
-            depth: 0,
-            functions_called: 0,
-            function_steps: 0,
         };
         running
             .call_function(name, serial, &words, &asker, now, true)

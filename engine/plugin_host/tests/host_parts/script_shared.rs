@@ -129,7 +129,7 @@ fn a_reference_to_a_player_goes_in_and_comes_out_a_handle_that_asks_the_game() {
     quietly(
         &mut rig,
         &mut root,
-        ">friend = server.shared_variables.create('friend', server.players.by_nickname('player_2'))",
+        ">friend = server.shared_variables.create('friend', server.players.get_by_nickname('player_2'))",
     );
     assert_eq!(
         one(&mut rig, &mut root, ">friend.get().nickname"),
@@ -139,7 +139,7 @@ fn a_reference_to_a_player_goes_in_and_comes_out_a_handle_that_asks_the_game() {
         one(
             &mut rig,
             &mut root,
-            ">friend.get() == server.players.by_nickname('player_2')"
+            ">friend.get() == server.players.get_by_nickname('player_2')"
         ),
         "True"
     );
@@ -199,7 +199,7 @@ fn a_reference_to_one_who_has_left_says_so_and_still_says_who_it_was() {
     quietly(
         &mut rig,
         &mut root,
-        ">v = server.shared_variables.create('gone', server.players.by_nickname('player_2'))",
+        ">v = server.shared_variables.create('gone', server.players.get_by_nickname('player_2'))",
     );
     second.send(&ClientMessage::Goodbye);
     rig.server.step();

@@ -1,10 +1,10 @@
 # Functions review: shared functions, marked functions, and what they are called
 
-**Status: F1 to F14 approved by the owner on 2026-12-07. Shared functions without marks are built (2026-12-07); marks, loans, `call_as_owner`, the log, `variable.may` and the continuation prompt are not.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7. The owner's answers of 2026-12-06 changed the plan (below), and **the three things they asked for first are built** (`me`, references, handles as arguments); the fourteen questions are put again.
+**Status: F1 to F14 approved by the owner on 2026-12-07. Shared functions and marks (with `call_as_owner`, the log and the server file of marks) are built (2026-12-07); loans, `variable.may`, `.marked` and the continuation prompt are not.** `scripting-spec.md` 9.4 and P5 decided that a shared function runs with its caller's power unless its owner marks it, and the four additions to a mark. This fixes what a shared function *is* and how a script and a typed line say it, because nothing is put in a script's reach until its names have been reviewed. It is phase 7. The owner's answers of 2026-12-06 changed the plan (below), and **the three things they asked for first are built** (`me`, references, handles as arguments); the fourteen questions are put again.
 
 ## Answers (the owner, 2026-12-06 and 2026-12-07)
 
-**2026-12-07: F1 to F14 are approved as recommended, with `.owner` for variables and functions, and `variable.may(get_calling_player(), "write")` for the check on a variable (F10).** The owner took gaps 5 and 8 of `scripting-spec.md` 9.4a (links, names): `all()` and `by_name()` are `get_all()` and `get_by_name()` (`by_nickname`, `by_key` and `by_number` stay), and `.owner` is built for variables. Then: "continue with phase 7".
+**2026-12-07: F1 to F14 are approved as recommended, with `.owner` for variables and functions, and `variable.may(get_calling_player(), "write")` for the check on a variable (F10).** The owner took gaps 5 and 8 of `scripting-spec.md` 9.4a (links, names): `all()` and `by_name()` are `get_all()` and `get_by_name()`, and `.owner` is built for variables. **Later the same day:** `by_nickname()`, `by_key()` and `by_number()` are `get_by_nickname()`, `get_by_key()` and `get_by_number()`; calling by a typed line stays the command's own permission, with no `engine:script.call_shared_functions`; and marks and the actor with a ceiling are next. Then: "continue with phase 7".
 
 On 2026-12-06 the owner approved "mostly" and decided these.
 
@@ -52,7 +52,7 @@ A function that takes a player (a reference, since 2026-12-06), and checks what 
 ```
 >def welcome(player): assert get_calling_player().may("tp"), "you may not"; return "welcome, " + player.nickname
 >server.shared_functions.create("welcome")
->server.shared_functions.get_by_name("welcome")(server.players.by_nickname("Blake"))
+>server.shared_functions.get_by_name("welcome")(server.players.get_by_nickname("Blake"))
 ```
 
 ## Found by trying the interpreter
@@ -140,10 +140,10 @@ What the answers above changed is marked **(changed)**.
 
 - `get_calling_player()` is the one whose line this is. In a marked function `commands.tp(...)` therefore moves the caller, allowed by the owner's power.
 - No function, marked or not, may run a command of the permission class or change the grants, marks or loans of anything (P5, extended to functions).
-- A function may call only functions of its own owner. A marked function that called a stranger's would hand the stranger's code the mark.
+- A function may call only functions of its own owner. A marked function that called a stranger's would hand the stranger's code the mark. (As built, a function it calls does not get the mark at all, so the two guard each other.)
 - A marked function that ran its caller's text as code would hand the caller the mark, so `exec` and `eval` are refused in one (that there is no other road to them is **not checked yet**).
 - **The server cannot know which of a function's values came from its caller.** So the fourth addition of 9.4 is the author's to write: `get_calling_player().may("tp")` says whether the caller could run it themselves. **(changed)** For a variable the caller names, `variable.may(get_calling_player(), "write")` says whether that player's own grants allow it (grants are the variable's, and its `rules` say them); the other spelling would be `get_calling_player().may_write(variable)`. A one-line use: `assert get_calling_player().may("tp"), "you may not"`.
-- **(new)** A player the caller names is now a player, not a nickname: `def welcome(player)` is given `server.players.by_nickname("Blake")`, and what it may read of them is what the caller may read (a reference is read by whoever reads it, not by whoever stored it).
+- **(new)** A player the caller names is now a player, not a nickname: `def welcome(player)` is given `server.players.get_by_nickname("Blake")`, and what it may read of them is what the caller may read (a reference is read by whoever reads it, not by whoever stored it).
 
 ## F11 to F13: budget, keeping, log
 
@@ -159,10 +159,10 @@ A function that checks anything is cramped in one line of simple statements. The
 
 0. **Done (2026-12-06):** `me` out, `get_calling_player()`, the two constants and `.may()`; references in shared variables and saved sessions; handles as arguments of commands.
 1. The continuation prompt (F14). **Not built.**
-2. Who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. Tests first. **Not built.**
+2. **Done (2026-12-07):** who is acting: a function as an actor with a ceiling, apart from whom a command is about; what no function may do. See "As built (phase 7, step 5)" in `scripting-spec.md`.
 3. **Done (2026-12-07):** the script host runs a kept definition with arguments in a new session (`RunSettings::inputs`, a run handed values by name), paid from the caller's line in the way below.
 4. **Done (2026-12-07):** the store (one store for variables and functions now), `server.shared_functions`, `/shared_function` with `call`, `grant`, `revoke`, `list`, `rules` and `why`: unmarked functions. See "As built (phase 7, step 4)" in `scripting-spec.md`.
-5. Marks, loans, `variable.may`, the log. **Not built.** `call_as_owner` can be granted and means nothing until a function can be marked.
+5. **Done (2026-12-07):** marks and the log. **Not built:** loans, `variable.may`.
 
 ## Not checked
 

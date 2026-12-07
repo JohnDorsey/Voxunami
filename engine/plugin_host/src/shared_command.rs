@@ -1,17 +1,19 @@
 //! `/shared_variable` and `/shared_function`: who may do what with the variables and the functions scripts keep on the
-//! server (`docs/specs/scripting-sharing-review.md` V5 to V8, `scripting-functions-review.md` F3 to F5). The values and the
-//! sources are written by code (`shared.py`); who may is said here, and by what code calls of this.
+//! server (`docs/specs/scripting-sharing-review.md` V5 to V8, `scripting-functions-review.md` F3 to F5 and F13). The values
+//! and the sources are written by code (`shared.py`); who may, and which functions are marked, is said here.
 //!
 //! The commands are for everyone: what each of their subcommands may do with a thing is a matter of that thing.
 
 use server::ServerWorld;
 
-use crate::command::{Argument, Arguments, CommandClass, CommandSpec};
+use crate::command::{Argument, Arguments, CommandClass, CommandNode, CommandSpec};
+use crate::marks::Mark;
 use crate::perm_command::for_how_long;
 use crate::perm_words::{self, named, subject_shown, time_shown};
 use crate::permission::{Actor, Permissions};
-use crate::rules::Subject;
+use crate::rules::{Effect, Subject, Target};
 use crate::scripts::Owner;
+use crate::shared_functions::SharedFunctions;
 use crate::shared_store::{Asker, Entry, Item, Payload, Refused, SharedStore, Verb, whose};
 
 pub(crate) const SHARED_COMMAND: &str = "shared_variable";
@@ -79,11 +81,14 @@ pub(crate) fn function_spec() -> CommandSpec {
     )
     .class(CommandClass::Read)
     .subcommand(
-        CommandSpec::new("call", "calls a shared function, with your own power")
-            .class(CommandClass::Automation)
-            .argument(name())
-            .argument(Argument::rest("words").optional())
-            .shown_as(&["NAME [WORDS...]"]),
+        CommandSpec::new(
+            "call",
+            "calls a shared function, with your own power, or with its owner's if it is marked",
+        )
+        .class(CommandClass::Automation)
+        .argument(name())
+        .argument(Argument::rest("words").optional())
+        .shown_as(&["NAME [WORDS...]"]),
     )
     .subcommand(
         change(
@@ -108,6 +113,16 @@ pub(crate) fn function_spec() -> CommandSpec {
             ))
             .argument(name()),
     )
+    .subcommand(
+        change(
+            "mark",
+            "lets one of your shared functions use your power, for the commands you name",
+        )
+        .argument(name())
+        .argument(Argument::rest("what"))
+        .shown_as(&["NAME WHAT..."]),
+    )
+    .subcommand(change("unmark", "takes the mark of a shared function away").argument(name()))
     .subcommand(CommandSpec::new(
         "list",
         "lists the shared functions you own or may use",
@@ -121,6 +136,13 @@ pub(crate) fn function_spec() -> CommandSpec {
             "says what someone may do with a shared function, and why",
         )
         .argument(who())
+        .argument(name()),
+    )
+    .subcommand(
+        CommandSpec::new(
+            "calls",
+            "says who has called a marked function of yours lately",
+        )
         .argument(name()),
     )
 }
@@ -260,6 +282,136 @@ pub(crate) fn run<P: Payload>(
         }
         other => unreachable!("/shared_{} has no subcommand {other:?}", P::KIND.noun),
     }
+}
+
+/// The mark the function of a name has, if the mark is of its owner and of the source it has now.
+pub(crate) fn mark_of<'a>(
+    store: &SharedFunctions,
+    permissions: &'a Permissions,
+    name: &str,
+) -> Option<&'a Mark> {
+    let function = store.get(name).ok()?;
+    permissions
+        .marks()
+        .of(name, function.owner, &function.payload.0)
+}
+
+/// `/shared_function mark`, `unmark` and `calls`. `nodes` are all the commands of the server.
+pub(crate) fn run_marks(
+    store: &SharedFunctions,
+    permissions: &mut Permissions,
+    actor: &Actor,
+    arguments: &Arguments<'_>,
+    nodes: &[CommandNode],
+    world: &ServerWorld,
+) -> Result<Vec<String>, String> {
+    let words = |refused: Refused| refused.to_string();
+    store.usable().map_err(words)?;
+    let asker = asker(permissions, actor);
+    let now = world.world_tick();
+    let name = arguments.word(0);
+    let function = store.get(name).map_err(words)?;
+    // the owner's, and what root and the console may do besides marking
+    let theirs_or_roots = |doing| {
+        if asker.unrestricted || asker.owner == function.owner {
+            Ok(())
+        } else {
+            Err(words(Refused::MayNot {
+                name: name.to_owned(),
+                doing,
+                owner: function.owner,
+                taken: None,
+            }))
+        }
+    };
+    match arguments.subcommand() {
+        ["mark"] => {
+            if asker.owner != function.owner {
+                return Err(words(Refused::OnlyTheOwner {
+                    name: name.to_owned(),
+                    doing: "marks",
+                    owner: function.owner,
+                }));
+            }
+            let mark = Mark {
+                owner: function.owner,
+                source: function.payload.0.clone(),
+                ceiling: arguments
+                    .rest(1)
+                    .iter()
+                    .map(|typed| ceiling_of(typed, nodes))
+                    .collect::<Result<_, _>>()?,
+            };
+            let covered = mark.ceiling_written();
+            let done = format!("{name} is marked: it runs with your power, for {covered}");
+            permissions
+                .change_marks(
+                    now,
+                    actor,
+                    &format!("marked shared function {name} for {covered}"),
+                    |marks| marks.set(name, mark),
+                )
+                .map_err(|ending| format!("{done}{ending}"))?;
+            Ok(vec![done])
+        }
+        ["unmark"] => {
+            theirs_or_roots("unmark")?;
+            if mark_of(store, permissions, name).is_none() {
+                return Ok(vec![format!("{name} is not marked")]);
+            }
+            let done =
+                format!("{name} is no longer marked: it runs with the power of whoever calls it");
+            permissions
+                .change_marks(
+                    now,
+                    actor,
+                    &format!("unmarked shared function {name}"),
+                    |marks| {
+                        marks.remove(name);
+                    },
+                )
+                .map_err(|ending| format!("{done}{ending}"))?;
+            Ok(vec![done])
+        }
+        ["calls"] => {
+            theirs_or_roots("see the calls of")?;
+            let lines: Vec<String> = permissions
+                .marks()
+                .calls_of(name)
+                .map(|call| format!("tick {}: on behalf of {}", call.when, call.caller))
+                .collect();
+            Ok(if lines.is_empty() {
+                vec![format!("no call of {name} is remembered")]
+            } else {
+                lines
+            })
+        }
+        other => unreachable!("/shared_function has no subcommand {other:?} of marks"),
+    }
+}
+
+/// One thing a mark covers, as typed. A mark names commands one by one or all below one, and none that changes who may do
+/// what, which no function may.
+fn ceiling_of(typed: &str, nodes: &[CommandNode]) -> Result<Target, String> {
+    let target = perm_words::target(typed, nodes)?;
+    if !matches!(target, Target::Command(_) | Target::Below(_)) {
+        return Err(format!(
+            "a mark names commands one by one or all below one (ship.*), not a pack, a class or everything: {typed}"
+        ));
+    }
+    perm_words::check_it_names_something(&target, Effect::Allow, nodes)?;
+    let changes_nothing_of_rights = nodes.iter().any(|node| {
+        let asked = node.asked();
+        node.runs
+            && asked.class != CommandClass::Permission
+            && target.covers(&asked.id, asked.class, Effect::Allow)
+    });
+    if !changes_nothing_of_rights {
+        return Err(format!(
+            "no function may use {typed}: it changes who may do what"
+        ));
+    }
+    Ok(target)
 }
 
 /// The variable of a name, for one who may look at who holds what on it: its owner, who holds anything on it, root and

@@ -138,16 +138,50 @@ pub(crate) fn answer(
     })())
 }
 
-/// Why a call of a function is refused to one who holds nothing of it.
+/// Whether `asker` may call the function, which takes `call_as_owner` of a marked one and `call` of any other: whose power
+/// a call uses never changes without a grant saying so (F4). The error is why not.
 pub(crate) fn may_call(
     store: &SharedFunctions,
     asker: &Asker,
     name: &str,
     serial: u64,
+    marked: bool,
     now: u64,
-) -> Result<String, ScriptError> {
+) -> Result<(), ScriptError> {
+    let (needed, other) = if marked {
+        (Verb::CallAsOwner, Verb::Call)
+    } else {
+        (Verb::Call, Verb::CallAsOwner)
+    };
+    if store.may(asker, name, serial, needed, now) {
+        return Ok(());
+    }
+    if store.may(asker, name, serial, other, now) {
+        let state = if marked { "marked" } else { "not marked" };
+        return Err(ScriptError::new(
+            ErrorKind::Permission,
+            format!(
+                "you may not call {name}: it is {state}, so calling it takes {}, and you hold {}",
+                needed.name(),
+                other.name()
+            ),
+        ));
+    }
     store
-        .read_with(asker, name, serial, Verb::Call, now)
-        .map(|body| body.0.clone())
-        .map_err(refused)
+        .the_one(name, serial)
+        .and_then(|function| function.require(name, asker, needed, now))
+        .map_err(|why| {
+            refused(match why {
+                // (one who holds neither is told of calling, not of which of the two verbs)
+                Refused::MayNot {
+                    name, owner, taken, ..
+                } => Refused::MayNot {
+                    name,
+                    doing: "call",
+                    owner,
+                    taken,
+                },
+                other => other,
+            })
+        })
 }

@@ -1,6 +1,6 @@
 # Data review: what a script sees, and what it is called
 
-**Status: answered by the owner on 2026-12-01 (see "Answers" below). Nothing is built yet.** `scripting-spec.md` 8.3 puts nothing in a script's reach until this list has been reviewed ("a careful review of what data items will be exposed in monty and what names they will have there", the owner). Already decided there: `server.players.by_nickname("Alex")` gives a player with `.nickname` and `.key`, and a nickname is never a key.
+**Status: answered by the owner on 2026-12-01 (see "Answers" below). Nothing is built yet.** `scripting-spec.md` 8.3 puts nothing in a script's reach until this list has been reviewed ("a careful review of what data items will be exposed in monty and what names they will have there", the owner). Already decided there: `server.players.get_by_nickname("Alex")` gives a player with `.nickname` and `.key`, and a nickname is never a key.
 
 **How to answer:** the questions are D1 to D10 below. "Yes to all" or "yes except D4 and D8" is enough.
 
@@ -21,7 +21,7 @@ All the recommendations are accepted except two changes, which the rest of this 
 | **D2** | The names and the first list (section 3) | Take them; add later as scripts ask for more. | medium |
 | **D3** | Who may read what (section 4) | Public things and your own: anyone who may run code. Anything else about others: one new permission, `engine:script.observe_other_players`, proposed for ops. | medium |
 | **D4** | What is a position? | **Answered: no arithmetic at all.** A small object with `.x`, `.y`, `.z` (see "Answers"). | owner |
-| **D5** | `by_nickname` finds nobody: an error, or `None`? | **An error** that says so. `None` would fail one step later with a message about `NoneType`. | high |
+| **D5** | `get_by_nickname` finds nobody: an error, or `None`? | **An error** that says so. `None` would fail one step later with a message about `NoneType`. | high |
 | **D6** | Two more changes to the fork: refuse assignment to game objects, and let them print readably | **Both.** Today `me.flying = True` succeeds, changes nothing, and the script then reads back `True`. | high for the first, medium for the second |
 | **D7** | How does code run a command? (the spec's S6) | `commands.tp(10, 64, 3)`: the same check and the same result as a typed line. | medium |
 | **D8** | Which built-in modules stay (section 6) | 19 of 28; remove 9. | medium; low for `time` and `datetime` |
@@ -65,8 +65,8 @@ Run on the fork at 693cfe46 with a stand-in game (`../history/spikes/scripting/m
 
 | Name | Gives | In the game today |
 |---|---|---|
-| `server.players.get_all()`, `.by_nickname(name)`, `.by_key(key)` | players who are connected | readable |
-| `server.ships.get_all()`, `.by_number(n)` | ships, `n` as the commands say it | readable |
+| `server.players.get_all()`, `.get_by_nickname(name)`, `.get_by_key(key)` | players who are connected | readable |
+| `server.ships.get_all()`, `.get_by_number(n)` | ships, `n` as the commands say it | readable |
 | `server.planets.get_all()`, `.get_by_name(name)` | planets | readable |
 | `server.levels.get_all()`, `.get_by_name(name)` | levels, such as `voxunami_cave:overworld` | readable |
 | `server.ticks`, `server.ticks_per_second` | the world's clock | readable |

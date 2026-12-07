@@ -47,7 +47,7 @@ fn a_method_of_the_game_is_called_there_and_getattr_can_be_the_function_itself()
     let mut fixture = Fixture::new();
     assert_eq!(
         fixture.value(
-            "[p.key for p in map(lambda name: server.players.by_nickname(name), ['blake', 'alex'])]"
+            "[p.key for p in map(lambda name: server.players.get_by_nickname(name), ['blake', 'alex'])]"
         ),
         "['key2', 'key1']"
     );
@@ -57,8 +57,8 @@ fn a_method_of_the_game_is_called_there_and_getattr_can_be_the_function_itself()
     );
     // (a method of the game is no value of its own, there or anywhere: it is only called)
     assert_eq!(
-        fixture.failure("list(map(getattr, [server.players], ['by_nickname']))"),
-        fixture.failure("server.players.by_nickname")
+        fixture.failure("list(map(getattr, [server.players], ['get_by_nickname']))"),
+        fixture.failure("server.players.get_by_nickname")
     );
 }
 
@@ -133,7 +133,7 @@ fn a_scripts_own_item_methods_ask_the_game() {
     fixture.run(
         "class Keys:
     def __getitem__(self, name):
-        return server.players.by_nickname(name).key
+        return server.players.get_by_nickname(name).key
     def __setitem__(self, name, count):
         self.last = server.players.count_with([name, count])
 keys = Keys()",

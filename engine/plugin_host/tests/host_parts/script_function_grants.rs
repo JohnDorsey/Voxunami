@@ -189,7 +189,7 @@ fn what_each_verb_lets_one_do_and_what_it_does_not() {
         one(
             &mut rig,
             &mut second,
-            ">their.owner.key == server.players.by_nickname('player').key"
+            ">their.owner.key == server.players.get_by_nickname('player').key"
         ),
         "True"
     );

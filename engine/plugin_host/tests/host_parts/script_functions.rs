@@ -281,6 +281,55 @@ fn a_function_calls_others_only_so_deep_and_a_line_calls_only_so_many() {
     );
 }
 
+/// Regression: a call made by `commands.shared_function.call(...)` started the line's counts anew, so a function could
+/// call itself that way without end and take the server down with it.
+#[test]
+fn a_call_by_the_command_counts_toward_the_lines_limits_as_any_other() {
+    let (mut rig, mut root, _second) = calling();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">laps = server.shared_variables.create('laps', 0)",
+    );
+    // (stops itself at 12, so that a server that does not stop it fails this test and does not crash it)
+    quietly(
+        &mut rig,
+        &mut root,
+        ">def around():\n    n = server.shared_variables.get_by_name('laps').change(lambda laps: laps + 1)\n    if n < 12:\n        commands.shared_function.call('around')",
+    );
+    quietly(
+        &mut rig,
+        &mut root,
+        ">around_it = server.shared_functions.create('around')",
+    );
+    said(&mut rig, &mut root, ">around_it()");
+    assert_eq!(one(&mut rig, &mut root, ">laps.get()"), "4");
+    // and so do the commands a function calls, whichever way it was called
+    quietly(
+        &mut rig,
+        &mut root,
+        ">def chatty(): return sum([1 for n in range(60) if commands.number().ok])",
+    );
+    quietly(
+        &mut rig,
+        &mut root,
+        ">chatty_it = server.shared_functions.create('chatty')",
+    );
+    let lines = said(
+        &mut rig,
+        &mut root,
+        ">chatty_it()\nr = commands.shared_function.call('chatty')\nprint(r.message.splitlines()[-1])",
+    );
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .ends_with("a run may call at most 100 commands"),
+        "{:?}",
+        lines.last()
+    );
+}
+
 #[test]
 fn a_function_cannot_make_or_change_shared_functions() {
     let (mut rig, mut root, _second) = calling();

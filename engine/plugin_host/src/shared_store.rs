@@ -270,6 +270,12 @@ pub(crate) enum Refused {
         name: String,
         verb: Verb,
     },
+    /// What nobody but the owner does, not even root.
+    OnlyTheOwner {
+        name: String,
+        doing: &'static str,
+        owner: Owner,
+    },
     /// The owner holds everything already, and cannot lose it.
     TheOwners,
     LongerAlready,
@@ -293,7 +299,9 @@ impl Refused {
     /// The kind of exception a script gets of it.
     pub(crate) fn kind(&self) -> ErrorKind {
         match self {
-            Self::MayNot { .. } | Self::NotYoursToGive { .. } => ErrorKind::Permission,
+            Self::MayNot { .. } | Self::NotYoursToGive { .. } | Self::OnlyTheOwner { .. } => {
+                ErrorKind::Permission
+            }
             Self::NotThere(..) | Self::Gone(..) => ErrorKind::Missing,
             Self::CannotBeRead(_) => ErrorKind::Runtime,
             _ => ErrorKind::Value,
@@ -346,6 +354,11 @@ impl fmt::Display for Refused {
                 "you may not grant or take back {} of {name}: that takes share and {} of it, for at least as long",
                 verb.name(),
                 verb.name()
+            ),
+            Self::OnlyTheOwner { name, doing, owner } => write!(
+                formatter,
+                "only its owner {doing} {name}: it is {}",
+                whose(*owner)
             ),
             Self::TheOwners => formatter.write_str("the owner holds everything of it already"),
             Self::LongerAlready => formatter.write_str(
@@ -589,6 +602,14 @@ impl<P: Payload> SharedStore<P> {
         }
         if is_the_owner(&subject, item.owner) {
             return Err(Refused::TheOwners);
+        }
+        // (calling with the owner's power is the owner's own to give)
+        if verb == Verb::CallAsOwner && asker.owner != item.owner {
+            return Err(Refused::OnlyTheOwner {
+                name: name.to_owned(),
+                doing: "grants call_as_owner of",
+                owner: item.owner,
+            });
         }
         let lasting = Lasting::of(until);
         if !item.may_hand_on(asker, verb, lasting, now) {

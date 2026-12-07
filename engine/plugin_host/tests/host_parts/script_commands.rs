@@ -84,13 +84,13 @@ fn plugin_to_call() -> Box<dyn Plugin> {
     })
 }
 
-/// Root (`player`) and `player_2`, who has been allowed to run code.
-pub(super) fn calling() -> (Rig, Client, Client) {
+/// A server of the commands of [`calling`] in `world`, with these rules; the first player to join is root.
+pub(super) fn calling_in(world: world_storage::WorldData, rules: plugin_host::Rules) -> Rig {
     let game = game();
-    let world = sample_world(&game);
     let host = PluginHost::new(vec![plugin_to_call()], &world)
         .unwrap()
-        .with_roots(Roots::of([key_of(1)]));
+        .with_roots(Roots::of([key_of(1)]))
+        .with_rules(rules);
     let (listener, connector) = loopback_listener();
     let layout = world.main().overrides.layout().clone();
     let block = layout.channel_index(&id("core:block")).unwrap();
@@ -103,7 +103,7 @@ pub(super) fn calling() -> (Rig, Client, Client) {
         Box::new(listener),
     )
     .unwrap();
-    let mut rig = Rig {
+    Rig {
         server,
         connector,
         block,
@@ -111,7 +111,17 @@ pub(super) fn calling() -> (Rig, Client, Client) {
         declared: Vec::new(),
         checked: Ok(()),
         joined: 0,
-    };
+    }
+}
+
+/// Root (`player`) and `player_2`, who has been allowed to run code.
+pub(super) fn calling() -> (Rig, Client, Client) {
+    calling_with(plugin_host::Rules::none())
+}
+
+/// The same, with these rules.
+pub(super) fn calling_with(rules: plugin_host::Rules) -> (Rig, Client, Client) {
+    let mut rig = calling_in(sample_world(&game()), rules);
     let mut root = rig.join();
     let mut second = rig.join();
     rig.server.step();

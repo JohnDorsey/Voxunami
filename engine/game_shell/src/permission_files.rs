@@ -1,5 +1,5 @@
 //! The files a server is run with that say who may do what with it (scripting-spec.md 7): who is root, who is an op, the rules,
-//! and the log of changes. All are kept apart from the world, since they say who may do what with the server and not what the
+//! the marks of shared functions and the log of changes. All are kept apart from the world, since they say who may do what with the server and not what the
 //! world is.
 //!
 //! The lists of roots and of ops are text files of one public key a line. The rules are a text file of one group, member or rule
@@ -52,6 +52,13 @@ pub(crate) fn rules_file(world_file: Option<&Path>, named: Option<PathBuf>) -> O
 fn log_file(rules: &Path) -> Option<PathBuf> {
     beside(rules, ".log")
 }
+
+/// Where the marks of shared functions are kept: beside the rules kept in `rules`.
+fn marks_file(rules: &Path) -> Option<PathBuf> {
+    beside(rules, ".marks")
+}
+
+const MARKS_HEADING: &str = "# The shared functions that run with their owner's power. Written by the server: see /shared_function.\n";
 
 /// The text of the file; nothing if there is no file.
 fn read_text(path: &Path) -> Result<String, String> {
@@ -109,10 +116,11 @@ impl ListKeeper for FileKeeper {
     }
 }
 
-/// Keeps the rules in their file and adds the changes to the log beside it.
+/// Keeps the rules and the marks in their files and adds the changes to the log beside them.
 struct RuleFiles {
     rules: PathBuf,
     log: PathBuf,
+    marks: PathBuf,
 }
 
 impl RuleKeeper for RuleFiles {
@@ -131,12 +139,18 @@ impl RuleKeeper for RuleFiles {
             .map_err(|error| format!("cannot write {}: {error}", self.log.display()))
     }
 
+    fn keep_marks(&mut self, marks: &str) -> Result<(), String> {
+        let text = format!("{MARKS_HEADING}{marks}");
+        write_atomically(&self.marks, text.as_bytes())
+            .map_err(|error| format!("cannot write {}: {error}", self.marks.display()))
+    }
+
     fn note(&mut self, line: &str) {
         println!("{line}");
     }
 }
 
-/// The rules in this file and the log beside it (none if they are not there), written back as they change.
+/// The rules in this file, and the log and the marks beside it (none if they are not there), written back as they change.
 pub(crate) fn rules_kept_in(path: PathBuf) -> Result<Rules, String> {
     let log = log_file(&path).ok_or_else(|| format!("{} is not a file's name", path.display()))?;
     // (the log decides nothing, so what is damaged in it is passed over and not an error)
@@ -147,7 +161,16 @@ pub(crate) fn rules_kept_in(path: PathBuf) -> Result<Rules, String> {
     };
     let rules = Rules::read(&read_text(&path)?, &changes)
         .map_err(|error| format!("{} of {}", error, path.display()))?;
-    Ok(rules.kept_by(Box::new(RuleFiles { rules: path, log })))
+    let marks =
+        marks_file(&path).ok_or_else(|| format!("{} is not a file's name", path.display()))?;
+    let rules = rules
+        .with_marks(&read_text(&marks)?)
+        .map_err(|error| format!("{} of {}", error, marks.display()))?;
+    Ok(rules.kept_by(Box::new(RuleFiles {
+        rules: path,
+        log,
+        marks,
+    })))
 }
 
 /// Refuses options that would have one file be two things: a list of ops that was also the list of roots would make every op
@@ -161,6 +184,7 @@ fn check_the_files_differ(options: &ServeOptions) -> Result<(), String> {
         ("the list of ops", ops_file(world, options.ops_file.clone())),
         ("the rules", rules.clone()),
         ("the log of changes", rules.as_deref().and_then(log_file)),
+        ("the marks", rules.as_deref().and_then(marks_file)),
     ];
     for (index, (first, path)) in files.iter().enumerate() {
         for (second, other) in &files[index + 1..] {
@@ -300,9 +324,11 @@ mod tests {
         let folder = scratch("rules");
         let path = folder.join("home.rules");
         let log = folder.join("home.rules.log");
+        let marks = folder.join("home.rules.marks");
         let mut files = RuleFiles {
             rules: path.clone(),
             log: log.clone(),
+            marks: marks.clone(),
         };
         assert!(rules_kept_in(path.clone()).is_ok(), "no files are no rules");
         files.keep("group red\n").unwrap();
@@ -319,6 +345,19 @@ mod tests {
             "the log only grows"
         );
         assert!(rules_kept_in(path.clone()).is_ok());
+        // the marks are beside the rules, and a line of them that is none stops the start as one of the rules does
+        files
+            .keep_marks("home\tconsole\ttest:tp\tdef home(): pass\n")
+            .unwrap();
+        assert!(std::fs::read_to_string(&marks).unwrap().starts_with('#'));
+        assert!(rules_kept_in(path.clone()).is_ok());
+        std::fs::write(&marks, "# marks\nnot a mark\n").unwrap();
+        let error = rules_kept_in(path.clone()).unwrap_err();
+        assert!(
+            error.contains("line 2") && error.contains("home.rules.marks"),
+            "{error}"
+        );
+        std::fs::remove_file(&marks).unwrap();
         // the log decides nothing: a damaged one does not stop the start
         std::fs::write(&log, [0xff, 0xfe, b'\n']).unwrap();
         assert!(rules_kept_in(path.clone()).is_ok());
@@ -366,6 +405,7 @@ mod tests {
             &["--world", "home.vox", "--rules", "home.vox"],
             &["--world", "home.vox", "--rules", "home.vox.roots"],
             &["--rules", "who", "--roots", "who.log"],
+            &["--rules", "who", "--roots", "who.marks"],
         ] {
             let error = roots_for_serving(&options(&words(arguments))).unwrap_err();
             assert!(error.contains("the same file"), "{arguments:?}: {error}");

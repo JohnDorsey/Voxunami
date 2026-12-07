@@ -7,7 +7,8 @@
 //! anyone's, a ban is only ever root's, and so on: [`Permissions::judge`]).
 //!
 //! Which keys are root and which are ops, and the rules, are for the program that runs the server to say ([`Roots`], [`Ops`],
-//! [`Rules`]) and to keep ([`ListKeeper`], [`RuleKeeper`]). None of it is part of the world: a world that someone else made says
+//! [`Rules`]) and to keep ([`ListKeeper`], [`RuleKeeper`]). The marks of shared functions, which give a function its owner's
+//! power ([`crate::marks`]), are kept with the rules. None of it is part of the world: a world that someone else made says
 //! nothing of who may do what with the server that runs it. The times at which rules end are times of the world
 //! (`ServerWorld::world_tick`), which goes on across a restart and stands still while no server runs.
 
@@ -17,7 +18,9 @@ use std::fmt;
 use protocol::{Nickname, PlayerKey, Tick};
 
 use crate::command::{Asked, DefaultAccess};
+use crate::marks::{MarkedCall, Marks};
 use crate::rules::{Cited, Judgement, OPS, RuleBook, Subject, Who};
+use crate::scripts::Owner;
 
 /// How long after a wrong setup code anyone has to wait before the next attempt counts, in ticks.
 pub const SETUP_CODE_WAIT_TICKS: u64 = 100;
@@ -169,6 +172,9 @@ pub trait RuleKeeper: Send {
     /// One more line of the log, which only ever grows.
     fn record(&mut self, line: &str) -> Result<(), String>;
 
+    /// The marks of shared functions changed; this is the whole text of them. The error is why they could not be kept.
+    fn keep_marks(&mut self, marks: &str) -> Result<(), String>;
+
     /// Something for the server's console.
     fn note(&mut self, line: &str);
 }
@@ -302,6 +308,7 @@ impl LogEntry {
 pub struct Rules {
     book: RuleBook,
     log: VecDeque<LogEntry>,
+    marks: Marks,
     keeper: Option<Box<dyn RuleKeeper>>,
 }
 
@@ -329,8 +336,16 @@ impl Rules {
         Ok(Self {
             book: RuleBook::read(rules)?,
             log: entries,
+            marks: Marks::default(),
             keeper: None,
         })
+    }
+
+    /// With the marks of shared functions of the text a [`RuleKeeper`] was given. A line that cannot be read is an error
+    /// that names it.
+    pub fn with_marks(mut self, marks: &str) -> Result<Self, String> {
+        self.marks = Marks::read(marks)?;
+        Ok(self)
     }
 
     /// With somewhere to keep them. Without one, a change lasts as long as the server.
@@ -582,6 +597,102 @@ impl Permissions {
             keeper.note(&format!("the log of changes could not be written: {error}"));
             format!(", but the log of changes could not be written: {error}")
         })
+    }
+
+    /// Why a ban refuses `actor` what is asked about, if one does. Nothing is banned to root or the console.
+    pub(crate) fn banned(&self, actor: &Actor, asked: &Asked, now: u64) -> Option<String> {
+        let decision = self.decide(actor, asked, now);
+        (decision.rule == Rule::Banned).then(|| decision.reason_for_the_refused())
+    }
+
+    pub(crate) fn marks(&self) -> &Marks {
+        &self.rules.marks
+    }
+
+    /// Makes a change to the marks and has them kept. The error is how to end the sentence that says what was done.
+    fn write_marks(&mut self) -> Result<(), String> {
+        let Some(keeper) = &mut self.rules.keeper else {
+            return Ok(());
+        };
+        keeper
+            .keep_marks(&self.rules.marks.to_text())
+            .map_err(|error| {
+                keeper.note(&format!("the marks could not be written: {error}"));
+                format!(" until the server stops, but the marks could not be written: {error}")
+            })
+    }
+
+    /// A change somebody makes to the marks: kept, and recorded in the log of who may do what.
+    pub(crate) fn change_marks(
+        &mut self,
+        now: u64,
+        actor: &Actor,
+        change: &str,
+        edit: impl FnOnce(&mut Marks),
+    ) -> Result<(), String> {
+        edit(&mut self.rules.marks);
+        let kept = self.write_marks();
+        let recorded = self.record(now, actor, change);
+        kept.and(recorded)
+    }
+
+    /// The function of this name is not the one a mark was given for any more (`why`): its mark goes, if it has one.
+    pub(crate) fn lose_mark(
+        &mut self,
+        now: u64,
+        actor: &Actor,
+        function: &str,
+        why: &str,
+    ) -> Result<(), String> {
+        if !self.rules.marks.has_one(function) {
+            return Ok(());
+        }
+        let change = format!("the mark of shared function {function} is gone: {why}");
+        self.change_marks(now, actor, &change, |marks| {
+            marks.remove(function);
+        })
+    }
+
+    /// The calls remembered under this name are of a function that is not there any more.
+    pub(crate) fn forget_calls(&mut self, function: &str) {
+        self.rules.marks.forget_calls(function);
+    }
+
+    /// Drops the marks that `stands` does not, which a server does when it starts, and says so on its console.
+    pub(crate) fn drop_marks(&mut self, stands: impl Fn(&str, &crate::marks::Mark) -> bool) {
+        let gone = self.rules.marks.keep_only(stands);
+        if gone.is_empty() {
+            return;
+        }
+        for name in &gone {
+            self.note_rules(&format!(
+                "the mark of shared function {name} is gone: the world has no function of that name with the source and the owner that were marked"
+            ));
+        }
+        // (a failure was noted by the writing)
+        let _ = self.write_marks();
+    }
+
+    /// A marked function is called: said on the server's console, and remembered for its owner to see.
+    pub(crate) fn marked_call(&mut self, function: &str, owner: Owner, actor: &Actor, now: u64) {
+        let owner = match owner {
+            Owner::Console => "the console".to_owned(),
+            Owner::Player(key) => short(&key),
+        };
+        self.note_rules(&format!(
+            "function {function} of {owner} on behalf of {actor}"
+        ));
+        self.rules.marks.remember(MarkedCall {
+            function: function.to_owned(),
+            when: now,
+            caller: actor.to_string(),
+        });
+    }
+
+    fn note_rules(&mut self, line: &str) {
+        if let Some(keeper) = &mut self.rules.keeper {
+            keeper.note(line);
+        }
     }
 
     /// The changes at hand, the oldest first.

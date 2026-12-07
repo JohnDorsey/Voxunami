@@ -52,7 +52,7 @@ fn a_line_with_no_hole_is_one_piece_of_text() {
 
 #[test]
 fn the_models_line_of_the_owner_has_a_code_hole_inside_a_command() {
-    let source = r#"tp 50 65 {>server.players.by_nickname("Alex").z + 5}"#;
+    let source = r#"tp 50 65 {>server.players.get_by_nickname("Alex").z + 5}"#;
     let layer = layer_of(Sigil::Server, source);
     assert_eq!(layer.segments.len(), 2);
     assert_eq!(layer.segments[0], text("tp 50 65 "));
@@ -60,7 +60,7 @@ fn the_models_line_of_the_owner_has_a_code_hole_inside_a_command() {
     assert_eq!(hole.sigil, Sigil::Code);
     assert_eq!(
         hole.body.segments,
-        [text(r#"server.players.by_nickname("Alex").z + 5"#)]
+        [text(r#"server.players.get_by_nickname("Alex").z + 5"#)]
     );
     assert_eq!(hole.number, 1);
     assert_eq!(&source[hole.start..hole.end], &source[9..]);

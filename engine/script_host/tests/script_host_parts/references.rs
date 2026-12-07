@@ -55,7 +55,7 @@ fn names(fixture: &Fixture) -> Vec<&str> {
 #[test]
 fn a_handle_is_kept_as_what_names_the_thing_and_nothing_that_can_change() {
     let mut before = fixture();
-    before.value("friend = server.players.by_nickname('Blake')");
+    before.value("friend = server.players.get_by_nickname('Blake')");
     let Some(Kept::Value(KeptValue::Reference(reference))) = kept(&before, "friend") else {
         panic!("friend is {:?}", kept(&before, "friend"));
     };
@@ -76,7 +76,7 @@ fn a_handle_is_kept_as_what_names_the_thing_and_nothing_that_can_change() {
 #[test]
 fn a_reference_comes_back_as_the_same_thing_and_asks_the_game_what_it_is_now() {
     let mut before = fixture();
-    before.value("friend = server.players.by_nickname('Blake')");
+    before.value("friend = server.players.get_by_nickname('Blake')");
     before.value("myself = me");
     let mut after = signed_on_again(&before);
     after.world.asked.clear();
@@ -95,7 +95,7 @@ fn a_reference_comes_back_as_the_same_thing_and_asks_the_game_what_it_is_now() {
     );
     assert_eq!(
         after.value(
-            "(friend == server.players.by_nickname('Blake'), friend == myself, myself == me)"
+            "(friend == server.players.get_by_nickname('Blake'), friend == myself, myself == me)"
         ),
         "(True, False, True)"
     );
@@ -106,7 +106,7 @@ fn a_reference_comes_back_as_the_same_thing_and_asks_the_game_what_it_is_now() {
 fn what_holds_references_is_kept_with_them() {
     let mut before = fixture();
     before.value("everyone = server.players.all()");
-    before.value("pair = (me, [server.players.by_nickname('Blake')])");
+    before.value("pair = (me, [server.players.get_by_nickname('Blake')])");
     before.value("labelled = {'first': me, 'second': None}");
     let mut after = signed_on_again(&before);
     assert_eq!(
@@ -165,7 +165,7 @@ fn a_game_that_asks_for_no_references_keeps_none() {
 #[test]
 fn a_reference_is_given_to_a_function_that_takes_data_and_comes_back_a_handle() {
     let mut fixture = fixture();
-    fixture.value("_put([me, {'who': server.players.by_nickname('Blake')}])");
+    fixture.value("_put([me, {'who': server.players.get_by_nickname('Blake')}])");
     let Some(KeptValue::List(items)) = fixture.world.stored.clone() else {
         panic!("stored {:?}", fixture.world.stored);
     };
@@ -202,7 +202,7 @@ fn a_reference_counts_for_its_class_and_what_it_carries_in_a_limit() {
 #[test]
 fn a_record_with_references_is_written_and_read_and_its_damage_is_refused() {
     let mut before = fixture();
-    before.value("friend = server.players.by_nickname('Blake')");
+    before.value("friend = server.players.get_by_nickname('Blake')");
     before.value("group = [me, (friend, None)]");
     let bytes = before.session.kept().encode();
     assert_eq!(

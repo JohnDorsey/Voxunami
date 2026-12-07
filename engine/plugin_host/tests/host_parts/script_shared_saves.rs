@@ -149,7 +149,7 @@ fn the_owner_of_a_variable_is_a_player_whether_or_not_they_are_here_and_after_a_
         run(
             &mut rig,
             &mut root,
-            ">held.owner == server.players.by_nickname('player_2')"
+            ">held.owner == server.players.get_by_nickname('player_2')"
         ),
         ["True"]
     );
@@ -169,7 +169,7 @@ fn the_owner_of_a_variable_is_a_player_whether_or_not_they_are_here_and_after_a_
         run(
             &mut rig,
             &mut root,
-            ">held.owner == server.players.by_nickname('player_2')"
+            ">held.owner == server.players.get_by_nickname('player_2')"
         ),
         ["True"]
     );
@@ -298,7 +298,7 @@ fn a_reference_in_a_variable_is_there_after_the_server_stops_and_names_the_same_
     quietly(
         &mut rig,
         &mut root,
-        ">v = server.shared_variables.create('friends', [server.players.by_nickname('player_2'), get_calling_player()])",
+        ">v = server.shared_variables.create('friends', [server.players.get_by_nickname('player_2'), get_calling_player()])",
     );
     let mut rig = restarted(rig);
     let mut root = sign_on(&mut rig, 1);
@@ -316,7 +316,7 @@ fn a_reference_in_a_variable_is_there_after_the_server_stops_and_names_the_same_
         run(
             &mut rig,
             &mut root,
-            ">server.shared_variables.get_by_name('friends').get()[0] == server.players.by_nickname('player_2')"
+            ">server.shared_variables.get_by_name('friends').get()[0] == server.players.get_by_nickname('player_2')"
         ),
         ["True"]
     );

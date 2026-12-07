@@ -178,6 +178,8 @@ pub struct ScriptSession {
     /// What the session held after its last run, in the form that lasts.
     kept: Arc<KeptSession>,
     around: Surroundings,
+    /// Whether `eval()`, `exec()` and the like work in it.
+    compiles_at_runtime: bool,
 }
 
 impl ScriptSession {
@@ -195,7 +197,15 @@ impl ScriptSession {
             references: Arc::default(),
             kept: Arc::default(),
             around: Surroundings::default(),
+            compiles_at_runtime: true,
         }
+    }
+
+    /// A session in which nothing is turned into code while it runs: `eval()`, `exec()` and annotation strings that are
+    /// evaluated raise `RuntimeError`. For code that runs with more power than whoever hands it its arguments has.
+    pub fn without_runtime_compilation(mut self) -> Self {
+        self.compiles_at_runtime = false;
+        self
     }
 
     /// Lets the record keep, and the functions that take data take, the handles the game makes of these classes (by the
@@ -398,11 +408,12 @@ impl ScriptEngine {
         world: &mut dyn ScriptWorld,
     ) -> RunOutcome {
         // (a session whose interpreter was lost starts again from its record)
-        let repl = session.repl.take().unwrap_or_else(|| {
+        let mut repl = session.repl.take().unwrap_or_else(|| {
             session.unprepared = session.prelude.is_some() || !session.kept.is_empty();
             session.around = Surroundings::default();
             Box::new(fresh_repl(&session.limits))
         });
+        repl.set_runtime_compilation(session.compiles_at_runtime);
         let worker = self.worker.get_or_insert_with(spawn_worker);
         let job = Job {
             repl,

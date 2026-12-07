@@ -49,7 +49,7 @@ fn help_of_another_marks_what_the_one_asking_may_not_read() {
     run(
         &mut rig,
         &mut second,
-        ">other = server.players.by_nickname('player')",
+        ">other = server.players.get_by_nickname('player')",
     );
     assert_eq!(
         run(&mut rig, &mut second, ">help(other)"),
@@ -68,7 +68,7 @@ fn help_of_another_marks_what_the_one_asking_may_not_read() {
     run(
         &mut rig,
         &mut root,
-        ">other = server.players.by_nickname('player_2')",
+        ">other = server.players.get_by_nickname('player_2')",
     );
     let said = run(&mut rig, &mut root, ">help(other)");
     assert!(said.iter().all(|line| !line.contains("needs")), "{said:?}");
@@ -86,7 +86,11 @@ fn help_of_a_ship_has_a_line_for_every_attribute_a_ship_has_and_the_ship_one_is_
         .filter(|attribute| attribute.subject() == Subject::Ship)
         .count();
     assert!(declared > 10, "{declared}");
-    let said = run(&mut rig, &mut second, ">help(server.ships.by_number(0))");
+    let said = run(
+        &mut rig,
+        &mut second,
+        ">help(server.ships.get_by_number(0))",
+    );
     assert_eq!(said[0], "a ship has:");
     assert_eq!(said.len(), declared + 1, "{said:?}");
     assert!(said.contains(&"  number: the number the commands say it by".to_owned()));
@@ -94,7 +98,11 @@ fn help_of_a_ship_has_a_line_for_every_attribute_a_ship_has_and_the_ship_one_is_
     run(&mut rig, &mut root, "/perm grant everyone board");
     let _ = second.replies();
     run(&mut rig, &mut second, "/board 0");
-    let said = run(&mut rig, &mut second, ">help(server.ships.by_number(0))");
+    let said = run(
+        &mut rig,
+        &mut second,
+        ">help(server.ships.get_by_number(0))",
+    );
     assert!(
         said.contains(&"  mass: in kilograms".to_owned()),
         "{said:?}"
@@ -122,15 +130,15 @@ fn help_of_the_server_and_of_its_collections() {
         [
             "server.players has:",
             "  get_all(): every player who is connected",
-            "  by_nickname(name): the player of a nickname",
-            "  by_key(key): the player of a key",
+            "  get_by_nickname(name): the player of a nickname",
+            "  get_by_key(key): the player of a key",
         ]
     );
     for (collection, ways) in [
-        ("ships", vec!["get_all()", "by_number(number)"]),
+        ("ships", vec!["get_all()", "get_by_number(number)"]),
         (
             "planets",
-            vec!["get_all()", "by_number(number)", "get_by_name(name)"],
+            vec!["get_all()", "get_by_number(number)", "get_by_name(name)"],
         ),
         ("levels", vec!["get_all()", "get_by_name(name)"]),
     ] {
@@ -153,12 +161,12 @@ fn every_way_help_names_is_there() {
     let level = one(&mut rig, &mut root, ">server.levels.get_all()[0].name");
     for call in [
         "server.players.get_all()".to_owned(),
-        "server.players.by_nickname('player')".to_owned(),
-        "server.players.by_key(get_calling_player().key)".to_owned(),
+        "server.players.get_by_nickname('player')".to_owned(),
+        "server.players.get_by_key(get_calling_player().key)".to_owned(),
         "server.ships.get_all()".to_owned(),
-        "server.ships.by_number(0)".to_owned(),
+        "server.ships.get_by_number(0)".to_owned(),
         "server.planets.get_all()".to_owned(),
-        "server.planets.by_number(1)".to_owned(),
+        "server.planets.get_by_number(1)".to_owned(),
         format!("server.planets.get_by_name({planet})"),
         "server.levels.get_all()".to_owned(),
         format!("server.levels.get_by_name({level})"),
@@ -169,8 +177,8 @@ fn every_way_help_names_is_there() {
 }
 
 #[test]
-fn the_old_spellings_all_and_by_name_are_gone() {
-    // (the owner renamed them on 2026-12-07 to `get_all` and `get_by_name`; `by_nickname`, `by_key` and `by_number` stay)
+fn the_old_spellings_of_the_lookups_are_gone() {
+    // (the owner renamed them on 2026-12-07: each lookup begins with `get_`)
     let (mut rig, mut root, _second) = reading();
     for call in [
         "server.players.all()",
@@ -181,6 +189,10 @@ fn the_old_spellings_all_and_by_name_are_gone() {
         "server.levels.by_name('x')",
         "server.shared_variables.all()",
         "server.shared_variables.by_name('x')",
+        "server.players.by_nickname('player')",
+        "server.players.by_key('x')",
+        "server.ships.by_number(0)",
+        "server.planets.by_number(0)",
     ] {
         let said = one(&mut rig, &mut root, &format!(">{call}"));
         assert!(
@@ -195,7 +207,7 @@ fn the_old_spellings_all_and_by_name_are_gone() {
 fn help_of_numbers_that_are_a_place_or_a_speed() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make ship 10");
-    run(&mut rig, &mut root, ">ship = server.ships.by_number(0)");
+    run(&mut rig, &mut root, ">ship = server.ships.get_by_number(0)");
     for (code, line) in [
         (
             "ship.position_in_level",
@@ -218,7 +230,7 @@ fn help_of_numbers_that_are_a_place_or_a_speed() {
 fn help_of_a_thing_that_is_gone_still_says_what_one_has() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make ship 10");
-    run(&mut rig, &mut root, ">ship = server.ships.by_number(0)");
+    run(&mut rig, &mut root, ">ship = server.ships.get_by_number(0)");
     run(&mut rig, &mut root, "/remove 0");
     assert!(rig.server.world().grids().get(grid_of_number(0)).is_none());
     assert_eq!(run(&mut rig, &mut root, ">help(ship)")[0], "a ship has:");

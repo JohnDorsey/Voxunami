@@ -114,9 +114,20 @@ impl PluginHost {
         self
     }
 
-    /// The same, with these rules. Without them there are none, and what is changed lasts as long as the server.
+    /// The same, with these rules and the marks of shared functions that come with them. Without them there are none, and
+    /// what is changed lasts as long as the server. A mark of a function the world does not have as it was marked is
+    /// dropped.
     pub fn with_rules(mut self, rules: Rules) -> Self {
         self.queue.permissions.set_rules(rules);
+        // (a world whose functions cannot be read says nothing of which are there: the marks are left as they are)
+        let functions = &self.queue.scripts.functions;
+        if functions.usable().is_ok() {
+            self.queue.permissions.drop_marks(|name, mark| {
+                functions
+                    .get(name)
+                    .is_ok_and(|item| item.owner == mark.owner && item.payload.0 == mark.source)
+            });
+        }
         self
     }
 
@@ -305,6 +316,8 @@ struct CommandRunner<'host> {
     shown: Option<String>,
     /// Whether the whole line is code (`>`); otherwise code runs in a hole, and what it gives fills the hole.
     line_is_code: bool,
+    /// What the line has used of what is bounded for a line.
+    spent: Spent,
 }
 
 /// Who runs a line.
@@ -314,6 +327,9 @@ struct Caller<'host> {
     client: Option<ClientId>,
     /// What the console is told: a client is told over the network.
     console: &'host mut Vec<String>,
+    /// The shared functions that are running for them, the outermost first. What is asked of the rules while one runs is
+    /// asked of it: see [`Caller::check`].
+    acting: Vec<Acting>,
 }
 
 impl Caller<'_> {
@@ -324,8 +340,14 @@ impl Caller<'_> {
         }
     }
 
-    /// Refuses what is not for the caller. The error is why; [`refusal`] puts it into words for them.
+    /// Refuses what is not for the caller, or, while a shared function runs for them, what is not for it. The error is
+    /// why; [`refusal`] puts it into words for them.
     fn check(&self, permissions: &Permissions, asked: &Asked, now: u64) -> Result<(), String> {
+        if let Some(function) = self.acting.last()
+            && let Some(answer) = function.check(permissions, &self.actor, asked, now)
+        {
+            return answer;
+        }
         let decision = permissions.decide(&self.actor, asked, now);
         if decision.allowed {
             Ok(())
@@ -617,17 +639,13 @@ impl FromCode {
 struct RunningCode<'line, 'host> {
     runner: &'line mut CommandRunner<'host>,
     me: Option<PlayerKey>,
-    commands_called: u32,
     /// What the session of the line held when the line began, for the definitions a shared function is made from. `None`
     /// inside a shared function, which cannot make or change them.
     before: Option<Arc<KeptSession>>,
-    /// How deep in shared functions this is, how many have been called by the line, and the steps they have taken.
-    depth: u32,
-    functions_called: u32,
-    function_steps: u64,
 }
 
 mod functions;
+use functions::{Acting, Spent};
 
 impl RunningCode<'_, '_> {
     fn view(&self) -> ServerView<'_> {
@@ -800,7 +818,7 @@ impl RunningCode<'_, '_> {
                 .collect::<Result<Vec<_>, ScriptError>>()?;
             (positional, keywords)
         };
-        if self.commands_called >= scripts::MAXIMUM_COMMANDS_PER_RUN {
+        if self.runner.spent.commands_called >= scripts::MAXIMUM_COMMANDS_PER_RUN {
             return Err(ScriptError::new(
                 ErrorKind::Runtime,
                 format!(
@@ -809,7 +827,7 @@ impl RunningCode<'_, '_> {
                 ),
             ));
         }
-        self.commands_called += 1;
+        self.runner.spent.commands_called += 1;
         let went = self.runner.run_for_code(path, &positional, &keywords);
         Ok(ScriptValue::Tuple(vec![
             ScriptValue::Boolean(went.reason.is_none()),
@@ -904,11 +922,7 @@ impl HoleRunner for CommandRunner<'_> {
         let mut running = RunningCode {
             runner: self,
             me,
-            commands_called: 0,
             before,
-            depth: 0,
-            functions_called: 0,
-            function_steps: 0,
         };
         let gave = loan.run(code, in_a_hole, &mut running);
         let notices = loan.take_notices();
@@ -1133,6 +1147,7 @@ fn run_line(
         caller,
         shown: None,
         line_is_code: sigil == Sigil::Code,
+        spent: Spent::default(),
     };
     let value =
         line_language::evaluate(&line, &mut runner).map_err(|failure| failure.to_string())?;
@@ -1173,6 +1188,7 @@ fn answer_hole(
         actor,
         client: Some(client),
         console: &mut Vec::new(),
+        acting: Vec::new(),
     };
     let outcome = run_line(registry, queue, world, tick, caller, &line).and_then(|value| {
         // (a value that no hole could take is not sent)
@@ -1340,6 +1356,7 @@ impl GameLogic for PluginHost {
             actor: Actor::Console,
             client: None,
             console: &mut said,
+            acting: Vec::new(),
         };
         if let Err(failure) = run_line(registry, queue, world, tick, caller, text) {
             said.push(failure);
@@ -1360,6 +1377,7 @@ impl GameLogic for PluginHost {
             actor,
             client: Some(client),
             console: &mut Vec::new(),
+            acting: Vec::new(),
         };
         if let Err(failure) = run_line(registry, queue, world, tick, caller, text) {
             world.reply(client, &failure);

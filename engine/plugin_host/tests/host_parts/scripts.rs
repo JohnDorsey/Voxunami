@@ -193,7 +193,7 @@ fn the_players_connected_are_found_by_nickname_by_key_and_as_a_list() {
         run(
             &mut rig,
             &mut root,
-            ">server.players.by_nickname('PLAYER_3').key"
+            ">server.players.get_by_nickname('PLAYER_3').key"
         ),
         [format!("'{}'", key_of(3))]
     );
@@ -201,7 +201,7 @@ fn the_players_connected_are_found_by_nickname_by_key_and_as_a_list() {
         run(
             &mut rig,
             &mut root,
-            &format!(">server.players.by_key('{}').nickname", key_of(2))
+            &format!(">server.players.get_by_key('{}').nickname", key_of(2))
         ),
         ["'player_2'"]
     );
@@ -223,11 +223,19 @@ fn the_players_connected_are_found_by_nickname_by_key_and_as_a_list() {
 fn a_nickname_nobody_has_is_an_error_that_says_so() {
     let (mut rig, mut root, _second, _third) = scripted();
     assert_eq!(
-        run(&mut rig, &mut root, ">server.players.by_nickname('zed')"),
+        run(
+            &mut rig,
+            &mut root,
+            ">server.players.get_by_nickname('zed')"
+        ),
         ["LookupError: no player is called 'zed'"]
     );
     assert_eq!(
-        run(&mut rig, &mut root, ">server.players.by_key('nonsense')"),
+        run(
+            &mut rig,
+            &mut root,
+            ">server.players.get_by_key('nonsense')"
+        ),
         ["ValueError: 'nonsense' is not a key: a key is 64 hexadecimal digits"]
     );
 }
@@ -239,7 +247,7 @@ fn two_players_are_the_same_only_when_they_are_the_same_player() {
         run(
             &mut rig,
             &mut root,
-            ">server.players.by_nickname('player_2') == server.players.by_nickname('player_2')"
+            ">server.players.get_by_nickname('player_2') == server.players.get_by_nickname('player_2')"
         ),
         ["True"]
     );
@@ -247,7 +255,7 @@ fn two_players_are_the_same_only_when_they_are_the_same_player() {
         run(
             &mut rig,
             &mut root,
-            ">server.players.by_nickname('player_2') == server.players.by_nickname('player_3')"
+            ">server.players.get_by_nickname('player_2') == server.players.get_by_nickname('player_3')"
         ),
         ["False"]
     );
@@ -268,7 +276,7 @@ fn a_player_who_left_is_an_error_not_a_stale_answer() {
         run(
             &mut rig,
             &mut root,
-            ">other = server.players.by_nickname('player_2')"
+            ">other = server.players.get_by_nickname('player_2')"
         ),
         Vec::<String>::new()
     );
@@ -395,7 +403,7 @@ fn a_player_is_not_the_console_and_is_what_get_calling_player_gives_them() {
         run(
             &mut rig,
             &mut root,
-            ">get_calling_player() == server.players.by_nickname('player')"
+            ">get_calling_player() == server.players.get_by_nickname('player')"
         ),
         ["True"]
     );
@@ -531,7 +539,7 @@ fn what_another_player_may_do_is_for_those_who_may_observe_them() {
     let said = run(
         &mut rig,
         &mut second,
-        ">server.players.by_nickname('player').may('build')",
+        ">server.players.get_by_nickname('player').may('build')",
     );
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
@@ -543,7 +551,7 @@ fn what_another_player_may_do_is_for_those_who_may_observe_them() {
         run(
             &mut rig,
             &mut root,
-            ">server.players.by_nickname('player_2').may('build')"
+            ">server.players.get_by_nickname('player_2').may('build')"
         ),
         ["True"]
     );
@@ -552,7 +560,7 @@ fn what_another_player_may_do_is_for_those_who_may_observe_them() {
         run(
             &mut rig,
             &mut second,
-            ">server.players.by_nickname('player_2').may('build')"
+            ">server.players.get_by_nickname('player_2').may('build')"
         ),
         ["True"]
     );

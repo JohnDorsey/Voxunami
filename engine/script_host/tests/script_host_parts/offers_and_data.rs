@@ -150,6 +150,24 @@ fn a_value_that_cannot_be_handed_in_ends_the_run_with_words_and_runs_nothing() {
     assert_eq!(fixture.world.heard, Vec::<String>::new());
 }
 
+#[test]
+fn a_session_without_runtime_compilation_turns_no_text_into_code() {
+    let mut fixture = Fixture::new();
+    fixture.session = ScriptSession::with_prelude(ScriptLimits::default(), "x = 1".into())
+        .without_runtime_compilation();
+    for code in ["eval('x')", "exec('y = 2')"] {
+        let (_, message) = fixture.failure(code);
+        assert!(
+            message.starts_with("RuntimeError") && message.contains("turned off"),
+            "{code}: {message}"
+        );
+    }
+    // ordinary code runs, and a session with nothing said compiles as before
+    assert_eq!(fixture.value("x + 1"), "2");
+    let mut plain = Fixture::new();
+    assert_eq!(plain.value("eval('6 * 7')"), "42");
+}
+
 const KEEPING: &str = "
 class Tag:
     def __init__(self, number):
