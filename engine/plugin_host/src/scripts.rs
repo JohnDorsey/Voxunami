@@ -102,22 +102,25 @@ const NEEDS_TO_OBSERVE: &str = " (needs engine:script.observe_other_players)";
 
 /// The ways of finding things that each of `server`'s collections has, as `help()` says them.
 const PLAYER_WAYS: &[(&str, &str)] = &[
-    ("all()", "every player who is connected"),
+    ("get_all()", "every player who is connected"),
     ("by_nickname(name)", "the player of a nickname"),
     ("by_key(key)", "the player of a key"),
 ];
 const SHIP_WAYS: &[(&str, &str)] = &[
-    ("all()", "every ship"),
+    ("get_all()", "every ship"),
     ("by_number(number)", "the ship of a number"),
 ];
 const PLANET_WAYS: &[(&str, &str)] = &[
-    ("all()", "every planet"),
+    ("get_all()", "every planet"),
     ("by_number(number)", "the planet of a number"),
-    ("by_name(name)", "the planet of the generator a name names"),
+    (
+        "get_by_name(name)",
+        "the planet of the generator a name names",
+    ),
 ];
 const LEVEL_WAYS: &[(&str, &str)] = &[
-    ("all()", "every level"),
-    ("by_name(name)", "the level of a name"),
+    ("get_all()", "every level"),
+    ("get_by_name(name)", "the level of a name"),
 ];
 
 /// The most commands one line of code may call. The step budget does not see what a command costs the server, so this is
@@ -693,7 +696,7 @@ impl<'world> ServerView<'world> {
             call.function.as_str(),
             call.arguments.as_slice(),
         ) {
-            (_, "all", []) => Ok(ScriptValue::List(
+            (_, "get_all", []) => Ok(ScriptValue::List(
                 all.iter().map(|&thing| handle(thing, self.world)).collect(),
             )),
             (Some(PLAYERS_ID), "by_nickname", [ScriptValue::Text(wanted)]) => {
@@ -729,19 +732,25 @@ impl<'world> ServerView<'world> {
                 })
                 .map(|thing| handle(thing, self.world))
                 .ok_or_else(|| missing(format!("there is no {noun} {number}"))),
-            (Some(PLANETS_ID), "by_name", [ScriptValue::Text(wanted)]) => named(wanted, &|thing| {
-                let Thing::Planet(grid) = thing else {
-                    return None;
-                };
-                planet_name(data, grid)
-            }),
-            (Some(LEVELS_ID), "by_name", [ScriptValue::Text(wanted)]) => named(wanted, &|thing| {
-                let Thing::Level(level) = thing else {
-                    return None;
-                };
-                Some(data.level_id(level)?.to_string())
-            }),
-            (_, "all" | "by_nickname" | "by_key" | "by_number" | "by_name", _) => Err(wrong()),
+            (Some(PLANETS_ID), "get_by_name", [ScriptValue::Text(wanted)]) => {
+                named(wanted, &|thing| {
+                    let Thing::Planet(grid) = thing else {
+                        return None;
+                    };
+                    planet_name(data, grid)
+                })
+            }
+            (Some(LEVELS_ID), "get_by_name", [ScriptValue::Text(wanted)]) => {
+                named(wanted, &|thing| {
+                    let Thing::Level(level) = thing else {
+                        return None;
+                    };
+                    Some(data.level_id(level)?.to_string())
+                })
+            }
+            (_, "get_all" | "by_nickname" | "by_key" | "by_number" | "get_by_name", _) => {
+                Err(wrong())
+            }
             _ => Err(unknown()),
         }
     }

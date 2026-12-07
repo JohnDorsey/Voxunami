@@ -38,7 +38,7 @@ A function that guards a shared variable, so that others can add a point and can
 
 ```
 >server.shared_variables.create("red_score", 0)
->def add_point(): return server.shared_variables.by_name("red_score").change(lambda points: points + 1)
+>def add_point(): return server.shared_variables.get_by_name("red_score").change(lambda points: points + 1)
 >server.shared_functions.create("add_point")
 /shared_function lend add_point read red_score
 /shared_function lend add_point write red_score
@@ -50,7 +50,7 @@ A function that takes a player (a reference, since 2026-12-06), and checks what 
 ```
 >def welcome(player): assert get_calling_player().may("tp"), "you may not"; return "welcome, " + player.nickname
 >server.shared_functions.create("welcome")
->server.shared_functions.by_name("welcome")(server.players.by_nickname("Blake"))
+>server.shared_functions.get_by_name("welcome")(server.players.by_nickname("Blake"))
 ```
 
 ## Found by trying the interpreter
@@ -73,7 +73,7 @@ What the answers above changed is marked **(changed)**.
 | | Question | Recommendation | Confidence |
 |---|---|---|---|
 | **F1** | What is a shared function? | **A copy of your definition that the server keeps, run in a new session at each call.** Not a window into your own session. | medium |
-| **F2** | What are the names in code? **(changed)** | `server.shared_functions` with `all()`, `by_name(name)`, `create("home")`; one is called like a function, and has `.name`, `.owner` (a player: `CONSOLE_PLAYER` for the console), `.marked`, `get_source()`, `update_shared_copy()`, `delete_shared_copy()`. | medium |
+| **F2** | What are the names in code? **(changed)** | `server.shared_functions` with `get_all()`, `get_by_name(name)`, `create("home")`; one is called like a function, and has `.name`, `.owner` (a player: `CONSOLE_PLAYER` for the console), `.marked`, `get_source()`, `update_shared_copy()`, `delete_shared_copy()`. | medium |
 | **F3** | How does someone call who may not run code? | **`/shared_function call NAME [WORDS...]`**, under a permission proposed for everyone. | high that there must be a way; medium on its spelling |
 | **F4** | The verbs | `call`, `call_as_owner`, `write`, `share`. **The verb needed follows the mark.** Only the owner gives `call_as_owner`. | medium |
 | **F5** | Marking | Only the owner: `/shared_function mark NAME WHAT...`, naming commands one by one or by subtree; no whole pack or class. | medium |
@@ -100,10 +100,10 @@ What the answers above changed is marked **(changed)**.
 ## F2: names in code
 
 - `create("home")` takes the name as text, since a function cannot be handed over. One set of names for the whole server, spelled as shared variables' are (V2).
-- `server.shared_functions.by_name("greet")("Blake")` calls one. **(changed)** Arguments and what it gives back are plain data (V4) **and references to players, ships, planets and levels** (a player is passed as the player), copied; a function is not.
+- `server.shared_functions.get_by_name("greet")("Blake")` calls one. **(changed)** Arguments and what it gives back are plain data (V4) **and references to players, ships, planets and levels** (a player is passed as the player), copied; a function is not.
 - `.owner` replaces `.owner_key` (**changed**): a player, which is `CONSOLE_PLAYER` for the console, so that `function.owner == get_calling_player()` says it is yours. The same change would be made to shared variables' `.owner_key`, which is built: **a question for the owner**, to be done with the rest if yes.
 - A failure inside is a `RuntimeError` in the caller that names the function and says what failed. Running out of anything stops the whole line.
-- `.all()` lists those you own or hold a verb on. Holding any verb lets you read `get_source()`.
+- `.get_all()` lists those you own or hold a verb on. Holding any verb lets you read `get_source()`.
 - A permission that is no command, `engine:script.create_shared_functions`, proposed for everyone who may run code.
 
 ## F3: calling from the command line

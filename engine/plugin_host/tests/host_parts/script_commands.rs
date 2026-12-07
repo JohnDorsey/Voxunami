@@ -454,7 +454,7 @@ fn a_player_given_to_a_command_is_their_key() {
         said(
             &mut rig,
             &mut root,
-            ">r = commands.echo(words=server.players.all())"
+            ">r = commands.echo(words=server.players.get_all())"
         ),
         [format!("{}|{}", key_of(1), key_of(2))]
     );

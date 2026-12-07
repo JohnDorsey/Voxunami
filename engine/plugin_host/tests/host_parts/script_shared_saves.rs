@@ -63,7 +63,7 @@ fn variables_their_values_and_grants_are_there_after_the_server_stops() {
         run(
             &mut rig,
             &mut second,
-            ">server.shared_variables.by_name('state').get()"
+            ">server.shared_variables.get_by_name('state').get()"
         ),
         ["{'n': [1, 2], 'deep': ({3}, b'z')}"]
     );
@@ -74,7 +74,7 @@ fn variables_their_values_and_grants_are_there_after_the_server_stops() {
     );
     assert_eq!(
         rig.server
-            .run_console_command(">server.shared_variables.by_name('log').owner_key is None"),
+            .run_console_command(">server.shared_variables.get_by_name('log').owner_key is None"),
         ["True"]
     );
 }
@@ -102,7 +102,7 @@ fn a_session_that_holds_a_shared_variable_still_holds_it_after_signing_off() {
         run(
             &mut rig,
             &mut root,
-            ">all_of_them.by_name('score') == score"
+            ">all_of_them.get_by_name('score') == score"
         ),
         ["True"]
     );
@@ -150,7 +150,11 @@ fn a_scripts_own_class_of_that_name_is_not_taken_for_one() {
 fn only_a_world_that_was_given_shared_variables_holds_a_section_of_them() {
     let mut rig = fresh();
     let mut root = sign_on(&mut rig, 1);
-    quietly(&mut rig, &mut root, ">x = server.shared_variables.all()");
+    quietly(
+        &mut rig,
+        &mut root,
+        ">x = server.shared_variables.get_all()",
+    );
     assert_eq!(shared_section(&mut rig), None);
     quietly(
         &mut rig,
@@ -169,7 +173,7 @@ fn only_a_world_that_was_given_shared_variables_holds_a_section_of_them() {
     quietly(
         &mut rig,
         &mut root,
-        ">server.shared_variables.by_name('a').delete()",
+        ">server.shared_variables.get_by_name('a').delete()",
     );
     let emptied = shared_section(&mut rig).expect("the section stays");
     assert!(emptied.payload.len() < section.payload.len());
@@ -224,7 +228,7 @@ fn a_reference_in_a_variable_is_there_after_the_server_stops_and_names_the_same_
         run(
             &mut rig,
             &mut root,
-            ">[p.nickname for p in server.shared_variables.by_name('friends').get()]"
+            ">[p.nickname for p in server.shared_variables.get_by_name('friends').get()]"
         ),
         ["['player_2', 'player']"]
     );
@@ -232,7 +236,7 @@ fn a_reference_in_a_variable_is_there_after_the_server_stops_and_names_the_same_
         run(
             &mut rig,
             &mut root,
-            ">server.shared_variables.by_name('friends').get()[0] == server.players.by_nickname('player_2')"
+            ">server.shared_variables.get_by_name('friends').get()[0] == server.players.by_nickname('player_2')"
         ),
         ["True"]
     );

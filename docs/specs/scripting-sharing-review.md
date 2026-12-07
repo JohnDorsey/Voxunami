@@ -22,7 +22,7 @@ You, typing:
 A member of the group `red`:
 
 ```
->score = server.shared_variables.by_name("red_score")
+>score = server.shared_variables.get_by_name("red_score")
 >score.change(lambda points: points + 10)
 11
 ```
@@ -31,7 +31,7 @@ A member of the group `red`:
 
 | | Question | Recommendation | Confidence |
 |---|---|---|---|
-| **V1** | Where does a script find them? | `server.shared_variables`, with `all()`, `by_name(name)` and `create(name, value)`. Shorter choices: `server.variables`, or a name of its own, `shared`. | medium |
+| **V1** | Where does a script find them? | `server.shared_variables`, with `get_all()`, `get_by_name(name)` and `create(name, value)` (renamed from `all()` and `by_name()` on 2026-12-07). Shorter choices: `server.variables`, or a name of its own, `shared`. | medium |
 | **V2** | Whose are the names? | **One set of names for the whole server;** who creates a name owns it. Letters, digits and `_`, a letter first, at most 32, lower case. | medium |
 | **V3** | How is a value read and written? | `get()`, `set(value)`, `change(function)`. A dictionary spelling became possible later the same day (see V3 below). | medium |
 | **V4** | What can one hold? | What a session can save: `None`, bool, int, float, str, bytes, and lists, tuples, dicts, sets and frozensets of these. No players or ships (keep `me.key`, `ship.number`), no functions. **Changed 2026-12-06 by the owner: references to players, ships, planets and levels too** (`scripting-spec.md`, "As built (phase 7, step 2)"). | high |
@@ -45,8 +45,8 @@ A member of the group `red`:
 ## V1 and V2: finding one
 
 - `server.shared_variables.create("red_score", 0)` makes it, owned by you, and gives it. A name that is taken: `ValueError: there is already a shared variable red_score`.
-- `.by_name("red_score")` gives it, or `LookupError: there is no shared variable red_score` (an error rather than `None`, as D5 had it for players).
-- `.all()` lists the ones you own or hold a verb on.
+- `.get_by_name("red_score")` gives it, or `LookupError: there is no shared variable red_score` (an error rather than `None`, as D5 had it for players).
+- `.get_all()` lists the ones you own or hold a verb on.
 - One has `.name` and `.owner_key` (the owner's key as text, `None` for the console's). It shows as `SharedVariable('red_score')`, without its value.
 - **The cost of one set of names:** somebody can take a name before you. A script that must not be fooled compares `.owner_key`. The other choice, a set of names for each owner, avoids that, but then every line that reaches another's variable must say whose, by a 64-character key or by a nickname, which is not an identity and cannot name someone who is away.
 - A session that keeps one in a variable (`score = ...`) should have it saved with the session, by name. As saving is built now it would be listed as not saved after each sign-on; I would add this.
@@ -102,7 +102,7 @@ A member of the group `red`:
 **Reading anything of a player, ship or planet failed inside the function given to `sorted`, `list.sort`, `max`, `map` or `filter`**, and said the attribute did not exist:
 
 ```
->sorted(server.players.all(), key=lambda p: p.nickname)
+>sorted(server.players.get_all(), key=lambda p: p.nickname)
 AttributeError: 'Player' object has no attribute 'nickname'
 ```
 

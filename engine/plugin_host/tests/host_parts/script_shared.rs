@@ -38,7 +38,7 @@ fn one_creates_a_shared_variable_and_reads_writes_and_changes_it() {
         one(
             &mut rig,
             &mut root,
-            ">server.shared_variables.by_name('red_score').get()"
+            ">server.shared_variables.get_by_name('red_score').get()"
         ),
         "11"
     );
@@ -105,7 +105,7 @@ fn no_function_and_no_object_that_is_no_thing_goes_in() {
         assert_eq!(one(&mut rig, &mut root, line), said, "{line}");
     }
     assert_eq!(
-        one(&mut rig, &mut root, ">server.shared_variables.all()"),
+        one(&mut rig, &mut root, ">server.shared_variables.get_all()"),
         "[]"
     );
 }
@@ -138,7 +138,7 @@ fn a_reference_to_a_player_goes_in_and_comes_out_a_handle_that_asks_the_game() {
     quietly(
         &mut rig,
         &mut root,
-        ">group = server.shared_variables.create('group', {'all': server.players.all(), 'me': get_calling_player()})",
+        ">group = server.shared_variables.create('group', {'all': server.players.get_all(), 'me': get_calling_player()})",
     );
     assert_eq!(
         one(
@@ -171,7 +171,7 @@ fn a_reference_is_read_by_whoever_reads_it_not_by_whoever_wrote_it() {
     quietly(
         &mut rig,
         &mut second,
-        ">v = server.shared_variables.by_name('who')",
+        ">v = server.shared_variables.get_by_name('who')",
     );
     assert_eq!(one(&mut rig, &mut second, ">v.get().nickname"), "'player'");
     assert_eq!(
@@ -211,7 +211,7 @@ fn another_finds_it_by_name_and_may_do_nothing_with_it() {
     quietly(
         &mut rig,
         &mut second,
-        ">score = server.shared_variables.by_name('score')",
+        ">score = server.shared_variables.get_by_name('score')",
     );
     let owner = short_key(1);
     for (line, doing) in [
@@ -225,11 +225,11 @@ fn another_finds_it_by_name_and_may_do_nothing_with_it() {
         );
     }
     assert_eq!(
-        one(&mut rig, &mut second, ">server.shared_variables.all()"),
+        one(&mut rig, &mut second, ">server.shared_variables.get_all()"),
         "[]"
     );
     assert_eq!(
-        one(&mut rig, &mut root, ">server.shared_variables.all()"),
+        one(&mut rig, &mut root, ">server.shared_variables.get_all()"),
         "[SharedVariable('score')]"
     );
     assert_eq!(one(&mut rig, &mut root, ">score.get()"), "1");
@@ -247,13 +247,13 @@ fn root_and_the_console_may_use_what_others_made() {
         one(
             &mut rig,
             &mut root,
-            ">server.shared_variables.by_name('theirs').get()"
+            ">server.shared_variables.get_by_name('theirs').get()"
         ),
         "'x'"
     );
     assert_eq!(
         rig.server.run_console_command(
-            ">server.shared_variables.by_name('theirs').change(lambda v: v * 2)"
+            ">server.shared_variables.get_by_name('theirs').change(lambda v: v * 2)"
         ),
         ["'xx'"]
     );
@@ -271,7 +271,7 @@ fn what_cannot_be_found_made_or_named_says_so() {
         one(
             &mut rig,
             &mut root,
-            ">server.shared_variables.by_name('none')"
+            ">server.shared_variables.get_by_name('none')"
         ),
         "LookupError: there is no shared variable none"
     );
@@ -355,7 +355,7 @@ fn a_shared_variable_is_not_its_value() {
         one(
             &mut rig,
             &mut root,
-            ">zero == server.shared_variables.by_name('zero'), len({zero, server.shared_variables.by_name('zero')})"
+            ">zero == server.shared_variables.get_by_name('zero'), len({zero, server.shared_variables.get_by_name('zero')})"
         ),
         "(True, 1)"
     );
@@ -396,7 +396,7 @@ fn who_may_create_is_a_permission_that_can_be_taken_away() {
         one(
             &mut rig,
             &mut second,
-            ">server.shared_variables.by_name('before').get()"
+            ">server.shared_variables.get_by_name('before').get()"
         ),
         "1"
     );
@@ -419,7 +419,7 @@ fn help_says_what_there_is() {
         "{server:?}"
     );
     let collection = run(&mut rig, &mut root, ">help(server.shared_variables)");
-    for way in ["all()", "by_name(name)", "create(name, value)"] {
+    for way in ["get_all()", "get_by_name(name)", "create(name, value)"] {
         assert!(
             collection.iter().any(|line| line.contains(way)),
             "{way}: {collection:?}"

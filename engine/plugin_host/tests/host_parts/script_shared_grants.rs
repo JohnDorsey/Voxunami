@@ -26,7 +26,7 @@ fn with_score() -> (Rig, Client, Client) {
     quietly(
         &mut rig,
         &mut second,
-        ">score = server.shared_variables.by_name('score')",
+        ">score = server.shared_variables.get_by_name('score')",
     );
     (rig, root, second)
 }

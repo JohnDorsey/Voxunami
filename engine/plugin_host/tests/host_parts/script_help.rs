@@ -120,18 +120,18 @@ fn help_of_the_server_and_of_its_collections() {
         run(&mut rig, &mut root, ">help(server.players)"),
         [
             "server.players has:",
-            "  all(): every player who is connected",
+            "  get_all(): every player who is connected",
             "  by_nickname(name): the player of a nickname",
             "  by_key(key): the player of a key",
         ]
     );
     for (collection, ways) in [
-        ("ships", vec!["all()", "by_number(number)"]),
+        ("ships", vec!["get_all()", "by_number(number)"]),
         (
             "planets",
-            vec!["all()", "by_number(number)", "by_name(name)"],
+            vec!["get_all()", "by_number(number)", "get_by_name(name)"],
         ),
-        ("levels", vec!["all()", "by_name(name)"]),
+        ("levels", vec!["get_all()", "get_by_name(name)"]),
     ] {
         let said = run(&mut rig, &mut root, &format!(">help(server.{collection})"));
         assert_eq!(said[0], format!("server.{collection} has:"));
@@ -148,22 +148,45 @@ fn every_way_help_names_is_there() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make ship 10");
     run(&mut rig, &mut root, "/make planet 400");
-    let planet = one(&mut rig, &mut root, ">server.planets.all()[0].name");
-    let level = one(&mut rig, &mut root, ">server.levels.all()[0].name");
+    let planet = one(&mut rig, &mut root, ">server.planets.get_all()[0].name");
+    let level = one(&mut rig, &mut root, ">server.levels.get_all()[0].name");
     for call in [
-        "server.players.all()".to_owned(),
+        "server.players.get_all()".to_owned(),
         "server.players.by_nickname('player')".to_owned(),
         "server.players.by_key(get_calling_player().key)".to_owned(),
-        "server.ships.all()".to_owned(),
+        "server.ships.get_all()".to_owned(),
         "server.ships.by_number(0)".to_owned(),
-        "server.planets.all()".to_owned(),
+        "server.planets.get_all()".to_owned(),
         "server.planets.by_number(1)".to_owned(),
-        format!("server.planets.by_name({planet})"),
-        "server.levels.all()".to_owned(),
-        format!("server.levels.by_name({level})"),
+        format!("server.planets.get_by_name({planet})"),
+        "server.levels.get_all()".to_owned(),
+        format!("server.levels.get_by_name({level})"),
     ] {
         let said = run(&mut rig, &mut root, &format!(">found = {call}"));
         assert!(said.is_empty(), "{call}: {said:?}");
+    }
+}
+
+#[test]
+fn the_old_spellings_all_and_by_name_are_gone() {
+    // (the owner renamed them on 2026-12-07 to `get_all` and `get_by_name`; `by_nickname`, `by_key` and `by_number` stay)
+    let (mut rig, mut root, _second) = reading();
+    for call in [
+        "server.players.all()",
+        "server.ships.all()",
+        "server.planets.all()",
+        "server.levels.all()",
+        "server.planets.by_name('x')",
+        "server.levels.by_name('x')",
+        "server.shared_variables.all()",
+        "server.shared_variables.by_name('x')",
+    ] {
+        let said = one(&mut rig, &mut root, &format!(">{call}"));
+        assert!(
+            said.starts_with("RuntimeError: there is no function")
+                || said.starts_with("AttributeError"),
+            "{call}: {said}"
+        );
     }
 }
 

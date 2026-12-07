@@ -1250,7 +1250,7 @@ abs(v.x) + abs(v.y) + abs(v.z) < 0.01"
         say(
             &mut scene,
             &mut player,
-            ">server.planets.by_name('small_planet_v1') == get_calling_player().planet"
+            ">server.planets.get_by_name('small_planet_v1') == get_calling_player().planet"
         ),
         "True"
     );

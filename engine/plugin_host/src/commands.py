@@ -140,8 +140,8 @@ _SUCCESS = [
 
 _SHARED_VARIABLES = [
     'server.shared_variables has:',
-    '  all(): the shared variables you own or may use',
-    '  by_name(name): the one of a name',
+    '  get_all(): the shared variables you own or may use',
+    '  get_by_name(name): the one of a name',
     '  create(name, value): a new one, which is yours',
 ]
 

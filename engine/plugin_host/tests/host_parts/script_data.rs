@@ -290,7 +290,7 @@ fn a_sort_key_or_the_function_given_to_map_reads_the_game_with_the_same_permissi
         one(
             &mut rig,
             &mut second,
-            ">[p.nickname for p in sorted(server.players.all(), key=lambda p: p.nickname, reverse=True)]"
+            ">[p.nickname for p in sorted(server.players.get_all(), key=lambda p: p.nickname, reverse=True)]"
         ),
         "['player_2', 'player']"
     );
@@ -298,7 +298,7 @@ fn a_sort_key_or_the_function_given_to_map_reads_the_game_with_the_same_permissi
         one(
             &mut rig,
             &mut root,
-            ">list(map(lambda p: p.mood, server.players.all()))"
+            ">list(map(lambda p: p.mood, server.players.get_all()))"
         ),
         "['calm', 'calm']"
     );
@@ -306,7 +306,7 @@ fn a_sort_key_or_the_function_given_to_map_reads_the_game_with_the_same_permissi
         one(
             &mut rig,
             &mut second,
-            ">list(map(lambda p: p.mood, server.players.all()))"
+            ">list(map(lambda p: p.mood, server.players.get_all()))"
         ),
         refused("the mood of another player")
     );
@@ -410,14 +410,14 @@ fn the_host_lists_what_scripts_can_read() {
 #[test]
 fn levels_are_found_by_name_whole_or_by_the_part_after_the_colon() {
     let (mut rig, mut root, _second) = reading();
-    let name = one(&mut rig, &mut root, ">server.levels.all()[0].name");
+    let name = one(&mut rig, &mut root, ">server.levels.get_all()[0].name");
     let whole = name.trim_matches('\'').to_owned();
     let short = whole.split_once(':').unwrap().1.to_owned();
     assert_eq!(
         one(
             &mut rig,
             &mut root,
-            &format!(">server.levels.by_name('{short}').name")
+            &format!(">server.levels.get_by_name('{short}').name")
         ),
         name
     );
@@ -425,12 +425,12 @@ fn levels_are_found_by_name_whole_or_by_the_part_after_the_colon() {
         one(
             &mut rig,
             &mut root,
-            &format!(">server.levels.by_name('{whole}') == server.levels.all()[0]")
+            &format!(">server.levels.get_by_name('{whole}') == server.levels.get_all()[0]")
         ),
         "True"
     );
     assert_eq!(
-        one(&mut rig, &mut root, ">server.levels.by_name('nowhere')"),
+        one(&mut rig, &mut root, ">server.levels.get_by_name('nowhere')"),
         "LookupError: no level is called 'nowhere'"
     );
 }
@@ -446,7 +446,7 @@ fn ships_are_listed_and_read() {
         one(
             &mut rig,
             &mut root,
-            ">[ship.number for ship in server.ships.all()]"
+            ">[ship.number for ship in server.ships.get_all()]"
         ),
         "[0, 1]"
     );
@@ -477,7 +477,11 @@ fn ships_are_listed_and_read() {
         "(100, 0)"
     );
     assert_eq!(
-        one(&mut rig, &mut root, ">ship.level == server.levels.all()[0]"),
+        one(
+            &mut rig,
+            &mut root,
+            ">ship.level == server.levels.get_all()[0]"
+        ),
         "True"
     );
     assert_eq!(
@@ -526,7 +530,7 @@ fn another_ship_is_read_only_by_who_may_observe_but_everyone_may_count_them() {
         one(
             &mut rig,
             &mut second,
-            ">[ship.number for ship in server.ships.all()]"
+            ">[ship.number for ship in server.ships.get_all()]"
         ),
         "[0]"
     );
@@ -543,11 +547,15 @@ fn another_ship_is_read_only_by_who_may_observe_but_everyone_may_count_them() {
     }
     // nor is it among the ships of a level, for one who may not look
     assert_eq!(
-        one(&mut rig, &mut second, ">server.levels.all()[0].ships"),
+        one(&mut rig, &mut second, ">server.levels.get_all()[0].ships"),
         "[]"
     );
     assert_eq!(
-        one(&mut rig, &mut root, ">len(server.levels.all()[0].ships)"),
+        one(
+            &mut rig,
+            &mut root,
+            ">len(server.levels.get_all()[0].ships)"
+        ),
         "1"
     );
 }
@@ -579,7 +587,7 @@ fn the_ship_one_is_aboard_is_ones_own_business() {
         one(
             &mut rig,
             &mut second,
-            ">[ship.number for ship in server.levels.all()[0].ships]"
+            ">[ship.number for ship in server.levels.get_all()[0].ships]"
         ),
         "[1]"
     );
@@ -642,7 +650,7 @@ fn a_planet_is_no_ship_and_anyone_may_read_it() {
         one(
             &mut rig,
             &mut second,
-            ">[planet.number for planet in server.planets.all()]"
+            ">[planet.number for planet in server.planets.get_all()]"
         ),
         "[0]"
     );
@@ -650,7 +658,7 @@ fn a_planet_is_no_ship_and_anyone_may_read_it() {
         one(
             &mut rig,
             &mut second,
-            ">[ship.number for ship in server.ships.all()]"
+            ">[ship.number for ship in server.ships.get_all()]"
         ),
         "[1]"
     );
@@ -676,7 +684,7 @@ fn a_planet_is_no_ship_and_anyone_may_read_it() {
         one(
             &mut rig,
             &mut second,
-            &format!(">server.planets.by_name({name}) == planet")
+            &format!(">server.planets.get_by_name({name}) == planet")
         ),
         "True"
     );
@@ -690,7 +698,7 @@ fn a_planet_is_no_ship_and_anyone_may_read_it() {
         one(
             &mut rig,
             &mut second,
-            &format!(">server.planets.by_name({name})")
+            &format!(">server.planets.get_by_name({name})")
         ),
         format!("ValueError: 2 planets are called {name}")
     );
@@ -702,7 +710,7 @@ fn what_stands_on_a_planet_is_on_that_planet() {
     run(&mut rig, &mut root, "/make planet 400");
     assert_eq!(run(&mut rig, &mut root, "/board 0"), ["aboard"]);
     // a planet one stands on is no ship one is aboard: its own business is not thereby one's own
-    assert_eq!(one(&mut rig, &mut root, ">server.ships.all()"), "[]");
+    assert_eq!(one(&mut rig, &mut root, ">server.ships.get_all()"), "[]");
     assert_eq!(
         one(&mut rig, &mut root, ">server.planets.by_number(0).number"),
         "0"
@@ -785,7 +793,7 @@ fn a_level_shows_who_is_in_it_only_to_who_may_observe_but_everyone_sees_themselv
         one(
             &mut rig,
             &mut root,
-            ">[p.nickname for p in server.levels.all()[0].players]"
+            ">[p.nickname for p in server.levels.get_all()[0].players]"
         ),
         "['player', 'player_2']"
     );
@@ -793,7 +801,7 @@ fn a_level_shows_who_is_in_it_only_to_who_may_observe_but_everyone_sees_themselv
         one(
             &mut rig,
             &mut second,
-            ">[p.nickname for p in server.levels.all()[0].players]"
+            ">[p.nickname for p in server.levels.get_all()[0].players]"
         ),
         "['player_2']"
     );
@@ -879,14 +887,14 @@ fn a_handle_given_to_a_command_is_what_the_command_calls_that_thing() {
     let (mut rig, mut root, _second) = reading();
     run(&mut rig, &mut root, "/make ship 10");
     run(&mut rig, &mut root, "/make planet 20");
-    let level = one(&mut rig, &mut root, ">server.levels.all()[0].name");
+    let level = one(&mut rig, &mut root, ">server.levels.get_all()[0].name");
     let level = level.trim_matches('\'').to_owned();
     // a player by key, a ship and a planet by number, a level by name
     assert_eq!(
         run(
             &mut rig,
             &mut root,
-            ">r = commands.show(server.players.by_nickname('player_2'), server.ships.by_number(0), server.planets.by_number(1), server.levels.all()[0])"
+            ">r = commands.show(server.players.by_nickname('player_2'), server.ships.by_number(0), server.planets.by_number(1), server.levels.get_all()[0])"
         ),
         [format!("{}|0|1|{level}", key_of(2))]
     );

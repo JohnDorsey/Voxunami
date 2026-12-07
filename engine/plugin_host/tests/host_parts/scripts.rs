@@ -209,12 +209,12 @@ fn the_players_connected_are_found_by_nickname_by_key_and_as_a_list() {
         run(
             &mut rig,
             &mut root,
-            ">[p.nickname for p in server.players.all()]"
+            ">[p.nickname for p in server.players.get_all()]"
         ),
         ["['player', 'player_2', 'player_3']"]
     );
     assert_eq!(
-        run(&mut rig, &mut root, ">len(server.players.all())"),
+        run(&mut rig, &mut root, ">len(server.players.get_all())"),
         ["3"]
     );
 }
@@ -255,7 +255,7 @@ fn two_players_are_the_same_only_when_they_are_the_same_player() {
         run(
             &mut rig,
             &mut root,
-            ">get_calling_player() in server.players.all()"
+            ">get_calling_player() in server.players.get_all()"
         ),
         ["True"]
     );
@@ -320,7 +320,8 @@ fn the_console_runs_code_and_is_the_console_player() {
         ["True"]
     );
     assert_eq!(
-        rig.server.run_console_command(">len(server.players.all())"),
+        rig.server
+            .run_console_command(">len(server.players.get_all())"),
         ["3"]
     );
 }
@@ -351,7 +352,7 @@ fn the_console_player_has_a_name_and_no_key() {
     );
     assert_eq!(console(">CONSOLE_PLAYER == CONSOLE_PLAYER"), ["True"]);
     assert_eq!(
-        console(">CONSOLE_PLAYER in server.players.all()"),
+        console(">CONSOLE_PLAYER in server.players.get_all()"),
         ["False"]
     );
 }

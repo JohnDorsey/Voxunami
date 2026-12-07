@@ -56,10 +56,10 @@ _SharedVariable = SharedVariable
 class _SharedVariables:
     """`server.shared_variables`."""
 
-    def all(self):
+    def get_all(self):
         return [_SharedVariable(*found) for found in _shared_all()]
 
-    def by_name(self, name):
+    def get_by_name(self, name):
         return _SharedVariable(*_shared_find(name))
 
     def create(self, name, value):

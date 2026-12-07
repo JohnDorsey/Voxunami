@@ -47,7 +47,7 @@ Run on the fork at 693cfe46 with a stand-in game (`../history/spikes/scripting/m
 2. **An object is a handle.** It carries its identity; everything else is read at the moment it is asked for. What it stood for being gone, reading raises an error that says so (`that player is not here`).
 3. **Reading changes nothing.** No read makes terrain, loads a ship from its file, or starts a computation that alters state.
 4. **Each plugin declares what it shows,** as it declares its commands: the name, the type, who may see it and one line about it. The engine knows nothing of Cave's names; two plugins claiming one name stop the server from starting.
-5. **Names are Python names in whole words.** A collection has `all()` and `by_…()`. A yes-or-no is a plain adjective (`flying`, `held`).
+5. **Names are Python names in whole words.** A collection has `get_all()` and `by_…()` (`get_by_name()`; renamed from `all()` and `by_name()` on 2026-12-07). A yes-or-no is a plain adjective (`flying`, `held`).
 6. **Units:** voxels, voxels per second, ticks, radians, kilograms. A position is in floating point, which gets coarse very far out; `voxel` gives exact whole numbers.
 
 ## 3. The first list
@@ -65,10 +65,10 @@ Run on the fork at 693cfe46 with a stand-in game (`../history/spikes/scripting/m
 
 | Name | Gives | In the game today |
 |---|---|---|
-| `server.players.all()`, `.by_nickname(name)`, `.by_key(key)` | players who are connected | readable |
-| `server.ships.all()`, `.by_number(n)` | ships, `n` as the commands say it | readable |
-| `server.planets.all()`, `.by_name(name)` | planets | readable |
-| `server.levels.all()`, `.by_name(name)` | levels, such as `voxunami_cave:overworld` | readable |
+| `server.players.get_all()`, `.by_nickname(name)`, `.by_key(key)` | players who are connected | readable |
+| `server.ships.get_all()`, `.by_number(n)` | ships, `n` as the commands say it | readable |
+| `server.planets.get_all()`, `.get_by_name(name)` | planets | readable |
+| `server.levels.get_all()`, `.get_by_name(name)` | levels, such as `voxunami_cave:overworld` | readable |
 | `server.ticks`, `server.ticks_per_second` | the world's clock | readable |
 | `server.game_mode` | `"creative"` or `"survival"` (Cave) | **needs a way to read it** |
 
