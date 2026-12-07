@@ -132,6 +132,8 @@ This file records the talk that came before any code; the measurements behind th
   and falls about four times for each doubling of the substeps (`loop-probe.md`, section 14), so the substeps and passes are dials (Rapier keeps them per body: `additional_solver_iterations`,
   `additional_pgs_iterations`). **A coupled car gets extra substeps by default (owner, 2026-11-09: yes; the number proposed is 4 extra):** a car a thousand times lighter than its partner, swinging
   fast, left a gap of 6.0 mm at the game's settings and 0.16 mm with 12 extra (`build-log.md`, "Joints, step 1").
+- **Since 2026-12-07 the joints are as few as hold what the pivots hold** (mine, inside the same box): two pivots on a line, a hinge's and an axle's, are one revolute joint and not two
+  spherical ones (as three that are not on a line have been one fixed joint since 2026-11-14). See "What a joint does when things hit".
 - **Planned, not built: the owner will set the kind of joint per ship with commands.** The options named (2026-11-09): impulse joints for everything (the first, above); a multibody with impulse joints for
   the loops; a multibody with an MLCP solver for the loops. This is why the physics layer is given a **coupling = two cars and a list of pivot pairs**, never one joint per block: the choice of solver is
   inside that one box, and nothing outside it (the blocks, the coupling logic, the commands) may know which kind it is.
@@ -411,3 +413,27 @@ The frame everything is in **gains energy in orbit** (the known "forces over sol
 - **Lock** turns the cars to the nearest of the four quarter turns about the axle (a lock is a merge into one lattice), from whatever roll they have.
 - **Tested** (Cave, `joint_axle.rs`, 7): couples and turns about the bars only (spin across under 0.03 of 0.4 given on every axis); **spun at 1 radian a second it goes round more than three times in 20 seconds, one way all the time, with the spin kept to 0.01** and the ends together; couples rolled by 45 degrees and not tilted by 14; no pull with a ball or a hinge; immobilize holds the roll and mobilize gives an axle again; rolled then locked is one ship, unlocked an axle again; saved and loaded an axle. The drawing (3), the ground (a structure on a vertical axle turns about the upright only) and the rules (4, pure). **Mutation experiments:** 8, all killed at once (axle taken for a hinge; two axles holding a ball; the gauge counting hinges; coupling drawn as a hinge; a locked pair drawn as a ball; the hinge's colour; an axle pulling a hinge; 40 degrees of tilt).
 - **Not done:** pictures; an axle on a planet that moves; Linux; no motor and no brake of one axis (a rigid joint is all of it).
+
+## What a joint does when things hit (2026-12-07, branch `physics-bugs`; reported by the owner from play)
+The owner, testing materials: a rod spinning on an axle bounced up and down on it the moment blocks broken off its end reached the ground, and once, with the game stalling, the rod drooped to point almost at
+the ground and came back, perhaps spinning more slowly. Both reproduced, and one cause.
+- **The cause.** A step is cut where any two shapes in the world first touch (step 4c-5-A), which leaves pieces many times shorter than the ones beside them. A joint takes its error out at a speed that is the error over the
+  length of the piece, and a joint that the solver converges on badly keeps some of that speed, which the next long piece makes into a larger error. An axle was two balls half a voxel apart, which converges very badly:
+  a still rod went 0.29, 2.5, 13 and 52 radians a second across it in the cuts of one tick, for a block that landed **elsewhere**. With a dozen blocks coming down, one car came off its axle by 69 voxels, and a spun
+  axle ended at -38 or +64 radians a second where it had 3. A car going that fast has its ticks cut into the most steps (24), which is dear, and is believed to be the stall that was seen.
+- **Fixed: two pivots on a line are one revolute joint** (`bodies/couplings.rs`; mine, inside the box that the solver is in). Of 1,152 scenes of one car on one joint, with blocks of up to 38,600 kg a voxel, none came apart
+  (the widest gap 3.5 centimetres, under the heaviest blocks). A rod on an axle also no longer sags (it did, 0.02 degrees at 16 voxels and 0.05 at 48, by an amount that changed with the number of steps of a tick). Balls and
+  rigid joints are as they were.
+- **Open, for the owner: chains of several cars still come apart** (six cars on axles, hinges or rigid joints, by up to hundreds of voxels with a dozen blocks coming down; the test of it in `engine/physics/tests/joint_stability.rs`
+  is ignored). It was not reported from play. Each way found to stop it costs something of how hits come out:
+  1. **Joints that are springs of 8,000 hertz** where Rapier's are of a million (what I would choose). Nothing came apart in 432 harsh scenes, and none blew up in 144 with cars of 20 and 38,600 kg a voxel. The costs: two
+     chains that hit head on at 100 part at 1.5 voxels a second where they ended together to under 1.0; a violent hit opens a joint of heavy cars by 1.3 millimetres where the test of it allows 1; a car on one a thousand times
+     heavier is apart by 7.7 millimetres where it was 6.0; a rigid joint gives 1.4e-9 radians under 3,000 N m. Two tests of the game (`contact_frame.rs`, `group_on_a_rail_hit_while_made.rs`) would need looser bounds.
+  2. **No cut in a world with a coupling.** Held everything, but a hit on a mechanism then depends on which step sees the touch: the same hit came out up to 1.9 voxels apart over a planet that stands still and one that
+     goes round, and a hit goes deeper (0.3 voxels at 20 voxels a second, against under 0.01). Built first, and taken out for this.
+  3. Pieces of at least a quarter of a step, or softening a joint only in the pieces that are cut short: both worse at the hit of 2 (up to 2.7 voxels).
+- **Seen on the way:** the test of that hit (`group_hit_beside_a_planet_on_a_rail.rs`) passes by luck of the distance it starts at. The hit is chaotic: over ten distances the code as it was missed its bound of a thousandth
+  of a voxel at five.
+- **Not a break of determinism:** nothing in the simulation reads a clock (searched), so a stall cannot change what happens; the lost spin was the solver's runaway, the same on every machine.
+- **Still open:** a second joint between the same two bodies is not made (a rod with an axle at each end held to the ground by both: the second never couples; "One ball for two cars, in one frame" under "Coupling, lock, unlock"
+  is why). Confirmed: with the far end on another anchored ship, both couple.

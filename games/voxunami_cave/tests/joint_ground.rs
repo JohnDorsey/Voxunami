@@ -653,3 +653,102 @@ fn a_car_cut_out_of_the_ground_by_two_axles_spins_about_the_upright_and_nothing_
         "and it does turn: {turn:?}"
     );
 }
+
+/// A rod of stones held out level from a pillar by an axle, as a player makes it: the pillar and the rod joined by two axle blocks that face each other, then `/joint unlock`.
+/// The rod, coupled, is returned with the player and the planet.
+fn a_rod_held_out_on_an_axle(rod: i128) -> (Scene, Player, GridId, Report) {
+    const UP: i128 = 12;
+    let level = GROUND + UP;
+    let mut blocks: Vec<Placed> = (1..UP)
+        .map(|y| ([1, GROUND + y, 6], stone(), PLAIN))
+        .collect();
+    blocks.push((
+        [1, level, 6],
+        axle_block(),
+        axle_end_toward(FaceDirection::PositiveX),
+    ));
+    blocks.push((
+        [2, level, 6],
+        axle_block(),
+        axle_end_toward(FaceDirection::NegativeX),
+    ));
+    blocks.extend((3..3 + rod).map(|x| ([x, level, 6], stone(), PLAIN)));
+    let (mut scene, mut player, planet, report) = a_planet_with(blocks);
+    let reply = say(&mut scene, &mut player, "/joint unlock");
+    assert!(reply.contains("unlocked"), "{reply}");
+    until_coupled(&mut scene, &mut player, &report, 1, 300);
+    tick_and_follow(&mut scene, &mut player, 20);
+    (scene, player, planet, report)
+}
+
+/// The ship that has the axle block: the rod, whatever number it has (a ship that is cut in two gives both parts numbers of their own).
+fn the_rod(scene: &Scene, planet: GridId) -> GridId {
+    ships(scene)
+        .into_iter()
+        .filter(|id| *id != planet)
+        .find(|id| {
+            blocks_of(scene, *id)
+                .values()
+                .any(|(block, ..)| *block == axle_block())
+        })
+        .expect("the rod is there")
+}
+
+/// Reported from play (2026-12-07): blocks broken off the end of a rod on an axle fall as ships of their own, and the moment they reached the ground the rod bounced on its
+/// axle, up and down, which an axle does not allow (52 radians a second across it in one tick, and 2 degrees off level, in this scene).
+#[test]
+fn a_rod_on_an_axle_does_not_stir_when_the_blocks_broken_off_its_end_reach_the_ground() {
+    let (mut scene, mut player, planet, report) = a_rod_held_out_on_an_axle(16);
+    let rod = the_rod(&scene, planet);
+    let far_end = blocks_of(&scene, rod)
+        .keys()
+        .max_by_key(|voxel| voxel.x())
+        .copied()
+        .unwrap();
+    let cut = VoxelCoordinate::new(far_end.x() - 3, far_end.y(), far_end.z());
+    let content = CaveContent::new();
+    let (channel, air) = (content.block_channel(), content.blocks.air);
+    scene.run(move |world| {
+        world.grid(rod).unwrap().set(channel, cut, air).unwrap();
+    });
+    let height = |scene: &Scene, id: GridId| {
+        let some_block = *blocks_of(scene, id).keys().next().unwrap();
+        world_of(
+            scene,
+            id,
+            [
+                some_block.x() as f64 + 0.5,
+                some_block.y() as f64 + 0.5,
+                some_block.z() as f64 + 0.5,
+            ],
+        )[1]
+    };
+    let mut broken_off_at = None;
+    let mut fallen: f64 = 0.0;
+    for tick in 0..100 {
+        tick_and_follow(&mut scene, &mut player, 1);
+        let rod = the_rod(&scene, planet);
+        let ship = scene.rig.server.world().grids().get(rod).unwrap();
+        let turn = ship.pose.rotation_matrix();
+        let spin = ship.angular_velocity;
+        // The rod lies along its own x, which is the world's: how far its length is from that, and how fast it turns about the other two.
+        let out_of_line = libm::hypot(turn[1][0], turn[2][0]);
+        let across = libm::hypot(spin[1], spin[2]);
+        assert!(
+            out_of_line < 1e-5 && across < 1e-3,
+            "tick {tick} after the break: the rod is {out_of_line} out of line and turns at {across} across its axle"
+        );
+        if let Some(piece) = ships(&scene)
+            .into_iter()
+            .find(|id| *id != planet && *id != rod)
+        {
+            let start = *broken_off_at.get_or_insert_with(|| height(&scene, piece));
+            fallen = fallen.max(start - height(&scene, piece));
+        }
+    }
+    assert!(
+        fallen > 8.0,
+        "what was broken off fell only {fallen} voxels: it did not reach the ground"
+    );
+    assert_eq!((report().couplings, report().axles), (1, 1));
+}

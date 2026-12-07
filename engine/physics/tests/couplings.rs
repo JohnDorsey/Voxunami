@@ -849,6 +849,71 @@ fn with_the_passes_and_the_cut_off_a_run_with_a_coupling_is_what_it_was_before_t
     assert_eq!(hash_of_the_pinned_run(settings), 15_871_630_393_772_392_020);
 }
 
+/// The two joints of two pivots, which the run above has none of: a car spinning on an axle from a held one, and a small car on a hinge from it, falling under gravity for 100
+/// ticks.
+fn hash_of_the_pinned_run_on_two_pivots() -> u64 {
+    let mut world = world_with_gravity([0.0, -5.0, 0.0]);
+    add_car(
+        &mut world,
+        FIRST,
+        BodyKind::Fixed,
+        4,
+        [100.0; 3],
+        [0.0; 3],
+        [0.0; 3],
+    );
+    add_car(
+        &mut world,
+        SECOND,
+        BodyKind::Dynamic,
+        4,
+        [104.5, 100.0, 100.0],
+        [0.0; 3],
+        [2.0, 0.0, 0.0],
+    );
+    add_car(
+        &mut world,
+        THIRD,
+        BodyKind::Dynamic,
+        2,
+        [109.0, 101.0, 101.0],
+        [0.0; 3],
+        [0.0; 3],
+    );
+    let pivot = |first: [f64; 3], second: [f64; 3]| PivotPair { first, second };
+    let axle = [
+        pivot([4.0, 2.0, 2.0], [-0.5, 2.0, 2.0]),
+        pivot([4.5, 2.0, 2.0], [0.0, 2.0, 2.0]),
+    ];
+    let hinge = [
+        pivot([4.25, 2.0, 1.75], [-0.25, 1.0, 0.75]),
+        pivot([4.25, 2.0, 2.25], [-0.25, 1.0, 1.25]),
+    ];
+    for (id, first, second, pivots) in [
+        (JOINT, FIRST, SECOND, &axle),
+        (CouplingId(9), SECOND, THIRD, &hinge),
+    ] {
+        world
+            .couple(id, first, second, pivots, CouplingOptions::default())
+            .unwrap();
+    }
+    for _ in 0..100 {
+        world.step();
+    }
+    world.state_hash()
+}
+
+#[test]
+fn the_state_of_a_run_with_an_axle_and_a_hinge_is_the_same_to_the_bit_on_every_machine() {
+    assert_eq!(
+        hash_of_the_pinned_run_on_two_pivots(),
+        PINNED_HASH_ON_TWO_PIVOTS
+    );
+}
+
+/// Taken on Windows on 2026-12-07 and checked under Linux (WSL) the same day.
+const PINNED_HASH_ON_TWO_PIVOTS: u64 = 7_412_952_490_324_731_515;
+
 /// Taken on Windows on 2026-11-14 and checked under Linux (WSL) the same day. (Moved on purpose from `15_871_630_393_772_392_020`: every body has 15 extra solver passes and a step is cut
 /// where two bodies first touch, step 4c-5-A; the test of the run with both off keeps the old value. Moved on purpose again the same day, from `16_786_669_780_439_343_234`: the solver makes 16 settling
 /// passes after each part of a step, where Rapier makes one, and the piece after a cut is what is left of the step, not a twelfth of a tick at most (`docs/history/loop-probe.md`, section 20);

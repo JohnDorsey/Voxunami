@@ -1,10 +1,17 @@
 //! Couplings: bodies held together at pivots.
 //!
 //! A *coupling* is two bodies and a list of pivot pairs, never one joint per block (`docs/decisions/joints-and-cars.md`): the choice of how the pivots are held is inside
-//! this file, and nothing outside it may know. Today (owner, 2026-11-09) every pivot pair is a spherical impulse joint of Rapier; one pivot is a ball, two on a line a hinge, and
-//! three that are not on a line (and are the same shape on both bodies) are one fixed joint, whose frames are worked out from the pivots (since 2026-11-14: three balls on three
-//! pivots over-ask the solver, and a hit through a chain of them gave way; step 4c-5-A). The kinds the owner means to choose per ship later (a multibody with impulse joints for
-//! loops, a multibody with a direct solver for loops) are other bodies of this same box.
+//! this file, and nothing outside it may know. Today they are impulse joints of Rapier (owner, 2026-11-09), as few as hold what the pivots hold:
+//!
+//! - one pivot is a ball (a spherical joint);
+//! - two pivots, as far apart on one body as on the other, are one revolute joint about the line through them, at their middle (since 2026-12-07: two balls on them, half a voxel
+//!   apart as a hinge's and an axle's are, converge badly for a long car: it sagged by an amount that changed with the number of steps a tick was cut into, and the cuts of a step
+//!   where something touched took it off its joint, `docs/decisions/joints-and-cars.md`, "What a joint does when things hit");
+//! - three that are not on a line (and are the same shape on both bodies) are one fixed joint, whose frames are worked out from the pivots (since 2026-11-14: three balls on three
+//!   pivots over-ask the solver, and a hit through a chain of them gave way; step 4c-5-A);
+//! - any other list is a ball for each.
+//!
+//! The kinds the owner means to choose per ship later (a multibody with impulse joints for loops, a multibody with a direct solver for loops) are other bodies of this same box.
 
 use rapier3d::prelude::*;
 
@@ -71,8 +78,41 @@ pub enum CouplingError {
     PivotNotANumber,
 }
 
-/// How far the pivots of a coupling may be from being the same shape on both bodies, in voxels, for them to hold the pair rigidly.
-const RIGID_TOLERANCE: f64 = 1e-6;
+/// How far the pivots of a coupling may be from being the same shape on both bodies, in voxels, for them to be held by one joint (a revolute or a fixed one).
+const SHAPE_TOLERANCE: f64 = 1e-6;
+
+/// A frame at the middle of two places with its x axis from the first to the second. A joint that turns freely about x does not mind how the frame is rolled about it, so the
+/// roll is whatever comes of crossing x with the body's axis farthest from it. (Square roots and arithmetic only, so it is the same on every machine.)
+fn line_frame(from: Vector, to: Vector) -> Pose {
+    let x = (to - from).normalize();
+    let (along_x, along_y, along_z) = (x.x.abs(), x.y.abs(), x.z.abs());
+    let farthest = if along_x <= along_y && along_x <= along_z {
+        Vector::X
+    } else if along_y <= along_z {
+        Vector::Y
+    } else {
+        Vector::Z
+    };
+    let z = x.cross(farthest).normalize();
+    let y = z.cross(x);
+    Pose::from_parts(
+        (from + to) * 0.5,
+        Rotation::from_mat3(&Matrix::from_cols(x, y, z)),
+    )
+}
+
+/// The frames, one in the coordinates of each body, about whose x axis the pivots of a coupling let the pair turn, if it is one revolute joint that holds them: there are two
+/// pivots, not at one place, as far apart on one body as on the other.
+fn revolute_frames(pivots: &[PivotPair]) -> Option<(Pose, Pose)> {
+    let [one, other] = pivots else {
+        return None;
+    };
+    let (from, to) = (vector(one.first), vector(other.first));
+    let (from_second, to_second) = (vector(one.second), vector(other.second));
+    let (apart, apart_second) = ((to - from).length(), (to_second - from_second).length());
+    (apart > SHAPE_TOLERANCE && (apart - apart_second).abs() <= SHAPE_TOLERANCE)
+        .then(|| (line_frame(from, to), line_frame(from_second, to_second)))
+}
 
 /// A frame fixed by three points: the first point's side is the x axis along the first two points, the z axis is across the plane of the three, and the place is the middle of
 /// them. `None` if they are on a line (or one place), where no frame is fixed.
@@ -121,7 +161,7 @@ fn rigid_frames(pivots: &[PivotPair]) -> Option<(Pose, Pose)> {
     let matches = |point: usize| {
         let in_first = first_frame.inverse_transform_point(first_points[point]);
         let in_second = second_frame.inverse_transform_point(second_points[point]);
-        (in_first - in_second).length() <= RIGID_TOLERANCE
+        (in_first - in_second).length() <= SHAPE_TOLERANCE
     };
     (0..pivots.len())
         .all(matches)
@@ -199,6 +239,17 @@ impl BodyWorld {
         pivots: &[PivotPair],
         options: CouplingOptions,
     ) -> Vec<ImpulseJointHandle> {
+        if let Some((first_frame, second_frame)) = revolute_frames(pivots) {
+            let joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+                .local_frame1(first_frame)
+                .local_frame2(second_frame)
+                .contacts_enabled(options.contacts_between_bodies)
+                .build();
+            return vec![
+                self.impulse_joints
+                    .insert(first_handle, second_handle, joint, true),
+            ];
+        }
         match rigid_frames(pivots) {
             // Three pivots that are not on a line hold the pair as one body: one joint that locks the whole frame, which the solver converges on far better than three balls on
             // the same points (three balls ask nine things of six degrees of freedom, and a hit through a chain of them gave way: `tests/settled_hit.rs`).

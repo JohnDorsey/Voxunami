@@ -2846,3 +2846,22 @@ Measured without a window (Ryzen 5 7600X, RTX 3090, 1280x720, release, view radi
 | late frames of 600, flying fast | 202 | 39 |
 
 Not run: Linux, and the integrated adapter (its driver has been resetting since 2026-11-28). A trap in measuring this: a planet has views of its own, so a program that watches only the terrain mesher's jobs calls a teleport on a planet over while it is still being drawn.
+
+## A joint that blew up when things landed (2026-12-07, branch `physics-bugs`)
+Reported from play; the cause, what was fixed and what is left are in `docs/decisions/joints-and-cars.md`, "What a joint does when things hit". Built: two pivots on a line are one revolute joint. Tests: `engine/physics/tests/joint_stability.rs`
+(4, and 1 ignored for the chains), a bit-exact pin of an axle and a hinge in `tests/couplings.rs`, and the owner's scene in `games/voxunami_cave/tests/joint_ground.rs` (on the code of before: 2.25 degrees off line and 51 radians a second across
+the axle, 39 ticks after the break).
+
+For the open choice about chains, the stiffness of the joints, measured with throwaway probes (all with the revolute joint and the cut). *Harsh*: chains of 1 to 24 cars of every kind of joint, cars up to 200 times unlike, blocks beside,
+on, shot and slammed, 144 scenes, three timings of each. *Extreme*: cars of 20 and 38,600 kg a voxel, 144 scenes. "Blew up": apart by over 1.5 voxels or over 300 radians a second; "stretched": apart by over 0.3. *Hit*: of ten starting
+distances, at how many the chain hit beside a planet came out over a thousandth of a voxel apart between a planet that stands still and one that goes round.
+
+| hertz | harsh: blew up, stretched | extreme: blew up, stretched | a car on one 1,000 times heavier | hit |
+|---|---|---|---|---|
+| 1,000,000 (Rapier's, kept) | not run to the end (too slow when it blows up) | 26, 3 | 6.0 mm | 5 |
+| 20,000 | not run to the end | 11, 7 | 6.6 mm | 5 |
+| 8,000 | 0, 0 | 0, 1 to 3 (a rigid chain of alternate cars) | 7.7 mm | 3 |
+| 4,000 | 0, 1 of 432 | not run | 9.6 mm | 4 |
+| 2,000 | 0, 0 | 0, 1 to 3 | 13.8 mm | 2 |
+
+No cut in a world with a coupling: hit 6, two of them by 1.9 voxels. Before the revolute joint, with the cut and Rapier's joints, 30 of 80 smaller scenes came apart (axles 13, hinges 15, rigid joints 2, balls none); with it, 15, all chains.
