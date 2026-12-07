@@ -87,6 +87,20 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
 - **What would settle it.** As the entry above (a loop of both tests, alone and as the binary, saving the images); note that two tests of this file have now failed on this adapter within one day, which a single
   occurrence did not show.
 
+### `engine/renderer/tests/gpu_rendering/pack_settings.rs`: `the_steps_of_the_cel_pack_are_a_setting_that_changes_the_picture_and_the_default_is_three`
+
+- **The test.** For each adapter, renders a scene with the `cel` pack (`by_default`), with `steps` 2 and 8, then with `steps` chosen as 3 (the default) and again after a refused value, and asserts that those two pictures are **byte for byte
+  `by_default`** (`assert_eq!(render(..), by_default, "{name}")`, `pack_settings.rs` lines 39 and 46; the three `assert_ne!` above them compare other pairs of the pictures). The same kind of comparison as the two `shader_packs.rs` entries above: one scene, one renderer, the pack set again between two renders.
+- **Occurrence 1: 2026-12-06**, the whole gate through `tools/test_gate.py` (the pool of four programs at 100 percent of the machine, and `gpu_rendering` in its lane beside it), on the tree of the faster gate, which also changes this program to open
+  the adapters once for all its tests (`ADAPTERS`). The program reported `220 passed; 1 failed; 3 ignored ... finished in 558.65 s`. **The message was lost**: the gate printed the last 6,000 characters of the output, which were the two pictures
+  (it now clips long lines). Which assertion failed, and on which adapter, is **not known**.
+- **Reruns.** Alone, each in a fresh process: **30 of 30 passed with the program as it is on that branch and 30 of 30 with the program as it was** (a device made again for every test). The whole program: with the adapters opened once, **6 passes and this
+  failure in 7 runs** (the passes: once alone, once in `cargo test`, four times in the gate; the failure: the fourth of five gate runs); as it was, 2 passes in 2 runs (21 min under load, 15 min idle). Too few runs to say whether opening the adapters once changes how often this happens.
+- **What it depends on [read].** The GPU only: two renders of one scene by one renderer with the pack set between them; the entries above failed on the integrated AMD adapter (Vulkan and Dx12) with one to 38 pixels differing. A device that has drawn
+  for many tests before (the change) was not a condition of those, which were made with a new device for each test.
+- **Beliefs about the cause.** **Believed, not tested**: the same fault as the two entries above, which now has three sites; **not checked**: the adapter, the pixels, and whether load (the pool at 100 percent) makes it likelier.
+- **What would settle it.** The message and the two pictures of a failure (the gate prints the message now; saving the pictures needs `VOX_SAVE_IMAGES`), and the whole program in a loop of ten with the adapters opened once and ten as it was, idle and under load.
+
 ### `games/voxunami_cave/tests/screen.rs`: `a_replay_draws_the_form_exactly_as_it_was_drawn_live_and_stops_when_it_was_closed`
 
 - **The test.** It draws a form live and again from a replay and compares them pixel for pixel.
