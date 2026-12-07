@@ -18,11 +18,14 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::client_plugin::MouseButton as GameButton;
-use crate::command_entry::{CommandEntry, Line, classify, opens_a_command};
+use crate::clipboard::Clipboard;
+use crate::command_entry::{
+    CommandEntry, Line, Modifiers, Typed, classify, draw_script_box, opens_a_command,
+};
 use crate::definition::GameDefinition;
 use crate::files::{open_recording, open_world, record_connection, recorded_game, save_world};
 use crate::following::{GridFollower, PoseFollower, TickClock, TurnFollower, turned_toward};
@@ -33,7 +36,7 @@ use crate::session::{Mode, Session, ViewMode};
 use crate::view::{
     apply_occupancy, apply_shader_pack, apply_updates, camera_at, configure_renderer,
     hexadecimal_voxel_coordinates, light_the_scene, prepare_shader_packs, show_entity_boxes,
-    show_screen,
+    show_screen_with_editor,
 };
 use crate::view_controls::{
     KeysBelongTo, WheelGoesTo, keys_belong_to, map_zoom_factor, wheel_goes_to,
@@ -51,6 +54,8 @@ const MOVEMENT_REPEAT: Duration = Duration::from_millis(100);
 const REPLY_SHOWN_FOR: Duration = Duration::from_secs(16);
 /// How many such lines the screen holds at once.
 const MESSAGES_SHOWN: usize = 6;
+/// How many rows of the script box a notch of the wheel goes.
+const ROWS_PER_NOTCH: isize = 3;
 type GameSession<G> = Session<Box<dyn Connection>, G>;
 
 /// Plays: starts a server in this process (open to the network if asked) and joins it, or joins a
@@ -207,15 +212,22 @@ struct Viewer<G: GameDefinition> {
     mouse_captured: bool,
     /// Where the pointer is, in pixels of the window, for clicks on the screen's buttons.
     cursor: (f64, f64),
-    /// Whether a shift key is down (for Tab backwards).
-    shift: bool,
+    /// Which of Shift, Ctrl and Alt are down (for Tab backwards, and the keys of the script box).
+    modifiers: Modifiers,
     /// The turns of the mouse wheel that are not yet a whole notch.
     wheel: WheelNotches,
     /// Which interface has the player's input, if one does; and which of its buttons has the keyboard focus.
     modal_source: Option<Source>,
     focus: Option<u32>,
-    /// The command being typed, if one is.
+    /// The command being typed, if one is, or the script box.
     entry: CommandEntry,
+    clipboard: Clipboard,
+    /// Where the script box was drawn last, for the mouse.
+    script_drawing: Option<ui::EditorDrawing>,
+    /// Whether the left button went down in the script box and is still down: moving selects.
+    selecting: bool,
+    /// Whether the mouse was captured when the script box opened, which let it go.
+    capture_after_script: bool,
     /// The latest lines of chat and answers to commands, and when each came.
     messages: VecDeque<(String, Instant)>,
     started: Instant,
@@ -316,11 +328,15 @@ impl<G: GameDefinition> Viewer<G> {
             keys: HashSet::new(),
             mouse_captured: false,
             cursor: (0.0, 0.0),
-            shift: false,
+            modifiers: Modifiers::default(),
             wheel: WheelNotches::default(),
             modal_source: None,
             focus: None,
             entry: CommandEntry::default(),
+            clipboard: Clipboard::new(),
+            script_drawing: None,
+            selecting: false,
+            capture_after_script: false,
             messages: VecDeque::new(),
             started: now,
             last_frame: now,
@@ -369,6 +385,70 @@ impl<G: GameDefinition> Viewer<G> {
             }
             Line::Chat(text) => self.session.send_chat(text),
         }
+    }
+
+    /// A key pressed while a line or a script is being typed.
+    fn press_while_typing(&mut self, key: &Key, code: KeyCode, text: Option<&str>) {
+        let now = Instant::now();
+        let typed = self.entry.press(key, code, text, self.modifiers);
+        let fits = match typed {
+            Typed::Nothing => true,
+            Typed::Run(line) => {
+                self.run_line(&line, now);
+                true
+            }
+            Typed::Copy(copied) => {
+                if let Err(error) = self.clipboard.set(&copied) {
+                    self.say(format!("the clipboard could not be written: {error}"), now);
+                }
+                true
+            }
+            Typed::Paste => self
+                .clipboard
+                .get()
+                .is_none_or(|pasted| self.entry.paste(&pasted)),
+            Typed::DidNotFit => false,
+        };
+        if !fits && let Some(editor) = self.entry.script() {
+            let most = editor.maximum_bytes();
+            self.say(format!("a script may be at most {most} bytes long"), now);
+        }
+    }
+
+    /// Lets the mouse go while the script box is open, so that it can point at the text, and takes it again after.
+    fn follow_the_script_box(&mut self) {
+        if self.entry.script().is_some() {
+            if self.mouse_captured {
+                self.set_mouse_captured(false);
+                self.capture_after_script = true;
+            }
+            return;
+        }
+        self.script_drawing = None;
+        self.selecting = false;
+        if std::mem::take(&mut self.capture_after_script)
+            && !self.modal_has_the_input()
+            && self.window.has_focus()
+        {
+            self.set_mouse_captured(true);
+        }
+    }
+
+    /// Puts the cursor of the script box where the pointer is, selecting to there if `extend`.
+    fn point_in_the_script_box(&mut self, extend: bool) {
+        if let (Some(drawing), Some(editor)) = (&self.script_drawing, self.entry.script_mut()) {
+            let (row, column) = drawing.cell_at(self.cursor.0 as i32, self.cursor.1 as i32);
+            editor.place_cursor(row, column, extend);
+        }
+    }
+
+    /// Whether the pointer is over the script box.
+    fn pointer_is_in_the_script_box(&self) -> bool {
+        self.script_drawing.as_ref().is_some_and(|drawing| {
+            drawing
+                .area
+                .contains(self.cursor.0 as i32, self.cursor.1 as i32)
+        })
     }
 
     /// What is on the screen besides the world: see [`crate::screen`].
@@ -694,8 +774,19 @@ impl<G: GameDefinition> Viewer<G> {
 
         let screen = self.screen();
         self.follow_the_modal(&screen);
+        self.follow_the_script_box();
         let size = self.size();
-        show_screen(&mut self.renderer, &screen, size, self.focus);
+        self.script_drawing = self
+            .entry
+            .script_mut()
+            .map(|editor| draw_script_box(editor, size));
+        show_screen_with_editor(
+            &mut self.renderer,
+            &screen,
+            size,
+            self.focus,
+            self.script_drawing.as_ref(),
+        );
 
         let (frame, reconfigure) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
@@ -820,27 +911,20 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                     match event.state {
                         // An interface that takes the input takes every key: the world hears none.
                         ElementState::Pressed if viewer.modal_has_the_input() => {
-                            if let Some(key) = screen_key(code, viewer.shift) {
+                            if let Some(key) = screen_key(code, viewer.modifiers.shift) {
                                 viewer.press_on_the_screen(key);
                             }
                             if code == KeyCode::Escape {
                                 viewer.set_mouse_captured(false);
                             }
                         }
-                        ElementState::Pressed if viewer.entry.is_active() => match code {
-                            KeyCode::Escape => viewer.entry.cancel(),
-                            KeyCode::Enter | KeyCode::NumpadEnter => {
-                                if let Some(text) = viewer.entry.submit() {
-                                    viewer.run_line(&text, Instant::now());
-                                }
-                            }
-                            KeyCode::Backspace => viewer.entry.backspace(),
-                            _ => {
-                                if let Some(text) = &event.text {
-                                    viewer.entry.insert(text);
-                                }
-                            }
-                        },
+                        ElementState::Pressed if viewer.entry.is_active() => {
+                            viewer.press_while_typing(
+                                &event.logical_key,
+                                code,
+                                event.text.as_deref(),
+                            );
+                        }
                         ElementState::Pressed => {
                             // A recording takes no commands for the server, but the window's own work.
                             let opened_with = opens_a_command(
@@ -856,7 +940,9 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                                 // Typing is not moving: let go of every key.
                                 viewer.keys.clear();
                                 viewer.entry.begin(first);
-                                println!("typing: Enter sends the line, Esc drops it");
+                                println!(
+                                    "typing: Enter sends the line, Esc drops it (a script: Ctrl+Enter runs it)"
+                                );
                             } else if code == KeyCode::Escape {
                                 viewer.set_mouse_captured(false);
                                 viewer.keys.insert(code);
@@ -873,6 +959,18 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                     }
                 }
             }
+            // While the script box is open the mouse points at its text: nothing of it reaches the world.
+            WindowEvent::MouseInput { state, button, .. }
+                if viewer.entry.script().is_some() && !viewer.modal_has_the_input() =>
+            {
+                if button == MouseButton::Left {
+                    viewer.selecting =
+                        state == ElementState::Pressed && viewer.pointer_is_in_the_script_box();
+                    if viewer.selecting {
+                        viewer.point_in_the_script_box(viewer.modifiers.shift);
+                    }
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,
@@ -886,6 +984,19 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                 (MouseButton::Right, true) => viewer.session.mouse_pressed(GameButton::Secondary),
                 _ => {}
             },
+            WindowEvent::MouseWheel { delta, .. }
+                if viewer.entry.script().is_some() && !viewer.modal_has_the_input() =>
+            {
+                let notches = match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => {
+                        viewer.wheel.add_lines(f64::from(lines))
+                    }
+                    MouseScrollDelta::PixelDelta(slide) => viewer.wheel.add_pixels(slide.y),
+                };
+                if let Some(editor) = viewer.entry.script_mut() {
+                    editor.scroll(-(notches as isize) * ROWS_PER_NOTCH);
+                }
+            }
             // The wheel zooms the map when one is drawn. Otherwise it is two buttons that are pressed a notch at a time, and (like the buttons) the world hears it only while
             // the mouse is captured. An interface that has the input keeps it from both.
             WindowEvent::MouseWheel { delta, .. } => match wheel_goes_to(
@@ -918,14 +1029,28 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                 }
                 WheelGoesTo::Nothing => {}
             },
-            WindowEvent::CursorMoved { position, .. } => viewer.cursor = (position.x, position.y),
+            WindowEvent::CursorMoved { position, .. } => {
+                viewer.cursor = (position.x, position.y);
+                if viewer.selecting {
+                    viewer.point_in_the_script_box(true);
+                }
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
-                viewer.shift = modifiers.state().shift_key()
+                let down = modifiers.state();
+                viewer.modifiers = Modifiers {
+                    shift: down.shift_key(),
+                    control: down.control_key(),
+                    alt: down.alt_key(),
+                };
             }
             WindowEvent::Focused(focused) => {
-                // Keys held, and a command half typed, belong to the window that had the focus.
+                // Keys held, and a line half typed, belong to the window that had the focus. A script stays open, as a
+                // text editor does: the player may be away to copy something into it.
                 viewer.keys.clear();
-                viewer.entry.cancel();
+                viewer.selecting = false;
+                if viewer.entry.script().is_none() {
+                    viewer.entry.cancel();
+                }
                 if !focused {
                     viewer.set_mouse_captured(false);
                 }

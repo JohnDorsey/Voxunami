@@ -104,7 +104,8 @@ def _shared_kept(value, bound_to):
 
 class SharedFunction:
     """A function the server keeps for scripts to share: call it as a function (positional arguments), read its source with
-    get_source(), and for who may, update_shared_copy() and delete_shared_copy()."""
+    get_source(), ask is_marked() whether it runs with its owner's power, and for who may, update_shared_copy() and
+    delete_shared_copy()."""
 
     def __init__(self, name, serial, owner):
         self.name = name
@@ -116,6 +117,9 @@ class SharedFunction:
 
     def get_source(self):
         return _function_source(self.name, self._serial)
+
+    def is_marked(self):
+        return _function_marked(self.name, self._serial)
 
     def update_shared_copy(self):
         _function_update(self.name, self._serial)

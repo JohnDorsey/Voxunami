@@ -493,7 +493,7 @@ fn a_run_cannot_go_on_copying_large_shared_variables() {
     large.get()
     reads += 1"
         ),
-        "the code copied more than 4194304 bytes between itself and the server in one run and was stopped"
+        "line 2: the code copied more than 4194304 bytes between itself and the server in one run and was stopped"
     );
     // (64,016 bytes a read: sixty-five fit)
     assert_eq!(one(&mut rig, &mut root, ">reads"), "65");
@@ -511,7 +511,10 @@ full = [1] * 4000",
     large.set(full + [writes])
     writes += 1",
     );
-    assert!(said.starts_with("the code copied more than"), "{said}");
+    assert!(
+        said.starts_with("line 2: the code copied more than"),
+        "{said}"
+    );
     assert_eq!(
         one(&mut rig, &mut root, ">large.get()[-1] == writes - 1"),
         "True"

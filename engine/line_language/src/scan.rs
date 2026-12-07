@@ -297,8 +297,10 @@ impl Scanner<'_> {
         opened_at: Option<usize>,
         depth: usize,
     ) -> Result<(Layer, usize), ScanError> {
+        // (not the ends of lines: what is left has the lines it was written with, so that their numbers are right)
         while let Some(character) = self.text[at..].chars().next()
             && character.is_whitespace()
+            && character != '\n'
         {
             at += character.len_utf8();
         }
@@ -332,6 +334,13 @@ impl Scanner<'_> {
                             // a string that never ends in a line of code is the interpreter's to report
                             None => at = self.bytes.len(),
                         },
+                    }
+                }
+                // a comment of a line of code is the interpreter's to the end of its line; in a hole a `#` is as any other
+                // character, since a comment there would take the brace that closes the hole
+                Some(b'#') if opened_at.is_none() => {
+                    while self.bytes.get(at).is_some_and(|byte| *byte != b'\n') {
+                        at += 1;
                     }
                 }
                 Some(b'(' | b'[') => {

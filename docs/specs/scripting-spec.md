@@ -136,7 +136,7 @@ The owner asked for **a real chat first** (Q1). **[decided]**
 - Plain text from one player to the others, with the sender's nickname. The command line stays.
 - **Proposed:** a key (Enter or T) opens the box; a line with no sigil is chat; `/`, `.`, `>` are commands as today. A new server-to-client message `chat` (sender key, nickname, text, tick) is in the stream, so a replay shows it. Client-side rate limit and a server-side one. The text is plain: no holes run unless S3 says so; control characters are stripped; the length stays 1,024 bytes.
 - Chat is itself a permission, `engine:chat.say`, class `change` (anyone speaks by default). Muting is a **guardrail deny** (7.4), not a special case.
-- The box today has no multi-line and no text fields. The font is ASCII 8x8, so nicknames and chat are ASCII until the font changes. **[read]**
+- The box today has no multi-line and no text fields. (Until 2026-12-07: code has an editor box now.) The font is ASCII 8x8, so nicknames and chat are ASCII until the font changes. **[read]**
 
 ### As built (phase 1, 2026-11-24)
 
@@ -431,7 +431,7 @@ A bug found while the sharing review was being written: `sorted(server.players.g
 
 ### 9.2 What the box can type
 
-One line, 1,024 bytes, and no Python indentation: indentation is only possible as spaces after a continuation prompt (Monty can tell when a line needs more, `detect_repl_continuation_mode`). Multi-line `def` entry is therefore **[open, S4]**: until text fields exist, a one-liner (`>def f(x): return x + 1`) works; a longer definition needs either a continuation prompt (the box stays open across lines until a blank one) or a script editor in a later interface. **I recommend the continuation prompt and no editor yet.**
+One line, 1,024 bytes, and no Python indentation: indentation is only possible as spaces after a continuation prompt (Monty can tell when a line needs more, `detect_repl_continuation_mode`). (**Built 2026-12-07 as an editor box instead: "As built (phase 7, step 7)".**) Multi-line `def` entry is therefore **[open, S4]**: until text fields exist, a one-liner (`>def f(x): return x + 1`) works; a longer definition needs either a continuation prompt (the box stays open across lines until a blank one) or a script editor in a later interface. **I recommend the continuation prompt and no editor yet.**
 
 ### 9.3 Persistence
 
@@ -579,6 +579,21 @@ The owner: go on with them. F6, F7 (for loans) and F10.
 - **`variable.may(player, verb)`** (`read`, `write`, `share`): whether that player's **own** grants let them, with nothing that any function was lent. Of oneself, always; of another, for whoever may look at who holds what on the variable (as `/shared_variable why` is), else `PermissionError`. The console may all; a block with no owner holds what everyone or the ops are granted; the player need not be here.
 - **Refusals** inside a function are said of the caller (`you may not read score: it is ...`), never of the owner who lent.
 
+### As built (phase 7, step 7: the script box and `is_marked()`, 2026-12-07)
+
+The owner approved the three choices of step 6 and the name `is_marked()`, and asked that the multi-line prompt be **one text editing box, like a little Notepad or Notepad++ panel that replaces the chat line**, so the cursor can move up and down between lines; that it is what you get **whenever you start with `>`**; and that it be **reusable** (writing books like Minecraft's book and quill, a personal notes file, documents or code files kept per player), with **syntax highlighting** later. This replaces the continuation prompt of S4 and F14.
+
+- **`function.is_marked()`** says whether a shared function is marked, to whoever may look at who holds what on it (as `/shared_function rules` does), else `PermissionError`. A loan is no mark.
+- **The editor is `ui::TextEditor`** (text, cursor, selection, undo, soft wrap, scrolling), drawn by `ui::draw_editor`: it knows nothing of chat, keys or the clipboard (`ui-spec.md`). The script box is its first user (`game_shell/src/command_entry.rs`).
+- **Opening.** `>` pressed in the game, or a line that comes to start with `>` (after `T`). The `>` is not part of the text: code starts at column 1, so indentation lines up. Backspace in an empty box goes back to the chat line.
+- **Enter (my choice).** On a single line that is whole, Enter runs it, as before the box. It starts a new line instead where the line wants one (`def f():`, an open bracket or quote, a decorator, a comment, nothing). With two lines or more Enter is always a new line (a new line of code keeps the indentation, one stop further after `:`). **Shift+Enter** is always a new line, **Ctrl+Enter** always runs.
+- **Keys:** arrows, Home, End, PageUp, PageDown, with Ctrl by words and to the ends of the text, with Shift selecting; Backspace and Delete (Ctrl: a word); Tab and Shift+Tab (4 spaces; the selected lines); Ctrl+A, C, X, V (the system's clipboard), Z, Y; the mouse places the cursor and selects, the wheel scrolls. The mouse is let go while the box is open and taken again after.
+- **Nothing written is lost (my choice).** The box opens empty. What was run, or put away with Esc (or by a question from the server), is had again with **Ctrl+Up** and Ctrl+Down (the last 50, until the game closes). The box stays open when the window loses the focus, so something can be copied from elsewhere.
+- **A script may be 8,192 bytes** (`MAXIMUM_SCRIPT_LENGTH`; it was a command's 1,024, which is about twenty lines). **My choice, protocol version 15.** `/` and `.` lines are as they were.
+- **Errors of a script of several lines say the line** (`line 3: NameError: ...`), as the box numbers them. For a function of an earlier run it is the line that called it.
+- **A comment of code is left to the interpreter** by the scanner of holes: an apostrophe in a comment opened a string, which in one line of code did no harm and in many would have. Empty lines at the start of code are kept, so that the numbers are right.
+- **Not built:** syntax highlighting; books, notes and files; paste into the chat line; double-click to select a word; a sideways-scrolling mode (long lines wrap). **Not run:** the box in a real window (computer use could not be set up from the owner's other device); Linux.
+
 ### 9.4a Gaps and regularity (found 2026-12-06; nothing here is decided)
 
 When the owner asked what a player might want to do that they cannot, and how the design could be more regular, this is what I found from the code and the commands that exist (**read, not an exhaustive audit**). In my order of importance:
@@ -637,7 +652,7 @@ Tests first in each phase, the safest piece next, verify, continue (the project'
 | **data review** | a document: what Monty sees, and its Python names, for the owner's yes | owner's review; no code |
 | **5 scripts** | the Monty host, `>` and `{>}`, budget and limits, `server.players.get_by_nickname`, `re` denied | budget cut-off at the same step every run; `{>1+1}` prints `2`; a runaway loop is stopped; a script cannot reach what the actor may not |
 | **6 persistence** *(built 2026-12-02 and 03, see the two "As built (phase 6, ...)" after 9.3)* | `PerPlayer` scope, source plus store, restart and sign-off survival, shared variables and grants | restart round trip; data of a missing plugin kept byte for byte; a shared variable two scripts both see |
-| **7 marked functions** *(built 2026-12-06: `me` replaced by `get_calling_player()`, references, handles as arguments of commands; built 2026-12-07: shared functions without marks, `/shared_function`; not built: marks, loans, `call_as_owner`, the log, the continuation prompt; F1 to F14 approved 2026-12-07)* | marks, ceilings, "on behalf of", clearing on edit, the caller-target check; shared functions to carry them (the continuation prompt first) | the confused-deputy tests (a function with a caller's target) |
+| **7 marked functions** *(built 2026-12-06: `me` replaced by `get_calling_player()`, references, handles as arguments of commands; built 2026-12-07: shared functions without marks, `/shared_function`; marks, loans, `call_as_owner`, the log, `variable.may`, `is_marked()` and a script box in place of the continuation prompt built later the same day; F1 to F14 approved 2026-12-07)* | marks, ceilings, "on behalf of", clearing on edit, the caller-target check; shared functions to carry them (the continuation prompt first) | the confused-deputy tests (a function with a caller's target) |
 | **8 command blocks** | after block data exists: ownership, claim, ownerless stand-in, ownerless listing | banned owner's block loses power at once; `{.}` refused in a block |
 
 ## 13. Questions this draft raised

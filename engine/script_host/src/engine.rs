@@ -124,6 +124,9 @@ pub enum FailureKind {
 pub struct ScriptFailure {
     pub kind: FailureKind,
     pub message: String,
+    /// The line of the code that was run where it failed, counted from 1, if the failure came from a line of it. (In a
+    /// function that an earlier run defined it is the line that called the function.)
+    pub line: Option<u32>,
 }
 
 /// What a run gave, as the text a line shows. For a value that is not plain data the texts are the session's own (see
@@ -468,6 +471,7 @@ fn lost() -> RunOutcome {
         result: Err(ScriptFailure {
             kind: FailureKind::InterpreterLost,
             message: "the interpreter stopped; this session starts empty".to_owned(),
+            line: None,
         }),
         steps: 0,
         game_requests: 0,
@@ -540,6 +544,27 @@ fn summary(error: &MontyException) -> String {
         .unwrap_or_default()
         .trim()
         .to_owned()
+}
+
+/// The line of the snippet that failed. Each snippet fed has a name of its own: the outermost frame is the snippet's,
+/// and the innermost frame of that name is the line of it nearest the failure.
+fn line_of(error: &MontyException) -> Option<u32> {
+    let frames = error.traceback();
+    let snippet = &frames.first()?.filename;
+    frames
+        .iter()
+        .rev()
+        .find(|frame| frame.filename == *snippet)
+        .map(|frame| frame.start.line)
+}
+
+/// Whether code stops where more of it must follow: an open bracket or triple-quoted text, a line that opens a block,
+/// a decorator. Code that is merely wrong does not, so that running it says what is wrong.
+pub fn needs_more_lines(code: &str) -> bool {
+    !matches!(
+        monty::detect_repl_continuation_mode(code),
+        monty::ReplContinuationMode::Complete
+    )
 }
 
 fn classify(error: &MontyException, stopped_for: Option<FailureKind>) -> FailureKind {
@@ -817,6 +842,7 @@ impl Drive {
                     let failure = ScriptFailure {
                         kind,
                         message: summary(&failed.error),
+                        line: line_of(&failed.error),
                     };
                     return Fed::Failed(Box::new(failed.repl), failure);
                 }
@@ -1001,6 +1027,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
                     let failure = ScriptFailure {
                         kind: failure.kind,
                         message: format!("the session could not be prepared: {}", failure.message),
+                        line: None,
                     };
                     return finish(drive, Some(repl), true, Err(failure), 0);
                 }
@@ -1021,6 +1048,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
                                 "the session could not be prepared: {}",
                                 failure.message
                             ),
+                            line: None,
                         };
                         return finish(drive, Some(repl), true, Err(failure), 0);
                     }
@@ -1061,6 +1089,7 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
                 message: format!(
                     "what the run was given could not be handed in ({name}): {message}"
                 ),
+                line: None,
             };
             return finish(drive, Some(repl), true, Err(failure), 0);
         }
@@ -1071,7 +1100,14 @@ fn execute(job: Job, events: &Sender<Event>, answers: &Arc<Mutex<Receiver<Answer
         Fed::Value(repl, value) => {
             match drive.returned(repl, &value, settings.value_through.as_deref()) {
                 Looked::Returned(repl, returned) => (repl, Ok(returned)),
-                Looked::Failed(repl, failure) => (repl, Err(failure)),
+                // (it failed in the asking about the value: that is no line of the code)
+                Looked::Failed(repl, failure) => (
+                    repl,
+                    Err(ScriptFailure {
+                        line: None,
+                        ..failure
+                    }),
+                ),
                 Looked::Abandoned => return abandoned(),
             }
         }

@@ -98,6 +98,56 @@ fn a_marked_function_runs_with_its_owners_power_cut_to_what_the_mark_lists() {
 }
 
 #[test]
+fn a_function_says_whether_it_is_marked_to_whoever_may_look_at_it() {
+    let (mut rig, mut root, mut second) = calling();
+    share(&mut rig, &mut root, &mut second, "both", BOTH);
+    let ask = ">server.shared_functions.get_by_name('both').is_marked()";
+    // one who holds nothing of it is told nothing of it, as with `/shared_function rules`
+    assert_eq!(
+        said(&mut rig, &mut second, ask),
+        [format!(
+            "PermissionError: you may not look at both: it is {}'s",
+            short_key(1)
+        )]
+    );
+    assert_eq!(said(&mut rig, &mut root, ask), ["False"]);
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/shared_function grant player_2 call both",
+    );
+    assert_eq!(said(&mut rig, &mut second, ask), ["False"]);
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/shared_function mark both warp",
+    );
+    assert_eq!(said(&mut rig, &mut second, ask), ["True"]);
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/shared_function unmark both",
+    );
+    assert_eq!(said(&mut rig, &mut root, ask), ["False"]);
+    // a loan is no mark
+    quietly(
+        &mut rig,
+        &mut root,
+        ">score = server.shared_variables.create('score', 0)",
+    );
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/shared_function lend both read score",
+    );
+    assert_eq!(said(&mut rig, &mut root, ask), ["False"]);
+}
+
+#[test]
 fn the_verb_needed_follows_the_mark_so_that_whose_power_is_used_never_changes_unsaid() {
     let (mut rig, mut root, mut second) = calling();
     share(&mut rig, &mut root, &mut second, "warp_there", WARP);

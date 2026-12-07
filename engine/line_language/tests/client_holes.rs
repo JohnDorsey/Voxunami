@@ -9,6 +9,7 @@ use line_language::{
     Step, WindowLine, scan,
 };
 use proptest::prelude::*;
+use protocol::MAXIMUM_SCRIPT_LENGTH;
 
 /// The window's commands: each answers with the text it was given for it, and the others are refused as the window refuses them.
 struct Window {
@@ -308,6 +309,33 @@ fn control_characters_in_a_result_are_dropped() {
     assert_eq!(
         resolve(Sigil::Server, "say {.odd}", &mut window).unwrap(),
         "say abcd"
+    );
+}
+
+#[test]
+fn code_may_be_as_long_as_a_script_and_keeps_its_lines() {
+    let mut window = Window::new(&[("two", text("2\n3"))]);
+    let body = "x = 1\n".repeat(500);
+    let sent = resolve(Sigil::Code, &format!("{body}{{.two}}"), &mut window).unwrap();
+    let literal = r"'2\n3'";
+    assert_eq!(
+        sent,
+        format!("{body}{literal}"),
+        "a result is a literal, which brings no line of its own"
+    );
+    // the sigil and the code with the result in it: 8,192 bytes are sent and one more is not
+    let most = MAXIMUM_SCRIPT_LENGTH - 1 - literal.len();
+    let fits = format!("{}{{.two}}", "x".repeat(most));
+    assert_eq!(
+        resolve(Sigil::Code, &fits, &mut window).unwrap().len() + 1,
+        MAXIMUM_SCRIPT_LENGTH
+    );
+    let longer = format!("{}{{.two}}", "x".repeat(most + 1));
+    let failure = resolve(Sigil::Code, &longer, &mut window).unwrap_err();
+    assert!(
+        failure.message.contains("longer than 8192 bytes"),
+        "{}",
+        failure.message
     );
 }
 

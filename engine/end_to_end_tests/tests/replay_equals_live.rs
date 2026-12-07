@@ -374,7 +374,9 @@ const PINNED_RECORDING_LENGTH: usize = 84_932;
 // Chat and nicknames (2026-11-24; protocol 14): the welcome says what the server made of the player's name ("player": a length byte and six letters), 7 bytes more (84,925 to 84,932, predicted),
 // and says version 14, so the checksum moved to 3_343_312_725. Checked by taking the recording apart (`docs/history/spikes/scripting/take_apart_recording.py`: the welcome frame with its version put back to 13 and the nickname taken out,
 // the records' lengths and checksums made again): the old length and the old checksum, 74_998_034, came back.
-const PINNED_RECORDING_CHECKSUM: u32 = 3_343_312_725;
+// Protocol 15 (2026-12-07, code may be 8,192 bytes): the welcome says version 15, so the checksum moved to 143_067_646; the length did not.
+// Control, run: with the version set back to 14, the old checksum passed.
+const PINNED_RECORDING_CHECKSUM: u32 = 143_067_646;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

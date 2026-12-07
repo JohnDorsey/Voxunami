@@ -2744,6 +2744,10 @@ mod script_function_grants;
 #[path = "host_parts/script_function_marks.rs"]
 mod script_function_marks;
 
+// code of several lines, from the script box
+#[path = "host_parts/script_boxes.rs"]
+mod script_boxes;
+
 #[path = "host_parts/script_function_loans.rs"]
 mod script_function_loans;
 

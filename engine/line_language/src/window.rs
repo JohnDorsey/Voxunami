@@ -14,6 +14,8 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use protocol::MAXIMUM_SCRIPT_LENGTH;
+
 use crate::evaluate::{Evaluation, Failure, MAXIMUM_LINE_LENGTH, Question, Runner, Stop, Window};
 use crate::scan::{Layer, Line, ScanError, Segment, Sigil, escape, scan};
 use crate::value::CommandValue;
@@ -79,11 +81,15 @@ impl WindowLine {
                     .resolved(layer, language, 0..self.text.len())
                     .and_then(|resolved| {
                         let line = format!("{}{resolved}", sigil.character());
-                        if line.len() > MAXIMUM_LINE_LENGTH {
+                        let longest = match language {
+                            Language::Code => MAXIMUM_SCRIPT_LENGTH,
+                            Language::Command => MAXIMUM_LINE_LENGTH,
+                        };
+                        if line.len() > longest {
                             return Err(Stop::Failed(evaluation.failure(
                                 None,
                                 format!(
-                                    "the line would be longer than {MAXIMUM_LINE_LENGTH} bytes once the holes are filled in ({} bytes)",
+                                    "the line would be longer than {longest} bytes once the holes are filled in ({} bytes)",
                                     line.len()
                                 ),
                             )));

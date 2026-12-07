@@ -21,6 +21,7 @@ mod world;
 pub use engine::{
     DENIED_MODULES, FailureKind, INTERPRETER_STACK_BYTES, MAXIMUM_RECURSION_DEPTH, Returned,
     RunOutcome, RunSettings, ScriptEngine, ScriptFailure, ScriptLimits, ScriptSession,
+    needs_more_lines,
 };
 pub use kept::{
     Kept, KeptGlobal, KeptReference, KeptSession, KeptValue, MAXIMUM_KEPT_NAMES, NotRestored,

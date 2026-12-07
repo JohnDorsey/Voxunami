@@ -134,12 +134,16 @@ impl RunningCode<'_, '_> {
         }
         let answered = {
             let world = &*self.runner.world;
+            let powers = self.runner.queue.permissions.function_powers();
             script_functions::answer(
                 &mut self.runner.queue.scripts.functions,
                 &asker,
                 call,
                 now,
                 &|owner| scripts::owner_handle(owner, world),
+                &|name, owner, source| {
+                    (powers.of(name, owner, source)).is_some_and(|powers| powers.ceiling.is_some())
+                },
             )
         };
         if let Some(answered) = answered {

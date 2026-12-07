@@ -223,6 +223,26 @@ fn a_hash_is_an_ordinary_character_in_a_code_hole() {
 }
 
 #[test]
+fn a_comment_of_a_line_of_code_is_left_alone_to_the_end_of_its_line() {
+    // an apostrophe in it opens no string, and a brace in it no hole and no escape
+    let comment = "x = 1  # don't {.who} \\{ {/tp}\ny = ";
+    let layer = layer_of(Sigil::Code, &format!("{comment}{{.who}}  # it's {{.who}}"));
+    assert_eq!(layer.segments[0], text(comment));
+    assert_eq!(hole_in(&layer.segments[1]).sigil, Sigil::Client);
+    assert_eq!(layer.segments[2], text("  # it's {.who}"));
+    assert_eq!(layer.segments.len(), 3);
+    // a `#` in a string is none
+    let layer = layer_of(Sigil::Code, "f('#', {.who})");
+    assert_eq!(layer.segments.len(), 3);
+}
+
+#[test]
+fn the_lines_of_code_are_as_they_were_written_so_that_their_numbers_are_too() {
+    let line = scan(Sigil::Code, "  \n\nx = 1\n    y").unwrap();
+    assert_eq!(line.layer.segments, [text("\n\nx = 1\n    y")]);
+}
+
+#[test]
 fn blanks_after_the_sigil_of_code_are_dropped() {
     assert_eq!(code_of_hole("  1+1}"), Some("1+1".to_owned()));
     assert_eq!(code_of_hole("\t1+1 }"), Some("1+1 ".to_owned()));
@@ -435,8 +455,12 @@ proptest! {
     fn plain_text_is_unchanged(source in "[^{}\\\\]{1,60}") {
         for sigil in [Sigil::Server, Sigil::Client, Sigil::Code] {
             let layer = scan(sigil, &source).unwrap().layer;
-            // code drops the blanks after its sigil, as it is documented to
-            let expected = if sigil == Sigil::Code { source.trim_start() } else { &source };
+            // code drops the blanks after its sigil, as it is documented to, and keeps the ends of lines
+            let expected = if sigil == Sigil::Code {
+                source.trim_start_matches(|letter: char| letter.is_whitespace() && letter != '\n')
+            } else {
+                &source
+            };
             if expected.is_empty() {
                 prop_assert!(layer.segments.is_empty());
             } else {

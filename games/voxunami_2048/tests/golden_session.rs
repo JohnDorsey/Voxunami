@@ -317,8 +317,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// package's growth before the run, and seen); the saved world's hash did not move. Windows only.
 /// `engine:joint_line_face` (2026-11-25): the package in the welcome is 24 bytes longer, so is the stream; the saved world did not move. Windows only.
 /// Both together (the merge of 2026-11-29, chat from this branch and the joints from main): the lengths add, main's plus chat's 7 = 59_210; the hash is measured.
+/// Protocol 15 (2026-12-07, code may be 8,192 bytes): the welcome says version 15, so the stream's hash moved; its length and the saved world's hash did not. **Control, run:** with the version set back to 14, this test passed with the old numbers. Windows only.
 const PINNED: (u64, usize, u64) = (
-    14_317_245_851_623_235_246,
+    14_966_757_041_207_521_081,
     59_210,
     15_563_235_043_056_448_435,
 );

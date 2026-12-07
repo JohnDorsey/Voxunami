@@ -7,7 +7,7 @@ use crate::types::PlayerKey;
 use crate::wire::{
     read_brick_box, read_free_regions, read_level, write_brick_box, write_free_regions, write_level,
 };
-use crate::{MAXIMUM_CHAT_LENGTH, MAXIMUM_COMMAND_LENGTH};
+use crate::{MAXIMUM_CHAT_LENGTH, MAXIMUM_COMMAND_LENGTH, MAXIMUM_SCRIPT_LENGTH};
 
 const KIND_HELLO: u8 = 1;
 const KIND_SET_INTEREST: u8 = 2;
@@ -58,7 +58,7 @@ pub enum ClientMessage {
     /// The client is leaving. Closing the connection means the same.
     Goodbye,
     /// A line of text the player typed as a command, such as `/level go nether`. At most
-    /// [`MAXIMUM_COMMAND_LENGTH`] bytes. The game's server logic decides what it means and answers
+    /// [`MAXIMUM_COMMAND_LENGTH`] bytes (code, which starts with `>`, [`MAXIMUM_SCRIPT_LENGTH`]). The game's server logic decides what it means and answers
     /// with a `CommandReply`.
     Command { text: String },
     /// A line of chat for every player: at most [`MAXIMUM_CHAT_LENGTH`] bytes.
@@ -145,7 +145,12 @@ impl ClientMessage {
             KIND_GOODBYE => Self::Goodbye,
             KIND_COMMAND => {
                 let text = reader.read_string()?;
-                if text.len() > MAXIMUM_COMMAND_LENGTH {
+                let longest = if text.trim_start().starts_with('>') {
+                    MAXIMUM_SCRIPT_LENGTH
+                } else {
+                    MAXIMUM_COMMAND_LENGTH
+                };
+                if text.len() > longest {
                     return Err(DecodeError::Invalid("a command is too long").into());
                 }
                 Self::Command {
@@ -386,6 +391,20 @@ mod tests {
             )))
         );
         assert!(ClientMessage::decode(&[5, 1, 0xFF]).is_err());
+        // Code may be longer than a command: a whole script is one message.
+        for start in [">", "  >\n"] {
+            let script = ClientMessage::Command {
+                text: format!(
+                    "{start}{}",
+                    "a".repeat(crate::MAXIMUM_SCRIPT_LENGTH - start.len())
+                ),
+            };
+            assert_eq!(ClientMessage::decode(&script.encode()), Ok(script));
+            let longer = ClientMessage::Command {
+                text: format!("{start}{}", "a".repeat(crate::MAXIMUM_SCRIPT_LENGTH)),
+            };
+            assert!(ClientMessage::decode(&longer.encode()).is_err());
+        }
         for message in samples() {
             let frame = message.encode();
             for length in 0..frame.len() {

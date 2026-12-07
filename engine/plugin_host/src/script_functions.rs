@@ -16,6 +16,7 @@ pub(crate) const FIND: &str = "_function_find";
 pub(crate) const CREATE: &str = "_function_create";
 pub(crate) const CALL: &str = "_function_call";
 pub(crate) const SOURCE: &str = "_function_source";
+pub(crate) const MARKED: &str = "_function_marked";
 pub(crate) const UPDATE: &str = "_function_update";
 pub(crate) const DELETE: &str = "_function_delete";
 
@@ -24,7 +25,7 @@ pub(crate) const DELETE: &str = "_function_delete";
 pub(crate) const KEPT_KINDS: [&str; 2] = ["SharedFunction", "_SharedFunctions"];
 
 /// Every function the server answers for shared functions.
-pub(crate) const FUNCTIONS: [&str; 7] = [ALL, FIND, CREATE, CALL, SOURCE, UPDATE, DELETE];
+pub(crate) const FUNCTIONS: [&str; 8] = [ALL, FIND, CREATE, CALL, SOURCE, MARKED, UPDATE, DELETE];
 
 /// How many functions a line of code may call, and how deep they may call each other (F11).
 pub(crate) const MAXIMUM_CALLS_PER_LINE: u32 = 100;
@@ -93,8 +94,9 @@ pub(crate) fn answer(
     call: &ScriptCall,
     now: u64,
     handle_of_owner: &dyn Fn(Owner) -> ScriptValue,
+    is_marked: &dyn Fn(&str, Owner, &str) -> bool,
 ) -> Option<Result<ScriptValue, ScriptError>> {
-    if ![ALL, FIND, SOURCE, DELETE].contains(&call.function.as_str()) {
+    if ![ALL, FIND, SOURCE, MARKED, DELETE].contains(&call.function.as_str()) {
         return None;
     }
     Some((|| {
@@ -125,6 +127,21 @@ pub(crate) fn answer(
                     }));
                 }
                 Ok(ScriptValue::text(&function.payload.0))
+            }
+            (MARKED, [wanted, number]) => {
+                let (wanted, serial) = (name_of(wanted)?, serial_of(number, call)?);
+                let function = store.the_one(&wanted, serial).map_err(refused)?;
+                // (what `/shared_function rules` says, to whom it says it)
+                if !function.is_known_to(asker, now) {
+                    return Err(refused(Refused::MayNot {
+                        name: wanted,
+                        doing: "look at",
+                        owner: function.owner,
+                        taken: None,
+                    }));
+                }
+                let marked = is_marked(&wanted, function.owner, &function.payload.0);
+                Ok(ScriptValue::Data(KeptValue::Boolean(marked)))
             }
             (DELETE, [wanted, number]) => {
                 let (wanted, serial) = (name_of(wanted)?, serial_of(number, call)?);

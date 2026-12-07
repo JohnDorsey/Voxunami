@@ -3069,3 +3069,14 @@ Phase 7, step 6; what is built is in `scripting-spec.md` ("As built (phase 7, st
 - **Golden session:** `/nonsense`'s reply grew by `|lend|take_back`, 15 bytes, to 7,223,188; control run with the two hidden gave the old numbers.
 - **Broken on purpose 16 ways** (a loan worth more than its owner holds, of any variable of the name, of either verb, of any variable; nothing lent; lending without share; another lending; no check at lending; a lent function that compiles; loans surviving the variable's deletion or a restart without it; the owner's edit dropping them; `may` asked by anyone, a block holding nothing or in no group, `may` answered for the caller): 14 noticed at once. Two were not and got a test each: `may` answered for the caller (every question in the tests had one answer for both), and a loan matched by name alone (a second guard that nothing can reach through the game, now tested by itself).
 - **Not run:** nothing in the game with a window; Linux.
+
+## Scripting: the script box, and `is_marked()` (2026-12-07, branch `scripting-integration`)
+
+Phase 7, step 7; what is built and my choices are in `scripting-spec.md` ("As built (phase 7, step 7)"), the editor in `ui-spec.md`. Tests first for the editor, its drawing and the server's side.
+
+- **Measured with a throwaway program before building:** the interpreter gives each snippet a name of its own in a traceback, so the failing line of this run can be told from a line of an older function; `detect_repl_continuation_mode` says which lines want more.
+- **Found on the way:** the scanner of holes read an apostrophe in a comment as the start of a string; script errors dropped their line; a command, and so a script, was at most 1,024 bytes.
+- **Protocol 15** (code may be 8,192 bytes). The four pinned recordings moved by their hash alone; with the number set back to 14 all of them passed unchanged.
+- **New dependency:** `arboard` 3 (MIT or Apache-2.0, no picture features), for the system clipboard.
+- **Broken on purpose 26 ways** in the editor, its drawing, the box's keys, the line numbers, the scanner, `is_marked` and the length limit: all noticed.
+- **Looked at** as pictures drawn off-screen. **Not run:** keys and mouse in a real window (computer use could not be set up over Remote Control), the system clipboard, Linux.

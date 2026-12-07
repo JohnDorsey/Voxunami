@@ -921,27 +921,36 @@ impl Loan {
                 let shown = (!returned.is_none).then(|| returned.repr.clone());
                 Ok((worth(&returned), shown))
             }
-            Err(failure) => Err(match failure.kind {
-                FailureKind::OutOfSteps => format!(
-                    "the code ran out of steps ({} are allowed in one run) and was stopped",
-                    limits.steps_per_run
-                ),
-                FailureKind::OutOfMemory => format!(
-                    "the code used more memory than a session may hold ({} bytes), or printed more than {} bytes, and was stopped",
-                    limits.memory_bytes, limits.printed_bytes
-                ),
-                FailureKind::TooManyGameRequests => format!(
-                    "the code asked the server more than {} times in one run and was stopped",
-                    limits.game_requests_per_run
-                ),
-                FailureKind::TooMuchCopied => format!(
-                    "the code copied more than {} bytes between itself and the server in one run and was stopped",
-                    limits.copied_bytes_per_run
-                ),
-                FailureKind::Syntax | FailureKind::Raised | FailureKind::InterpreterLost => {
-                    failure.message
-                }
-            }),
+            Err(failure) => {
+                let said = match failure.kind {
+                    FailureKind::OutOfSteps => format!(
+                        "the code ran out of steps ({} are allowed in one run) and was stopped",
+                        limits.steps_per_run
+                    ),
+                    FailureKind::OutOfMemory => format!(
+                        "the code used more memory than a session may hold ({} bytes), or printed more than {} bytes, and was stopped",
+                        limits.memory_bytes, limits.printed_bytes
+                    ),
+                    FailureKind::TooManyGameRequests => format!(
+                        "the code asked the server more than {} times in one run and was stopped",
+                        limits.game_requests_per_run
+                    ),
+                    FailureKind::TooMuchCopied => format!(
+                        "the code copied more than {} bytes between itself and the server in one run and was stopped",
+                        limits.copied_bytes_per_run
+                    ),
+                    FailureKind::Syntax | FailureKind::Raised | FailureKind::InterpreterLost => {
+                        failure.message
+                    }
+                };
+                // (code of several lines says which one, as the script box numbers them)
+                Err(
+                    match failure.line.filter(|_| code.trim_end().contains('\n')) {
+                        Some(line) => format!("line {line}: {said}"),
+                        None => said,
+                    },
+                )
+            }
         }
     }
 }

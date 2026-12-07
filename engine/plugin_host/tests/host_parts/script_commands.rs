@@ -537,7 +537,7 @@ fn a_run_may_call_only_so_many_commands() {
     assert!(replies[..100].iter().all(|line| line == "counting"));
     assert_eq!(
         replies[100],
-        "RuntimeError: a run may call at most 100 commands"
+        "line 2: RuntimeError: a run may call at most 100 commands"
     );
     // the next line has its own
     assert_eq!(

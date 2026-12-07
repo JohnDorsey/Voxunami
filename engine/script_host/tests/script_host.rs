@@ -311,6 +311,62 @@ fn a_syntax_error_is_named_as_one_and_the_session_goes_on() {
 }
 
 #[test]
+fn a_failure_says_which_line_of_what_was_run_it_came_from() {
+    let mut fixture = Fixture::new();
+    let line = |fixture: &mut Fixture, code: &str| match fixture.run(code).result {
+        Ok(returned) => panic!("{code} gave {}", returned.repr),
+        Err(failure) => failure.line,
+    };
+    assert_eq!(line(&mut fixture, "1 / 0"), Some(1));
+    assert_eq!(line(&mut fixture, "x = 1\ny = x / 0"), Some(2));
+    assert_eq!(
+        line(&mut fixture, "\n\n1 / 0"),
+        Some(3),
+        "empty lines count"
+    );
+    assert_eq!(line(&mut fixture, "a = 1\nif a:\n    b = (\n"), Some(4));
+    // inside a function of the same run it is the line in the function
+    assert_eq!(
+        line(&mut fixture, "def f():\n    return 1 / 0\n\nf()"),
+        Some(2)
+    );
+    // a function of an earlier run is not in these lines: the line that called it is
+    assert_eq!(line(&mut fixture, "z = 1\nf()"), Some(2));
+    // what failed after the code ran, in making its value, came from no line of it
+    fixture.settings.value_through = Some("no_such_function".to_owned());
+    assert_eq!(
+        line(&mut fixture, "class Thing:\n    pass\n\nThing()"),
+        None
+    );
+}
+
+#[test]
+fn code_says_whether_it_is_waiting_for_more_lines() {
+    for waiting in [
+        "def f():",
+        "for x in y:",
+        "x = [1,",
+        "total(1,",
+        "s = '''abc",
+        "@decorated",
+        "if x:\n    y = 1\nelse:",
+    ] {
+        assert!(script_host::needs_more_lines(waiting), "{waiting:?}");
+    }
+    for whole in [
+        "1 + 1",
+        "def f(): return 1",
+        "x = [1]",
+        "def f():\n    return 1",
+        // a mistake that more lines would not mend is for running, which says what it is
+        "1 +* 2",
+        "x = )",
+    ] {
+        assert!(!script_host::needs_more_lines(whole), "{whole:?}");
+    }
+}
+
+#[test]
 fn an_exception_is_reported_with_its_last_line() {
     let mut fixture = Fixture::new();
     let (kind, message) = fixture.failure("1 / 0");
