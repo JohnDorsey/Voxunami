@@ -1,0 +1,779 @@
+diff --git a/engine/physics/src/bodies.rs b/engine/physics/src/bodies.rs
+index c39c040..727e3c7 100644
+--- a/engine/physics/src/bodies.rs
++++ b/engine/physics/src/bodies.rs
+@@ -13,6 +13,7 @@ use region_octree::BrickCube;
+ 
+ mod couplings;
+ mod first_touch;
++mod probe_joints;
+ mod ghost_support;
+ mod sleeping;
+ 
+@@ -268,6 +269,9 @@ pub struct BodyWorld {
+     crossed: bool,
+     /// Whether the piece being solved is a hit, when a step is being replayed: what the recorded step's piece was.
+     forced_hit: Option<bool>,
++    pub probe_mb: BTreeMap<CouplingId, MultibodyJointHandle>,
++    pub probe_nets: u64,
++    pub probe_cut_step: bool,
+ }
+ 
+ impl std::fmt::Debug for BodyWorld {
+@@ -290,6 +294,7 @@ impl BodyWorld {
+             // result is not promised to be the same on every machine; below it, it is.
+             normalized_max_linear_velocity: Real::MAX,
+             num_internal_stabilization_iterations: settings.settling_passes.max(1),
++            warmstart_joints: probe_joints::mode() == "warm",
+             ..IntegrationParameters::default()
+         };
+         Self {
+@@ -317,6 +322,9 @@ impl BodyWorld {
+             recorder: None,
+             crossed: false,
+             forced_hit: None,
++            probe_mb: BTreeMap::new(),
++            probe_nets: 0,
++            probe_cut_step: false,
+         }
+     }
+ 
+@@ -1069,6 +1077,7 @@ impl BodyWorld {
+                 length: time,
+                 without_margin: self.parameters.normalized_prediction_distance == 0.0,
+                 as_a_hit,
++                cut_step: self.probe_cut_step,
+             });
+         }
+         self.pipeline.step(
+@@ -1086,6 +1095,9 @@ impl BodyWorld {
+             &(),
+             &(),
+         );
++        if !self.couplings.is_empty() {
++            self.probe_after_a_solve();
++        }
+         self.hit_time_left = (self.hit_time_left - time).max(0.0);
+         if self.recorder.is_some() && self.contact_across_sides() {
+             self.crossed = true;
+diff --git a/engine/physics/src/bodies/couplings.rs b/engine/physics/src/bodies/couplings.rs
+index cbad44a..cdd2f40 100644
+--- a/engine/physics/src/bodies/couplings.rs
++++ b/engine/physics/src/bodies/couplings.rs
+@@ -174,7 +174,7 @@ pub(super) struct Coupling {
+     pub(super) second: BodyId,
+     pub(super) pivots: Vec<PivotPair>,
+     pub(super) options: CouplingOptions,
+-    joints: Vec<ImpulseJointHandle>,
++    pub(super) joints: Vec<ImpulseJointHandle>,
+     /// Whether the coupling was made rigid at the turn its bodies had (`make_rigid`), whatever its pivots hold.
+     rigid_at_the_turn_it_had: bool,
+ }
+@@ -216,7 +216,14 @@ impl BodyWorld {
+         }) {
+             return Err(CouplingError::PivotNotANumber);
+         }
+-        let joints = self.joints_of(first_handle, second_handle, pivots, options);
++        let mut joints = self.joints_of(first_handle, second_handle, pivots, options);
++        if super::probe_joints::mode() == "mb" && let Some(&handle) = joints.first() {
++            let data = self.impulse_joints.get(handle).expect("just made").data;
++            if self.probe_multibody(id, first_handle, second_handle, data) {
++                self.impulse_joints.remove(handle, true);
++                joints.remove(0);
++            }
++        }
+         self.couplings.insert(
+             id,
+             Coupling {
+@@ -319,6 +326,16 @@ impl BodyWorld {
+             self.impulse_joints.remove(old, true);
+         }
+         coupling.rigid_at_the_turn_it_had = true;
++        if super::probe_joints::mode() == "mb" {
++            if let Some(old) = self.probe_mb.remove(&id) {
++                self.multibody_joints.remove(old, true);
++            }
++            let data = self.impulse_joints.get(new).expect("just made").data;
++            if self.probe_multibody(id, first_handle, second_handle, data) {
++                self.impulse_joints.remove(new, true);
++                self.couplings.get_mut(&id).expect("there").joints.clear();
++            }
++        }
+         Ok(())
+     }
+ 
+@@ -371,6 +388,9 @@ impl BodyWorld {
+         for joint in coupling.joints {
+             self.impulse_joints.remove(joint, true);
+         }
++        if let Some(old) = self.probe_mb.remove(&id) {
++            self.multibody_joints.remove(old, true);
++        }
+         Ok(())
+     }
+ 
+@@ -434,7 +454,11 @@ impl BodyWorld {
+         };
+         let (asked, handle) = (body.dials, body.handle);
+         let rapier = &mut self.bodies[handle];
+-        rapier.set_additional_solver_iterations(asked.extra_substeps.max(world.extra_substeps));
++        let mut substeps = asked.extra_substeps.max(world.extra_substeps);
++        if super::probe_joints::mode() == "dials" && asked.extra_substeps > 0 {
++            substeps = 12;
++        }
++        rapier.set_additional_solver_iterations(substeps);
+         rapier.set_additional_pgs_iterations(asked.extra_passes.max(world.extra_passes));
+     }
+ 
+diff --git a/engine/physics/src/bodies/first_touch.rs b/engine/physics/src/bodies/first_touch.rs
+index f4b594e..2b26067 100644
+--- a/engine/physics/src/bodies/first_touch.rs
++++ b/engine/physics/src/bodies/first_touch.rs
+@@ -86,6 +86,7 @@ impl BodyWorld {
+         let overshoot = OVERSHOOT_IN_PREDICTIONS * self.parameters.prediction_distance();
+         let mut left = time;
+         let mut cuts = 0;
++        self.probe_cut_step = false;
+         while left > 0.0 {
+             let mut piece = left;
+             let found = if self.settings.cut_at_first_touch && cuts < MOST_CUTS_A_STEP {
+@@ -105,6 +106,7 @@ impl BodyWorld {
+                 piece = touch.time + overshoot / touch.closing_speed;
+                 cuts += 1;
+                 self.cuts += 1;
++                self.probe_cut_step = true;
+                 // The piece that ends at a touch: no contact may act before it.
+                 let margin = self.parameters.normalized_prediction_distance;
+                 self.parameters.normalized_prediction_distance = 0.0;
+diff --git a/engine/physics/src/bodies/ghost_support.rs b/engine/physics/src/bodies/ghost_support.rs
+index 857f1d1..1c6cb37 100644
+--- a/engine/physics/src/bodies/ghost_support.rs
++++ b/engine/physics/src/bodies/ghost_support.rs
+@@ -30,6 +30,7 @@ pub(super) struct Piece {
+     pub(super) without_margin: bool,
+     /// Whether it was solved as a hit (with the settling passes of one).
+     pub(super) as_a_hit: bool,
++    pub(super) cut_step: bool,
+ }
+ 
+ /// How a tick was stepped: the pieces it was solved in, one after another, and whether any of them had a contact between bodies on different sides.
+@@ -97,6 +98,7 @@ impl BodyWorld {
+                 self.parameters.normalized_prediction_distance = 0.0;
+             }
+             self.forced_hit = Some(piece.as_a_hit);
++            self.probe_cut_step = piece.cut_step;
+             self.solve(piece.length);
+             self.parameters.normalized_prediction_distance = margin;
+         }
+diff --git a/engine/physics/src/bodies/probe_joints.rs b/engine/physics/src/bodies/probe_joints.rs
+new file mode 100644
+index 0000000..8fb6d93
+--- /dev/null
++++ b/engine/physics/src/bodies/probe_joints.rs
+@@ -0,0 +1,606 @@
++//! THROWAWAY PROTOTYPE (not to be committed to the engine): other ways to hold the joints, chosen by the environment variable `PROBE_JOINTS`.
++//!
++//! - `warm`: Rapier's own warm start of impulse joints.
++//! - `dials`: 12 extra substeps for a coupled body where the game asks for 4.
++//! - `mb`: Rapier's multibody (reduced-coordinate) joints; a joint that would close a loop falls back to an impulse joint.
++//! - `direct`: impulse joints as they are, and after each solve a direct solve of all the joint rows that closes them exactly (positions, then velocities).
++//! - `net`: the same, only when a joint is apart by more than a hundredth of a voxel or moves against its lock by more than half a voxel a second.
++
++use std::collections::{BTreeMap, VecDeque};
++use std::sync::OnceLock;
++
++use rapier3d::prelude::*;
++
++use super::{BodyWorld, CouplingId};
++
++pub(super) fn mode() -> &'static str {
++    static MODE: OnceLock<String> = OnceLock::new();
++    MODE.get_or_init(|| std::env::var("PROBE_JOINTS").unwrap_or_default())
++}
++
++/// How far a joint may be apart, and how fast it may move against its lock, before `net` acts.
++const NET_GAP: f64 = 0.01;
++const NET_SPEED: f64 = 0.5;
++
++/// One joint as rows: what each of its bodies does to each row, `[linear, angular]`.
++struct Block {
++    bodies: [usize; 2],
++    rows: Vec<[[f64; 6]; 2]>,
++    /// What the joint is apart by, row by row (position error).
++    apart: Vec<f64>,
++}
++
++struct Member {
++    handle: RigidBodyHandle,
++    /// Zero for a body that cannot be moved.
++    inverse_mass: f64,
++    inverse_inertia: Matrix,
++    centre: Vector,
++    local_centre: Vector,
++    rotation: Rotation,
++    linear: Vector,
++    angular: Vector,
++}
++
++fn quaternion_of_a_small_turn(turn: Vector) -> Rotation {
++    Rotation::from_xyzw(turn.x * 0.5, turn.y * 0.5, turn.z * 0.5, 1.0).normalize()
++}
++
++impl BodyWorld {
++    /// The frames and locked axes of every impulse joint of every coupling.
++    fn probe_joints_data(&self) -> Vec<(RigidBodyHandle, RigidBodyHandle, Pose, Pose, JointAxesMask)> {
++        let mut found = Vec::new();
++        for coupling in self.couplings.values() {
++            let (first, second) = (self.by_id[&coupling.first].handle, self.by_id[&coupling.second].handle);
++            for &joint in &coupling.joints {
++                if let Some(joint) = self.impulse_joints.get(joint) {
++                    found.push((
++                        first,
++                        second,
++                        joint.data.local_frame1,
++                        joint.data.local_frame2,
++                        joint.data.locked_axes,
++                    ));
++                }
++            }
++        }
++        found
++    }
++
++    fn probe_members(
++        &self,
++        joints: &[(RigidBodyHandle, RigidBodyHandle, Pose, Pose, JointAxesMask)],
++    ) -> (Vec<Member>, BTreeMap<(u32, u32), usize>) {
++        let mut members = Vec::new();
++        let mut places = BTreeMap::new();
++        for &(first, second, ..) in joints {
++            for handle in [first, second] {
++                let key = handle.into_raw_parts();
++                if places.contains_key(&key) {
++                    continue;
++                }
++                let body = &self.bodies[handle];
++                let mass = &body.mass_properties().local_mprops;
++                let rotation = *body.rotation();
++                let dynamic = body.is_dynamic();
++                let turn = Matrix::from_quat(rotation);
++                let inverse_inertia = if dynamic {
++                    turn * mass.reconstruct_inverse_inertia_matrix() * turn.transpose()
++                } else {
++                    Matrix::ZERO
++                };
++                places.insert(key, members.len());
++                members.push(Member {
++                    handle,
++                    inverse_mass: if dynamic { mass.inv_mass } else { 0.0 },
++                    inverse_inertia,
++                    centre: body.translation() + rotation * mass.local_com,
++                    local_centre: mass.local_com,
++                    rotation,
++                    linear: body.linvel(),
++                    angular: body.angvel(),
++                });
++            }
++        }
++        (members, places)
++    }
++
++    fn probe_blocks(
++        joints: &[(RigidBodyHandle, RigidBodyHandle, Pose, Pose, JointAxesMask)],
++        members: &[Member],
++        places: &BTreeMap<(u32, u32), usize>,
++    ) -> Vec<Block> {
++        joints
++            .iter()
++            .map(|&(first, second, frame1, frame2, locked)| {
++                let a = places[&first.into_raw_parts()];
++                let b = places[&second.into_raw_parts()];
++                let (one, two) = (&members[a], &members[b]);
++                let origin = |m: &Member| m.centre - m.rotation * m.local_centre;
++                let point_a = origin(one) + one.rotation * frame1.translation;
++                let point_b = origin(two) + two.rotation * frame2.translation;
++                let (arm_a, arm_b) = (point_a - one.centre, point_b - two.centre);
++                let mut rows = Vec::new();
++                let mut apart = Vec::new();
++                let gap = point_b - point_a;
++                for direction in [Vector::X, Vector::Y, Vector::Z] {
++                    let (ta, tb) = (arm_a.cross(direction), arm_b.cross(direction));
++                    rows.push([
++                        [-direction.x, -direction.y, -direction.z, -ta.x, -ta.y, -ta.z],
++                        [direction.x, direction.y, direction.z, tb.x, tb.y, tb.z],
++                    ]);
++                    apart.push(gap.dot(direction));
++                }
++                let world_a = one.rotation * frame1.rotation;
++                let world_b = two.rotation * frame2.rotation;
++                let angular_row = |t: Vector| {
++                    [
++                        [0.0, 0.0, 0.0, -t.x, -t.y, -t.z],
++                        [0.0, 0.0, 0.0, t.x, t.y, t.z],
++                    ]
++                };
++                if locked.contains(JointAxesMask::ANG_X) {
++                    let mut error = world_b * world_a.inverse();
++                    if error.w < 0.0 {
++                        error = Rotation::from_xyzw(-error.x, -error.y, -error.z, -error.w);
++                    }
++                    let turn = Vector::new(error.x, error.y, error.z) * 2.0;
++                    for direction in [Vector::X, Vector::Y, Vector::Z] {
++                        rows.push(angular_row(direction));
++                        apart.push(turn.dot(direction));
++                    }
++                } else if locked.contains(JointAxesMask::ANG_Y) {
++                    let error = (world_a * Vector::X).cross(world_b * Vector::X);
++                    for direction in [world_a * Vector::Y, world_a * Vector::Z] {
++                        rows.push(angular_row(direction));
++                        apart.push(error.dot(direction));
++                    }
++                }
++                Block {
++                    bodies: [a, b],
++                    rows,
++                    apart,
++                }
++            })
++            .collect()
++    }
++
++    /// What is done after each solve of Rapier's.
++    pub(super) fn probe_after_a_solve(&mut self) {
++        let way = mode();
++        if way != "direct" && way != "net" && way != "band" && way != "cutfix" {
++            return;
++        }
++        if way == "cutfix" && !self.probe_cut_step {
++            return;
++        }
++        let from = |name: &str, otherwise: f64| -> f64 {
++            std::env::var(name).ok().and_then(|t| t.parse().ok()).unwrap_or(otherwise)
++        };
++        // The slack of `band`: what is within it is left as it is (nothing is done to it, to the bit).
++        let (slack, slack_speed) = if way == "band" {
++            (from("PROBE_BAND_GAP", 1e-3), from("PROBE_BAND_SPEED", 0.0))
++        } else {
++            (0.0, 0.0)
++        };
++        let joints = self.probe_joints_data();
++        if joints.is_empty() {
++            return;
++        }
++        let (mut members, places) = self.probe_members(&joints);
++        let blocks = Self::probe_blocks(&joints, &members, &places);
++        if way == "net" {
++            let widest = blocks
++                .iter()
++                .flat_map(|block| block.apart.iter())
++                .fold(0.0, |most: f64, part| most.max(part.abs()));
++            let fastest = blocks
++                .iter()
++                .flat_map(|block| {
++                    block.rows.iter().map(|row| velocity_of_a_row(block, row, &members).abs())
++                })
++                .fold(0.0, f64::max);
++            let from = |name: &str, otherwise: f64| {
++                std::env::var(name).ok().and_then(|t| t.parse().ok()).unwrap_or(otherwise)
++            };
++            if !(widest > from("PROBE_NET_GAP", NET_GAP) || fastest > from("PROBE_NET_SPEED", NET_SPEED)) {
++                return;
++            }
++            if std::env::var_os("PROBE_NET_LOG").is_some() {
++                eprintln!("NET apart {widest:.2e}, against the lock {fastest:.2e}");
++            }
++            self.probe_nets += 1;
++        }
++        let order = elimination_order(&blocks, &members);
++        // Positions: Newton's way, a few times.
++        let mut blocks = blocks;
++        let mut moved = vec![false; members.len()];
++        // (Always as many passes, whatever the error: a test of it against a bound would make what happens depend on rounding.)
++        let passes = std::env::var("PROBE_PASSES").ok().and_then(|t| t.parse().ok()).unwrap_or(2);
++        for _ in 0..passes {
++            let rhs: Vec<Vec<f64>> = blocks
++                .iter()
++                .map(|block| past_the_slack(&block.apart, slack))
++                .collect();
++            if rhs.iter().all(|row| row.iter().all(|&part| part == 0.0)) {
++                break;
++            }
++            let lambda = solve_rows(&blocks, &members, &order, rhs);
++            let changes = changes_of(&blocks, &members, &lambda);
++            for (member, (shift, turn)) in members.iter_mut().zip(changes) {
++                if member.inverse_mass == 0.0 {
++                    continue;
++                }
++                member.centre += shift;
++                member.rotation = (quaternion_of_a_small_turn(turn) * member.rotation).normalize();
++            }
++            moved.iter_mut().for_each(|flag| *flag = true);
++            let turned: Vec<Matrix> = members
++                .iter()
++                .map(|member| {
++                    if member.inverse_mass == 0.0 {
++                        return Matrix::ZERO;
++                    }
++                    let turn = Matrix::from_quat(member.rotation);
++                    let local = self.bodies[member.handle]
++                        .mass_properties()
++                        .local_mprops
++                        .reconstruct_inverse_inertia_matrix();
++                    turn * local * turn.transpose()
++                })
++                .collect();
++            for (member, inertia) in members.iter_mut().zip(turned) {
++                member.inverse_inertia = inertia;
++            }
++            blocks = Self::probe_blocks(&joints, &members, &places);
++        }
++        // Velocities.
++        let rhs: Vec<Vec<f64>> = blocks
++            .iter()
++            .map(|block| {
++                let speeds: Vec<f64> = block
++                    .rows
++                    .iter()
++                    .map(|row| velocity_of_a_row(block, row, &members))
++                    .collect();
++                past_the_slack(&speeds, slack_speed)
++            })
++            .collect();
++        if rhs.iter().all(|row| row.iter().all(|&part| part == 0.0)) && !moved.iter().any(|&m| m) {
++            return;
++        }
++        let lambda = solve_rows(&blocks, &members, &order, rhs);
++        let changes = changes_of(&blocks, &members, &lambda);
++        for (member, ((linear, angular), moved)) in members.iter().zip(changes.into_iter().zip(moved))
++        {
++            if member.inverse_mass == 0.0 {
++                continue;
++            }
++            let body = &mut self.bodies[member.handle];
++            if moved {
++                let origin = member.centre - member.rotation * member.local_centre;
++                body.set_position(Pose::from_parts(origin, member.rotation), false);
++            }
++            body.set_linvel(member.linear + linear, false);
++            body.set_angvel(member.angular + angular, false);
++        }
++    }
++
++    /// Makes the joint of a coupling a multibody joint (its zero is the pose the child is in now); whether it was taken.
++    pub(super) fn probe_multibody(
++        &mut self,
++        id: CouplingId,
++        first: RigidBodyHandle,
++        second: RigidBodyHandle,
++        mut data: GenericJoint,
++    ) -> bool {
++        let (parent, child) = (*self.bodies[first].position(), *self.bodies[second].position());
++        data.local_frame2 = child.inverse() * parent * data.local_frame1;
++        match self.multibody_joints.insert(first, second, data, true) {
++            Some(handle) => {
++                self.probe_mb.insert(id, handle);
++                true
++            }
++            None => false,
++        }
++    }
++}
++
++/// Minus what of each three rows (the point rows, then the angle rows) is past `slack` in size: so that what is left is within it. The three of a point are one vector, so
++/// that this is the same whichever way the joint is turned.
++fn past_the_slack(values: &[f64], slack: f64) -> Vec<f64> {
++    values
++        .chunks(3)
++        .flat_map(|chunk| {
++            let size = chunk.iter().map(|part| part * part).sum::<f64>().sqrt();
++            let share = if size > slack && size > 0.0 { 1.0 - slack / size } else { 0.0 };
++            chunk.iter().map(move |part| -part * share).collect::<Vec<f64>>()
++        })
++        .collect()
++}
++
++fn velocity_of_a_row(block: &Block, row: &[[f64; 6]; 2], members: &[Member]) -> f64 {
++    (0..2)
++        .map(|side| {
++            let member = &members[block.bodies[side]];
++            let j = &row[side];
++            j[0] * member.linear.x
++                + j[1] * member.linear.y
++                + j[2] * member.linear.z
++                + j[3] * member.angular.x
++                + j[4] * member.angular.y
++                + j[5] * member.angular.z
++        })
++        .sum()
++}
++
++/// `M^-1 J^T lambda` for each body.
++fn changes_of(blocks: &[Block], members: &[Member], lambda: &[Vec<f64>]) -> Vec<(Vector, Vector)> {
++    let mut impulses = vec![(Vector::ZERO, Vector::ZERO); members.len()];
++    for (block, lambda) in blocks.iter().zip(lambda) {
++        for (row, &value) in block.rows.iter().zip(lambda) {
++            for side in 0..2 {
++                let j = &row[side];
++                let at = &mut impulses[block.bodies[side]];
++                at.0 += Vector::new(j[0], j[1], j[2]) * value;
++                at.1 += Vector::new(j[3], j[4], j[5]) * value;
++            }
++        }
++    }
++    members
++        .iter()
++        .zip(impulses)
++        .map(|(member, (linear, angular))| {
++            (linear * member.inverse_mass, member.inverse_inertia * angular)
++        })
++        .collect()
++}
++
++/// The blocks from the far ends of the mechanism toward what holds it (so that a tree has no fill).
++fn elimination_order(blocks: &[Block], members: &[Member]) -> Vec<usize> {
++    let mut at_body: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
++    for (index, block) in blocks.iter().enumerate() {
++        for side in block.bodies {
++            at_body[side].push(index);
++        }
++    }
++    let mut seen_body = vec![false; members.len()];
++    let mut seen_block = vec![false; blocks.len()];
++    let mut order = Vec::new();
++    let mut starts: Vec<usize> = (0..members.len()).filter(|&b| members[b].inverse_mass == 0.0).collect();
++    starts.extend(0..members.len());
++    for start in starts {
++        if seen_body[start] {
++            continue;
++        }
++        let mut queue = VecDeque::from([start]);
++        seen_body[start] = true;
++        while let Some(body) = queue.pop_front() {
++            for &block in &at_body[body] {
++                if seen_block[block] {
++                    continue;
++                }
++                seen_block[block] = true;
++                order.push(block);
++                for side in blocks[block].bodies {
++                    if !seen_body[side] && members[side].inverse_mass != 0.0 {
++                        seen_body[side] = true;
++                        queue.push_back(side);
++                    }
++                }
++            }
++        }
++    }
++    order.reverse();
++    order
++}
++
++/// A small dense matrix, row major.
++#[derive(Clone)]
++struct Dense {
++    rows: usize,
++    columns: usize,
++    data: Vec<f64>,
++}
++
++impl Dense {
++    fn zero(rows: usize, columns: usize) -> Self {
++        Self {
++            rows,
++            columns,
++            data: vec![0.0; rows * columns],
++        }
++    }
++    fn at(&self, row: usize, column: usize) -> f64 {
++        self.data[row * self.columns + column]
++    }
++    fn at_mut(&mut self, row: usize, column: usize) -> &mut f64 {
++        &mut self.data[row * self.columns + column]
++    }
++}
++
++/// `L D L^T` of a symmetric matrix that may have rows that say what others say: those are left out (their part of a solution is zero).
++struct Factor {
++    lower: Dense,
++    diagonal: Vec<f64>,
++}
++
++fn factor(matrix: &Dense) -> Factor {
++    let n = matrix.rows;
++    let mut lower = Dense::zero(n, n);
++    let mut diagonal = vec![0.0; n];
++    for j in 0..n {
++        let mut d = matrix.at(j, j);
++        for m in 0..j {
++            d -= lower.at(j, m) * lower.at(j, m) * diagonal[m];
++        }
++        if !(d > 1e-9 * matrix.at(j, j).abs()) || d <= 0.0 {
++            continue;
++        }
++        diagonal[j] = d;
++        *lower.at_mut(j, j) = 1.0;
++        for i in j + 1..n {
++            let mut v = matrix.at(i, j);
++            for m in 0..j {
++                v -= lower.at(i, m) * lower.at(j, m) * diagonal[m];
++            }
++            *lower.at_mut(i, j) = v / d;
++        }
++    }
++    Factor { lower, diagonal }
++}
++
++impl Factor {
++    fn solve(&self, rhs: &mut [f64]) {
++        let n = self.diagonal.len();
++        for i in 0..n {
++            for m in 0..i {
++                rhs[i] -= self.lower.at(i, m) * rhs[m];
++            }
++        }
++        for i in 0..n {
++            rhs[i] = if self.diagonal[i] > 0.0 { rhs[i] / self.diagonal[i] } else { 0.0 };
++        }
++        for i in (0..n).rev() {
++            for m in i + 1..n {
++                rhs[i] -= self.lower.at(m, i) * rhs[m];
++            }
++        }
++    }
++}
++
++/// Solves `(J M^-1 J^T) lambda = rhs` for all the joints at once, by blocks in the order given.
++fn solve_rows(blocks: &[Block], members: &[Member], order: &[usize], rhs: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
++    let mut position_of = vec![0; blocks.len()];
++    for (position, &block) in order.iter().enumerate() {
++        position_of[block] = position;
++    }
++    // The matrix by blocks, in elimination positions, the lower triangle.
++    let mut matrix: BTreeMap<(usize, usize), Dense> = BTreeMap::new();
++    let mut at_body: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
++    for (index, block) in blocks.iter().enumerate() {
++        for side in block.bodies {
++            if members[side].inverse_mass != 0.0 {
++                at_body[side].push(index);
++            }
++        }
++    }
++    for (body, here) in at_body.iter().enumerate() {
++        let member = &members[body];
++        for &i in here {
++            for &j in here {
++                let (p, q) = (position_of[i], position_of[j]);
++                if p < q {
++                    continue;
++                }
++                let (bi, bj) = (&blocks[i], &blocks[j]);
++                let side_i = usize::from(bi.bodies[1] == body);
++                let side_j = usize::from(bj.bodies[1] == body);
++                let entry = matrix
++                    .entry((p, q))
++                    .or_insert_with(|| Dense::zero(bi.rows.len(), bj.rows.len()));
++                for (r, row_i) in bi.rows.iter().enumerate() {
++                    let a = &row_i[side_i];
++                    let linear = Vector::new(a[0], a[1], a[2]) * member.inverse_mass;
++                    let angular = member.inverse_inertia * Vector::new(a[3], a[4], a[5]);
++                    for (c, row_j) in bj.rows.iter().enumerate() {
++                        let b = &row_j[side_j];
++                        *entry.at_mut(r, c) += linear.dot(Vector::new(b[0], b[1], b[2]))
++                            + angular.dot(Vector::new(b[3], b[4], b[5]));
++                    }
++                }
++            }
++        }
++    }
++    let n = order.len();
++    let mut below: Vec<Vec<usize>> = vec![Vec::new(); n];
++    for &(p, q) in matrix.keys() {
++        if p > q {
++            below[q].push(p);
++        }
++    }
++    let mut factors = Vec::with_capacity(n);
++    let mut weights: Vec<Vec<(usize, Dense)>> = Vec::with_capacity(n);
++    for k in 0..n {
++        let size = blocks[order[k]].rows.len();
++        let diagonal = matrix.remove(&(k, k)).unwrap_or_else(|| Dense::zero(size, size));
++        let f = factor(&diagonal);
++        let mut later = below[k].clone();
++        later.sort_unstable();
++        later.dedup();
++        let mut here = Vec::new();
++        for &i in &later {
++            let ik = matrix[&(i, k)].clone();
++            // W = K_ik D^-1 (D symmetric: solve for each row of K_ik).
++            let mut w = ik.clone();
++            for r in 0..w.rows {
++                let mut row: Vec<f64> = (0..w.columns).map(|c| ik.at(r, c)).collect();
++                f.solve(&mut row);
++                for (c, value) in row.into_iter().enumerate() {
++                    *w.at_mut(r, c) = value;
++                }
++            }
++            here.push((i, w));
++        }
++        for (x, (i, w)) in here.iter().enumerate() {
++            for &j in later.iter().take(x + 1) {
++                let jk = matrix[&(j, k)].clone();
++                let mut product = Dense::zero(w.rows, jk.rows);
++                for r in 0..w.rows {
++                    for c in 0..jk.rows {
++                        for m in 0..w.columns {
++                            *product.at_mut(r, c) += w.at(r, m) * jk.at(c, m);
++                        }
++                    }
++                }
++                if !matrix.contains_key(&(*i, j)) {
++                    if *i != j {
++                        below[j].push(*i);
++                    }
++                    matrix.insert((*i, j), Dense::zero(product.rows, product.columns));
++                }
++                let entry = matrix.get_mut(&(*i, j)).expect("just put");
++                for (value, part) in entry.data.iter_mut().zip(&product.data) {
++                    *value -= part;
++                }
++            }
++        }
++        factors.push(f);
++        weights.push(here);
++    }
++    let mut y: Vec<Vec<f64>> = order.iter().map(|&block| rhs[block].clone()).collect();
++    for k in 0..n {
++        for (i, w) in &weights[k] {
++            for r in 0..w.rows {
++                let mut sum = 0.0;
++                for c in 0..w.columns {
++                    sum += w.at(r, c) * y[k][c];
++                }
++                y[*i][r] -= sum;
++            }
++        }
++    }
++    for k in 0..n {
++        let mut z = y[k].clone();
++        factors[k].solve(&mut z);
++        y[k] = z;
++    }
++    for k in (0..n).rev() {
++        let mut x = y[k].clone();
++        for (i, w) in &weights[k] {
++            for c in 0..w.columns {
++                let mut sum = 0.0;
++                for r in 0..w.rows {
++                    sum += w.at(r, c) * y[*i][r];
++                }
++                x[c] -= sum;
++            }
++        }
++        y[k] = x;
++    }
++    let mut lambda = vec![Vec::new(); blocks.len()];
++    for (position, &block) in order.iter().enumerate() {
++        lambda[block] = std::mem::take(&mut y[position]);
++    }
++    lambda
++}

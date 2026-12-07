@@ -2865,3 +2865,6 @@ distances, at how many the chain hit beside a planet came out over a thousandth 
 | 2,000 | 0, 0 | 0, 1 to 3 | 13.8 mm | 2 |
 
 No cut in a world with a coupling: hit 6, two of them by 1.9 voxels. Before the revolute joint, with the cut and Rapier's joints, 30 of 80 smaller scenes came apart (axles 13, hinges 15, rigid joints 2, balls none); with it, 15, all chains.
+
+## Chains of jointed cars: broader fixes looked into (2026-12-07, branch `physics-bugs`)
+Measured, not built: `chain-probe.md` (multibody joints, Rapier's warm start, a direct solve of the joints after every piece or only in cut steps, a slack). The choice is the owner's: `docs/decisions/joints-and-cars.md`, "What a joint does when things hit".
