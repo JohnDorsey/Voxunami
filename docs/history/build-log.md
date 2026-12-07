@@ -2985,3 +2985,11 @@ No code kept: the findings and the numbers are in `decisions/players-and-ships.m
 
 - `physics`: `Surface::restitution`; the hook leaves each patch's restitution in its `user_data`; `bodies/bounce.rs` makes the bounce after each piece. `block_models`: the property. `grid_bodies`: the sources read it. The fixtures of the tests of surfaces moved to `tests/surface_bodies/`, and `surfaces.rs` kept its results (15 tests, the same pinned hash).
 - **Checked:** 12 physics tests and 4 in a server (`tests/bounce.rs`, `games/voxunami_cave/tests/bounces.rs`); 8 deliberate breakages, 7 caught at once and the eighth (no cut of a restitution over the whole) after a test for it was added; a pinned scene; the declaration's 153 bytes moved the pins of the three games, and without it the old ones held.
+
+## The rebound of materials (2026-12-06, branch `graphics-world-painting`)
+
+Owner: "make it rare for materials to have a rebound above 10%, yet still possible for it to reach as high as 99% (which is extremely rare)." (`procedural-materials-spec.md`, "Rebound of materials".)
+
+- `voxunami_cave/materials/properties.rs`: `RESTITUTION`, `RESTITUTION_QUANTILES` (7 points, straight lines between them, whole numbers), `restitution_at(share, roughness, metal)`; `MaterialProperties::restitution`, kept on the server as `engine:restitution`. The share is moved toward the top by a quarter for a metal and up to an eighth for a smooth surface.
+- **Measured** (40,000 materials of one secret): 3.6% above 0.1, 0.6% above 0.3, 0.29% above 0.5, 0.06% above 0.65, 0.02% (7) above 0.9, 43% under 0.02. **Checked:** the whole numbers agree with the table in floating point within half a thousandth; a greater share never rebounds less; a smoother surface and a metal never rebound less; metals rebound at least 20% more on average and smooth surfaces 4% more; the server's table has each material's rebound and a client's has none, through a reload. No pin moved (the declaration was already made); the rebounds of three materials are pinned as 28, 78 and 45.
+

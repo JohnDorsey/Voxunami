@@ -835,6 +835,58 @@ fn each_planet_material_grips_on_the_server_as_the_secret_says_and_a_client_is_s
     fs::remove_dir_all(&directory).unwrap();
 }
 
+/// What a block gives back of its closing speed, in thousandths, in the table made of a package.
+fn rebound_in(package: &PackageData, block: &NamespacedId) -> u16 {
+    let table = package.block_table().unwrap();
+    let rebound = table
+        .handle::<u16>(&block_models::engine::RESTITUTION)
+        .unwrap();
+    table.get_of(rebound, package.raw_of(block).unwrap(), 0)
+}
+
+#[test]
+fn each_planet_material_rebounds_on_the_server_as_the_secret_says_and_a_client_is_sent_none() {
+    let directory = scratch_directory();
+    let path = directory.join("cave.vox");
+    let mut content = CaveContent::new();
+    let world = open_world(&mut content, Some(&path), SEED).unwrap();
+    let private = world.private_world().expect("a secret was started");
+    let wanted: Vec<u16> = (0..)
+        .zip(materials(&world))
+        .map(|(slot, _)| {
+            let (_, draws) = private
+                .material(&MaterialOrigin {
+                    planet: planet(),
+                    slot,
+                })
+                .unwrap();
+            MaterialProperties::drawn(&draws).restitution
+        })
+        .collect();
+    // (Most rebound a little or nothing, and every one is within what the table gives.)
+    assert!(wanted.iter().any(|&rebound| rebound != 0), "{wanted:?}");
+    assert!(wanted.iter().all(|&rebound| rebound <= 990), "{wanted:?}");
+    let package = content.package_data();
+    let got: Vec<u16> = materials(&world)
+        .iter()
+        .map(|material| rebound_in(&package, material))
+        .collect();
+    assert_eq!(got, wanted);
+    // What a client is sent has the default (none) for every one.
+    let sent = PackageData::decode(&package.encode()).unwrap();
+    for material in materials(&world) {
+        assert_eq!(rebound_in(&sent, &material), 0);
+    }
+    // And a reload keeps them.
+    content.reload_packs(&[]).unwrap();
+    let again: Vec<u16> = materials(&world)
+        .iter()
+        .map(|material| rebound_in(&content.package_data(), material))
+        .collect();
+    assert_eq!(again, wanted);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
 /// The replies that say what a material weighs.
 fn weights_told(replies: &[String]) -> Vec<&String> {
     replies

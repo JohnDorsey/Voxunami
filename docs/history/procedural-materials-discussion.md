@@ -265,3 +265,7 @@ Parry's question of whether a point is inside a voxel collider goes over every v
 ## 18. Friction of materials (2026-12-06)
 
 I proposed 0.05 to 1.5 on a logarithmic triangle peaking at 0.6, rougher grips more, metals in a narrower band. The owner: "Yes, build it." Built as proposed (`materials/properties.rs`); the half octave for roughness and the metal band's limits are my numbers. The server keeps it as `engine:friction`, so a ship of a slippery material slides far; nothing tells the player.
+
+## 19. Rebound of materials (2026-12-06)
+
+After bounce was built I asked whether generated materials should have a rebound drawn tied to their other properties. The owner: "Yes. make it rare for materials to have a rebound above 10%, yet still possible for it to reach as high as 99% (which is extremely rare)." Built as a table of quantiles read by straight lines (so the distribution can be read off the table as it stands) with a tie to metal and smoothness, the same two traits as the friction; the table's points and the sizes of the tie are my numbers. Measured over 40,000 materials: 3.6% above 0.1, 0.29% above 0.5, 0.02% above 0.9 (7 of them); the tie is weak on purpose, since the mean of a distribution made of its tail moves little (smooth surfaces rebound 7% more on average, metals at least 20% more, as the test requires). **[computed]**

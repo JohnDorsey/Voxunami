@@ -130,12 +130,14 @@ fn the_density_is_kept_as_the_property_that_weighs_blocks() {
     let properties = MaterialProperties {
         density: 421,
         friction: 733,
+        restitution: 58,
     };
     assert_eq!(
         properties.for_the_server(),
         [
             (named(block_models::engine::DENSITY.id()), 421),
             (named(block_models::engine::FRICTION.id()), 733),
+            (named(block_models::engine::RESTITUTION.id()), 58),
         ]
     );
 }
@@ -301,4 +303,154 @@ fn the_frictions_of_these_materials_are_these() {
         .map(|number| drawn(3, number).friction)
         .collect();
     assert_eq!(pinned, [289, 389, 91]);
+}
+
+// ---- restitution (the rebound) ----
+
+/// The restitution of a material that is neither smooth nor a metal's (roughness 255, no metal): the table alone.
+fn plain_restitution(share: u32) -> u16 {
+    restitution_at(share, 255, false)
+}
+
+/// The share of materials (as a fraction) whose restitution is above `limit` thousandths, of the first `count` materials of a secret.
+fn fraction_above(limit: u16, count: u32) -> f64 {
+    let keys = WorldSecret::from_bytes([3; 32]).material_keys();
+    let above = (0..count)
+        .filter(|&number| {
+            MaterialProperties::drawn(&keys.material_draws(&material(number))).restitution > limit
+        })
+        .count();
+    above as f64 / f64::from(count)
+}
+
+/// The table worked out in floating point, which the whole numbers must agree with.
+fn restitution_reference(share: u32) -> f64 {
+    let at = f64::from(share) / (ONE - 1.0) * 10_000.0;
+    for pair in RESTITUTION_QUANTILES.windows(2) {
+        let ((low_at, low), (high_at, high)) = (pair[0], pair[1]);
+        if at <= f64::from(high_at) {
+            return f64::from(low)
+                + (f64::from(high) - f64::from(low)) * (at - f64::from(low_at))
+                    / f64::from(high_at - low_at);
+        }
+    }
+    unreachable!("the table ends at 10,000")
+}
+
+#[test]
+fn the_rebound_goes_from_nothing_to_99_in_100_and_is_dead_for_most() {
+    assert_eq!(HIGHEST_RESTITUTION, 990);
+    assert_eq!(plain_restitution(0), 0);
+    assert_eq!(plain_restitution(u32::MAX), 990);
+    // The owner's wish (2026-12-06): above 10 in 100 is rare, and 99 in 100 is possible but extremely rare.
+    let above_a_tenth = fraction_above(100, 40_000);
+    assert!(
+        (0.02..0.06).contains(&above_a_tenth),
+        "{above_a_tenth} of materials rebound by more than 0.1"
+    );
+    let above_half = fraction_above(500, 40_000);
+    assert!(
+        (0.0005..0.006).contains(&above_half),
+        "{above_half} of materials rebound by more than 0.5"
+    );
+    assert!(
+        fraction_above(900, 40_000) < 0.0008,
+        "more than 0.9 is extremely rare"
+    );
+    // Most are as good as dead: the table alone has half under 0.02, and the tie (metals, smooth surfaces) leaves about 43 in 100 there.
+    let above_a_fiftieth = fraction_above(20, 40_000);
+    assert!(
+        (0.5..0.65).contains(&above_a_fiftieth),
+        "{above_a_fiftieth} of materials rebound by more than 0.02"
+    );
+}
+
+#[test]
+fn the_top_of_the_range_reaches_99_in_100_and_a_few_in_a_thousand_reach_over_65() {
+    // The materials are possible: the shares that give them exist (the top 5 in 10,000 of the shares reach 650 and over).
+    assert!(plain_restitution(((ONE - 1.0) * 0.99951) as u32) >= 650);
+    assert!(plain_restitution(((ONE - 1.0) * 0.9999) as u32) >= 900);
+    assert!(plain_restitution(u32::MAX - 100) >= 989);
+}
+
+proptest! {
+    #[test]
+    fn the_whole_numbers_of_the_rebound_agree_with_the_table_in_floating_point(share: u32) {
+        let (got, exact) = (f64::from(plain_restitution(share)), restitution_reference(share));
+        prop_assert!((got - exact).abs() <= 0.5 + 1e-6, "{share}: {got} against {exact}");
+    }
+
+    #[test]
+    fn a_greater_share_never_rebounds_less(first: u32, second: u32, rough: u8, metal: bool) {
+        let (low, high) = (first.min(second), first.max(second));
+        prop_assert!(restitution_at(low, rough, metal) <= restitution_at(high, rough, metal));
+        prop_assert!(restitution_at(high, rough, metal) <= HIGHEST_RESTITUTION);
+    }
+
+    #[test]
+    fn a_smoother_material_and_a_metal_never_rebound_less(share: u32, rough: u8, rougher: u8) {
+        let (smooth, rough) = (rough.min(rougher), rough.max(rougher));
+        prop_assert!(restitution_at(share, smooth, false) >= restitution_at(share, rough, false));
+        prop_assert!(restitution_at(share, smooth, true) >= restitution_at(share, rough, true));
+        prop_assert!(restitution_at(share, rough, true) >= restitution_at(share, rough, false));
+    }
+}
+
+#[test]
+fn what_is_smooth_or_a_metal_rebounds_more_on_average() {
+    let keys = WorldSecret::from_bytes([3; 32]).material_keys();
+    let (mut metals, mut rough, mut smooth) = ((0.0, 0), (0.0, 0), (0.0, 0));
+    for number in 0..30_000 {
+        let draws = keys.material_draws(&material(number));
+        let traits = crate::materials::traits::VisibleTraits::drawn(&draws);
+        let restitution = f64::from(MaterialProperties::drawn(&draws).restitution);
+        let group = if traits.metal {
+            &mut metals
+        } else if traits.roughness < 64 {
+            &mut smooth
+        } else if traits.roughness >= 192 {
+            &mut rough
+        } else {
+            continue;
+        };
+        *group = (group.0 + restitution, group.1 + 1);
+    }
+    let mean = |(sum, count): (f64, u32)| sum / f64::from(count);
+    let (metals, smooth, rough) = (mean(metals), mean(smooth), mean(rough));
+    assert!(
+        metals > 1.2 * rough,
+        "metals {metals} against rough {rough}"
+    );
+    // (A smooth surface's share is moved by an eighth of the way to the top at the most, so its mean gains by about 7 in 100, which is the least that is meant.)
+    assert!(
+        smooth > 1.04 * rough,
+        "smooth {smooth} against rough {rough}"
+    );
+}
+
+#[test]
+fn a_materials_rebound_is_its_own_property_draw_of_the_secret() {
+    let keys = WorldSecret::from_bytes([3; 32]).material_keys();
+    let draws = keys.material_draws(&material(5));
+    let bytes = draws.property(&named("voxunami_cave:restitution"));
+    let share = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let traits = crate::materials::traits::VisibleTraits::drawn(&draws);
+    assert_eq!(
+        drawn(3, 5).restitution,
+        restitution_at(share, traits.roughness, traits.metal)
+    );
+    // Not the friction's or the density's share.
+    for other in ["voxunami_cave:friction", "voxunami_cave:density"] {
+        assert_ne!(bytes, draws.property(&named(other)));
+    }
+}
+
+#[test]
+fn the_rebounds_of_these_materials_are_these() {
+    // The table and the bytes it reads are a file format from the first release: these numbers must not move.
+    let pinned: Vec<u16> = [0, 1, 0xdead_beef]
+        .into_iter()
+        .map(|number| drawn(3, number).restitution)
+        .collect();
+    assert_eq!(pinned, [28, 78, 45]);
 }
