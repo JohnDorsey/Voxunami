@@ -26,6 +26,7 @@ use world_storage::MovingGrid;
 use super::rail_ports::{are_of_one_group, rides_a_rail};
 use super::{Bodies, Ship};
 use crate::docking::{Approach, BlockFace, BlockFaceView, approach, cross, turn};
+use crate::joint_desk::JointName;
 use crate::joints::{Inertia, JointSettings, effective_mass};
 
 /// Two ships, one of which at least rides a rail, with ends that pull on each other: the closest such pair of ends, and what the rules need to know of how the ships go.
@@ -94,7 +95,13 @@ impl Bodies {
                 {
                     continue;
                 }
-                if let Some(pair) = closest_pulling_ends(settings, first, second) {
+                let held_apart = |first_end: BlockFace, second_end: BlockFace| {
+                    self.config.joint_desk.are_ends_held_apart(JointName {
+                        pair: (first.id, second.id),
+                        ends: (first_end, second_end),
+                    })
+                };
+                if let Some(pair) = closest_pulling_ends(settings, first, second, held_apart) {
                     pairs.push(pair);
                 }
             }
@@ -247,12 +254,13 @@ impl Bodies {
     }
 }
 
-/// The closest pair of ends, an end of each of two ships, that pull on each other, if there is one: the ends and how the ships are placed and go. The first of those at the same
+/// The closest pair of ends, an end of each of two ships, that pull on each other and are not `held_apart`, if there is one: the ends and how the ships are placed and go. The first of those at the same
 /// distance in order of brick and voxel is the one.
 fn closest_pulling_ends(
     settings: &JointSettings,
     first: &Bearer<'_>,
     second: &Bearer<'_>,
+    held_apart: impl Fn(BlockFace, BlockFace) -> bool,
 ) -> Option<RailJointPair> {
     let from = first.ship.pose.position;
     let mut best: Option<(BlockFace, BlockFace, BlockFaceView, BlockFaceView, Approach)> = None;
@@ -262,6 +270,7 @@ fn closest_pulling_ends(
             let second_view = BlockFaceView::of(*second_end, &second.ship.pose, from);
             let how = approach(&first_view, &second_view);
             if settings.pulls(&first_view, &second_view, &how)
+                && !held_apart(*first_end, *second_end)
                 && best
                     .as_ref()
                     .is_none_or(|top| how.distance < top.4.distance)

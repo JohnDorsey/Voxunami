@@ -1849,7 +1849,7 @@ impl Bodies {
         // (And a group taken off its rail before it would be stepped a second time in this tick.)
         self.take_railed_groups_off_for_ends_that_pull(world);
         // (And the pairs that a player parted in this tick, from where they are.)
-        self.part_the_pairs_asked_to_be_parted(world);
+        self.part_the_joints_asked_to_be_parted(world);
         // (And the pairs asked to be made rigid or mobile: braked, counted down, told to the world.)
         self.handle_the_stiffness_asked_for(world);
         // (And the cars that a player asked to have locked, and that are in line: made one ship, from where they are.)

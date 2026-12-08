@@ -75,7 +75,7 @@ This file records the talk that came before any code; the measurements behind th
     already within a centimetre (owner, 2026-11-09: yes, a centimetre; `spin_waived_within`)**; the speed limit is not.
 
 ## The command `/joint` (decouple, lock and unlock built 2026-11-23; mobilize and immobilize built 2026-11-24)
-- **`/joint decouple` parts the coupling whose pivot is nearest the player's eyes** (within 48 voxels, in the player's level; `NEAR`). *Not the nearest ship's:* a ship is as near as its bricks are, 32 voxels at a time, and the two couplings of a chain
+- **`/joint decouple` parts the joint whose pivot is nearest the player's eyes** (one joint: "Several joints between two cars") (within 48 voxels, in the player's level; `NEAR`). *Not the nearest ship's:* a ship is as near as its bricks are, 32 voxels at a time, and the two couplings of a chain
   of cars are often in the bricks of one car, so "the nearest ship, then its nearest coupling" parted the first coupling whichever the player stood beside (found by the test of a chain, which asked for the second). The reply says which: `decoupled ships 0 and 1`;
   `nothing is coupled within 48 voxels of you` otherwise; `usage: /joint lock|unlock|mobilize [SECONDS]|immobilize [SECONDS]|decouple` for any other word.
 - **What the plugin and the command share is `grid_bodies::JointDesk`** (as `Docking` is shared for docking): the pivots of the couplings (told by the plugin in every tick, with their level), the requests, and the pairs held apart.
@@ -441,7 +441,11 @@ The owner could not hold a rod to the ground with an axle at each end, and asked
 - **The first** is made as before (the closest pair of ends that can be coupled). **A further one** is made when two ends that are in no joint are within the coupling distance, in line and slow enough (or within a centimetre, as for a saved
   pair), hold something, and **fit**: the pivots of the one ship are those of the other turned and moved, not mirrored (`joints.rs`, `pivots_fit_together`). This is the integer rule above, taken over every pivot, the two of a hinge or an axle
   included, so in quarter voxels. Ends that do not fit are left, however near.
-- **Nothing pulls further ends together** (mine): the two ships are one group, and groups are pulled, not their parts. A rod on one axle is already in line with the other support; a rod hanging on one ball must be brought to its other end.
-- **The pair is the unit** (mine): decouple parts every joint of the two (as unlock cuts every locked pair), immobilize and mobilize act on all, a lock is made at whichever joint is in line. A joint whose end is dug out goes alone.
+- **Further ends that would fit are pulled together** (the owner, 2026-12-07, against my first choice of no pull), by the pull of any two ends, each ship moved by itself (a car on the ground is pulled against the ground). Mine: only ends that
+  fit, or they would be pulled on for ever; and **after the pulls between groups**, so that a pair that cannot close (a block in the way, too heavy to lift with 10 kN) does not keep the whole ground from pulling other ships. So a door or an arm with
+  a second pair of ends is drawn shut whenever its ends are in range (6 voxels) and face each other.
+- **`/joint decouple` parts one joint** (the owner, 2026-12-07), the one nearest the player. Its two ends are held apart until they no longer pull on each other; the two ships are too if it was their last joint, as before. Where the other joints
+  keep the ends together, the parted joint stays parted: breaking one of its two blocks and putting it back makes it again (and so, as before, does loading a saved world: what is held apart is not saved).
+- **Otherwise the pair is the unit** (mine): immobilize and mobilize act on all its joints, a lock is made at whichever joint is in line. A joint whose end is dug out goes alone.
 - **The save is as it was** (pairs of ships): after a load the first joint is made again and the others in the same tick.
 - **A loop through a third ship is still not made.**

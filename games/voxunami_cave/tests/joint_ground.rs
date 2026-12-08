@@ -850,16 +850,193 @@ fn set_spinning(scene: &mut Scene, ship: GridId) {
     });
 }
 
+/// Which of the two ground ends of the rod are coupled to it, by where the cylinders of the joints are aboard the planet: the one at x = 2 and the one at x = 6.
+fn axles_drawn_at(scene: &Scene, planet: GridId) -> [bool; 2] {
+    [2.0, 6.0].map(|x| {
+        scene.rig.server.world().entities().iter().any(|entity| {
+            entity.kind == grid_bodies::joint_axle_kind()
+                && entity.pose.grid == planet
+                && entity.pose.position.in_voxels() == [x, GROUND as f64 + 3.5, 6.5]
+        })
+    })
+}
+
 #[test]
-fn one_decouple_parts_both_axles_of_a_rod_and_they_are_not_coupled_again_while_it_is_held_apart() {
-    let (mut scene, mut player, _planet, report) = a_rod_on_two_axles();
-    let reply = say(&mut scene, &mut player, "/joint decouple");
-    assert!(reply.contains("decoupled"), "{reply}");
-    // (The rod is still where it was for some ticks: its ends are together, and are not taken again.)
-    tick_and_follow(&mut scene, &mut player, 3);
-    assert_eq!((report().couplings, report().couplings_parted), (0, 2));
-    assert_eq!(report().couplings_made, 2);
-    assert!(pairs_the_world_has_as_coupled(&mut scene).is_empty());
+fn decouple_parts_the_one_joint_nearest_the_player_and_the_other_goes_on_holding() {
+    // (The eyes are first at x = 3, nearer the pivot at x = 2, and then at x = 7, nearer the one at x = 6.)
+    for (eyes_x, left) in [(None, [false, true]), (Some(7.0), [true, false])] {
+        let (mut scene, mut player, planet, report) = a_rod_on_two_axles();
+        let rod = ship_id(1);
+        if let Some(x) = eyes_x {
+            player.send_command(&format!(
+                "/tp {x} {} 6",
+                399.0 - 63_680.0 + GROUND as f64 + 6.0
+            ));
+            tick_and_follow(&mut scene, &mut player, 5);
+        }
+        let reply = say(&mut scene, &mut player, "/joint decouple");
+        assert!(
+            reply.contains("decoupled one of 2 joints of ships 0 and 1"),
+            "{reply}"
+        );
+        // (The ends are still together, and are not taken again however long they stay.)
+        tick_and_follow(&mut scene, &mut player, 100);
+        assert_eq!((report().couplings, report().couplings_parted), (1, 1));
+        assert_eq!(report().couplings_made, 2);
+        assert_eq!(axles_drawn_at(&scene, planet), left);
+        assert_eq!(
+            pairs_the_world_has_as_coupled(&mut scene),
+            [(planet, rod)].into()
+        );
+        // A second time parts the other, and the ships are not coupled.
+        let reply = say(&mut scene, &mut player, "/joint decouple");
+        assert!(reply.contains("decoupled ships 0 and 1"), "{reply}");
+        tick_and_follow(&mut scene, &mut player, 3);
+        assert_eq!((report().couplings, report().couplings_parted), (0, 2));
+        assert_eq!(report().couplings_made, 2);
+        assert!(pairs_the_world_has_as_coupled(&mut scene).is_empty());
+    }
+}
+
+#[test]
+fn a_joint_that_was_decoupled_is_made_again_when_one_of_its_blocks_is_broken_and_put_back() {
+    let (mut scene, mut player, planet, report) = a_rod_on_two_axles();
+    say(&mut scene, &mut player, "/joint decouple");
+    tick_and_follow(&mut scene, &mut player, 10);
+    assert_eq!(axles_drawn_at(&scene, planet), [false, true]);
+    let content = CaveContent::new();
+    let (block_channel, state_channel, orientation_channel) = (
+        content.block_channel(),
+        content.state_channel(),
+        content.orientation_channel(),
+    );
+    let at = VoxelCoordinate::new(1, GROUND + 3, 6);
+    scene.run(move |world| {
+        let mut view = world.grid(planet).unwrap();
+        view.set(block_channel, at, 0).unwrap();
+    });
+    tick_and_follow(&mut scene, &mut player, 5);
+    let (axle, look) = (axle_block(), axle_end_toward(FaceDirection::PositiveX));
+    scene.run(move |world| {
+        let mut view = world.grid(planet).unwrap();
+        view.set(state_channel, at, look.state).unwrap();
+        view.set(orientation_channel, at, look.orientation).unwrap();
+        view.set(block_channel, at, axle).unwrap();
+    });
+    tick_and_follow(&mut scene, &mut player, 20);
+    assert_eq!((report().couplings, report().couplings_made), (2, 3));
+}
+
+/// A car of two stones between two ball ends that look down, made over two ball ends on the ground of a planet of next to no pull, with its first end on the first of them and itself turned up about that end by
+/// `degrees`.
+fn a_car_over_two_ground_ends(degrees: f64) -> (Scene, Player, GridId, Report) {
+    a_car_over_two_ground_ends_with(degrees, Vec::new())
+}
+
+/// The same with these built on the planet too.
+fn a_car_over_two_ground_ends_with(
+    degrees: f64,
+    also: Vec<Placed>,
+) -> (Scene, Player, GridId, Report) {
+    let mut ground: Vec<Placed> = [1, 4]
+        .map(|x| {
+            (
+                [x, GROUND + 1, 6],
+                joint_block(),
+                ball_end_toward(FaceDirection::PositiveY),
+            )
+        })
+        .to_vec();
+    ground.extend(also);
+    let (mut scene, player, planet, report) = a_planet_with(ground);
+    scene.run(move |world| {
+        let mut terrain = world.data().grids().get(planet).unwrap().terrain.unwrap();
+        terrain.mass = 1.0;
+        world.set_grid_terrain(planet, terrain).unwrap();
+    });
+    let down = || ball_end_toward(FaceDirection::NegativeY);
+    let angle = degrees.to_radians();
+    let (sine, cosine) = (libm::sin(angle), libm::cos(angle));
+    // (The car's first pivot, (0.5, 0, 0.5) in its own voxels, is put on the ground end's, at (1.5, GROUND + 2, 6.5) of the planet, and 399 - 63,680 is where the planet's centre is: see above.)
+    let pivot = [1.5, 399.0 - 63_680.0 + GROUND as f64 + 2.0, 6.5];
+    let at = [
+        pivot[0] - 0.5 * cosine,
+        pivot[1] - 0.5 * sine,
+        pivot[2] - 0.5,
+    ];
+    let half = angle / 2.0;
+    let turn =
+        voxel_space::Orientation::from_components([0.0, 0.0, libm::sin(half), libm::cos(half)])
+            .unwrap();
+    common::docking::make(
+        &mut scene,
+        voxel_space::GridPose::new(
+            voxel_space::WorldPosition::new(voxel_space::BrickCoordinate::ORIGIN, at),
+            turn,
+        ),
+        false,
+        vec![
+            ([0, 0, 0], joint_block(), down()),
+            ([1, 0, 0], stone(), PLAIN),
+            ([2, 0, 0], stone(), PLAIN),
+            ([3, 0, 0], joint_block(), down()),
+        ],
+    );
+    (scene, player, planet, report)
+}
+
+#[test]
+fn a_second_pair_of_ends_that_cannot_come_together_does_not_keep_another_ship_from_being_pulled_to_the_ground()
+ {
+    // A stone on the second ground end holds the car up, so that its second end stays a voxel off and goes on being pulled; and another car is over a third ground end, farther from it than that.
+    let (mut scene, mut player, _planet, report) = a_car_over_two_ground_ends_with(
+        30.0,
+        vec![
+            ([4, GROUND + 2, 6], stone(), PLAIN),
+            (
+                [9, GROUND + 1, 6],
+                joint_block(),
+                ball_end_toward(FaceDirection::PositiveY),
+            ),
+        ],
+    );
+    tick_and_follow(&mut scene, &mut player, 100);
+    assert_eq!(report().couplings, 1, "held up by the stone");
+    common::docking::make(
+        &mut scene,
+        common::joints::pose(9.0, 399.0 - 63_680.0 + GROUND as f64 + 5.0, 6.0),
+        false,
+        vec![
+            (
+                [0, 0, 0],
+                joint_block(),
+                ball_end_toward(FaceDirection::NegativeY),
+            ),
+            ([0, 1, 0], stone(), PLAIN),
+        ],
+    );
+    until_coupled(&mut scene, &mut player, &report, 2, 600);
+}
+
+#[test]
+fn the_second_pair_of_ends_of_a_car_that_is_coupled_by_one_is_pulled_together() {
+    let (mut scene, mut player, planet, report) = a_car_over_two_ground_ends(30.0);
+    let car = ship_id(1);
+    let apart = |scene: &Scene| {
+        let end = world_of(scene, car, [3.5, 0.0, 0.5]);
+        let ground = world_of(scene, planet, [4.5, GROUND as f64 + 2.0, 6.5]);
+        length([0, 1, 2].map(|axis| end[axis] - ground[axis]))
+    };
+    tick_and_follow(&mut scene, &mut player, 2);
+    assert_eq!(report().couplings, 1, "coupled by the end that is there");
+    assert!(
+        apart(&scene) > 1.0,
+        "and the other is up: {}",
+        apart(&scene)
+    );
+    until_coupled(&mut scene, &mut player, &report, 2, 600);
+    tick_and_follow(&mut scene, &mut player, 20);
+    assert!(apart(&scene) < 0.01, "{}", apart(&scene));
 }
 
 #[test]

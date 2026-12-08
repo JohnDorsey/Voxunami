@@ -2884,3 +2884,6 @@ stranger (free of a rail) none to the bit, 10 over 1e-11 with the correction and
 Built: the plugin keeps a list of joints for each pair of coupled ships; further ends are coupled when they are together and their pivots fit in whole quarter voxels (`grid_bodies::joints::pivots_fit_together`). No change of the save or
 the protocol, none of the physics. The owner's case (a rod between two pillars, an axle at each end, to a planet) is a test, with decouple, save and load, a support dug out and built again under a spinning rod, immobilize, lock and unlock,
 and a pair moved to another frame. Two tests that asked for one joint where two fit now ask for both. Broken on purpose: no fit rule, decouple parting one joint: each caught (the first only after a test of ends 0.1 voxels from fitting was added).
+
+**The same day, the owner's two changes:** further ends that fit are pulled together, and `/joint decouple` parts one joint (the desk names a joint by its two ends). A test first showed that a second pair held off by a block kept every other
+ship from being pulled to the same ground; pulls within a pair are therefore served after the pulls between groups. Broken on purpose: pulling ends that do not fit is caught by `group_own_ends_on_a_rail.rs`.

@@ -1,6 +1,6 @@
 //! Two joint ends of one group that face each other, near, while the group rides a rail or is free (step 4c-5-4b of `docs/decisions/joints-and-cars.md`). **Two ships of one group are not
 //! a pair for a pull, and only two that are coupled to each other get a further joint** (`couplings.rs`, "several joints"; a loop through a third ship is for later; `rail_joints.rs` and `rail_ports.rs`:
-//! `are_of_one_group`): such ends are not drawn together, no loop is made, and a group on a rail stays on its rail, exactly. Without that rule the ends would pull on each other
+//! `are_of_one_group`): ends that could not be held with the joints there are, or that are of ships not coupled to each other, are not drawn together, no loop is made, and a group on a rail stays on its rail, exactly. Without that rule the ends would pull on each other
 //! (the pull is sized for two ships, and one group's would be a force on its own rail), and a coupling of a group to itself would be a loop.
 //!
 //! The group is two cars or three, coupled by balls as a chain's are. The first has an arm over the others (two stones up, then along) that ends in a joint end facing the last, **in

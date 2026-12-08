@@ -13,7 +13,7 @@ pub mod joints;
 mod plugin;
 
 pub use docking::{BlockFace, DockedPair, Docking, DockingSettings, JointKind, UndockError};
-pub use joint_desk::JointDesk;
+pub use joint_desk::{JointDesk, JointName};
 pub use joints::JointSettings;
 pub use plugin::{
     BodiesReport, FRAME_RADIUS_BRICKS, GridBodiesConfig, GridBodiesPlugin,

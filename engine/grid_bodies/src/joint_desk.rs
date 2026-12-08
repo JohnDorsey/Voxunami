@@ -1,9 +1,10 @@
-//! What a command that parts two coupled cars and the plugin that couples them tell each other (`docs/decisions/joints-and-cars.md`, "The command").
+//! What a command that parts coupled cars and the plugin that couples them tell each other (`docs/decisions/joints-and-cars.md`, "The command").
 //!
 //! The plugin that moves the ships lives behind a lock of its own and a command cannot ask it anything, as the command for docking asks [`crate::Docking`], which both share. The
-//! joint desk is what the two share for joints: **the pivots of the couplings** (the plugin tells them in each tick, so that a command can say which coupling is the nearest the
-//! player and answer at once), **the requests** to part a pair (the plugin takes them at the start of its next tick), and **the pairs held apart**, which are not drawn together
-//! or coupled again while their ends are where they were, as the ships a docking command cut apart are not docked again (`Docking::released`). And **the locks that are wanted**: a
+//! joint desk is what the two share for joints: **the pivots of the joints** (the plugin tells them in each tick, so that a command can say which joint is the nearest the
+//! player and answer at once), **the requests** to part a joint (the plugin takes them at the start of its next tick), and **what is held apart**, which is not drawn together
+//! or coupled again while the ends are where they were, as the ships a docking command cut apart are not docked again (`Docking::released`): the two ends of a joint that was parted, and the two ships when it was
+//! their last. And **the locks that are wanted**: a
 //! player asked for two coupled cars to be turned into line and made one ship, which the plugin does when it can, and goes on trying until it has, the pair is parted or the lock is
 //! taken back; a lock that is wanted is told to the plugin by the desk and not taken by it, as a request is. A clone is the same desk.
 
@@ -12,15 +13,25 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use voxel_space::{GridId, LevelIndex, WorldPosition};
 
+use crate::docking::BlockFace;
+
 /// A pair of coupled cars, the lower identifier first.
 pub type CoupledPair = (GridId, GridId);
+
+/// One joint of a pair of cars, which may have several: named by the ends it is at, the end of the first car of the pair first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JointName {
+    pub pair: CoupledPair,
+    pub ends: (BlockFace, BlockFace),
+}
 
 #[derive(Debug, Default)]
 struct Desk {
     /// The places of the joints, one or more of a pair.
-    pivots: Vec<(CoupledPair, (LevelIndex, WorldPosition))>,
-    requests: BTreeSet<CoupledPair>,
+    pivots: Vec<(JointName, (LevelIndex, WorldPosition))>,
+    requests: BTreeSet<JointName>,
     held_apart: BTreeSet<CoupledPair>,
+    ends_held_apart: BTreeSet<JointName>,
     locks_wanted: BTreeSet<CoupledPair>,
     /// The pairs whose swing is being braked before they are made rigid, with the seconds left to brake over.
     brakes: BTreeMap<CoupledPair, f64>,
@@ -41,10 +52,10 @@ impl JointDesk {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Tells where the pivot of each joint there is now is, the places of the last tick replaced (the plugin does this in every tick). A pair held by several joints is told once for each.
+    /// Tells where the pivot of each joint there is now is, the places of the last tick replaced (the plugin does this in every tick).
     pub fn set_pivots(
         &self,
-        pivots: impl IntoIterator<Item = (CoupledPair, (LevelIndex, WorldPosition))>,
+        pivots: impl IntoIterator<Item = (JointName, (LevelIndex, WorldPosition))>,
     ) {
         self.desk().pivots = pivots.into_iter().collect();
     }
@@ -56,33 +67,56 @@ impl JointDesk {
         place: WorldPosition,
         reach: f64,
     ) -> Vec<(f64, CoupledPair)> {
-        let desk = self.desk();
-        let mut nearest: BTreeMap<CoupledPair, f64> = BTreeMap::new();
-        for (pair, (pivot_level, pivot)) in &desk.pivots {
-            let arm = pivot.relative_to(place);
-            let distance = arm.iter().map(|part| part * part).sum::<f64>().sqrt();
-            if *pivot_level == level && distance <= reach {
-                let found = nearest.entry(*pair).or_insert(distance);
-                *found = found.min(distance);
-            }
-        }
-        let mut near: Vec<(f64, CoupledPair)> = nearest
+        let mut found = BTreeSet::new();
+        self.joints_within(level, place, reach)
             .into_iter()
-            .map(|(pair, distance)| (distance, pair))
+            .filter(|(_, joint)| found.insert(joint.pair))
+            .map(|(distance, joint)| (distance, joint.pair))
+            .collect()
+    }
+
+    /// The joints in `level` whose pivots are within `reach` voxels of `place`, nearest first (a tie is the joint that is first in order: of pair, then of ends), each with how far its pivot is.
+    pub fn joints_within(
+        &self,
+        level: LevelIndex,
+        place: WorldPosition,
+        reach: f64,
+    ) -> Vec<(f64, JointName)> {
+        let desk = self.desk();
+        let mut near: Vec<(f64, JointName)> = desk
+            .pivots
+            .iter()
+            .filter(|(_, (pivot_level, _))| *pivot_level == level)
+            .map(|(joint, (_, pivot))| {
+                let arm = pivot.relative_to(place);
+                (
+                    arm.iter().map(|part| part * part).sum::<f64>().sqrt(),
+                    *joint,
+                )
+            })
+            .filter(|(distance, _)| *distance <= reach)
             .collect();
-        // (In order of pair, and the sort is stable.)
-        near.sort_by(|(near, _), (far, _)| near.total_cmp(far));
+        near.sort_by(|(near, one), (far, other)| near.total_cmp(far).then(one.cmp(other)));
         near
     }
 
-    /// Asks for a pair to be parted: the plugin lets go of their coupling in its next tick and holds them apart (see [`JointDesk::is_held_apart`]). A lock that was wanted of the pair is
-    /// not wanted any more.
-    pub fn decouple(&self, pair: CoupledPair) {
+    /// How many joints a pair has, as the plugin last told.
+    pub fn joints_of(&self, pair: CoupledPair) -> usize {
+        self.desk()
+            .pivots
+            .iter()
+            .filter(|(joint, _)| joint.pair == pair)
+            .count()
+    }
+
+    /// Asks for a joint to be parted: the plugin lets go of it in its next tick and holds its ends apart (see [`JointDesk::are_ends_held_apart`]), and the two ships too if it was their last. A lock that was
+    /// wanted of the pair, and a brake or a wait, are not wanted any more.
+    pub fn decouple(&self, joint: JointName) {
         let mut desk = self.desk();
-        desk.locks_wanted.remove(&pair);
-        desk.brakes.remove(&pair);
-        desk.mobilizations.remove(&pair);
-        desk.requests.insert(pair);
+        desk.locks_wanted.remove(&joint.pair);
+        desk.brakes.remove(&joint.pair);
+        desk.mobilizations.remove(&joint.pair);
+        desk.requests.insert(joint);
     }
 
     /// Asks for a pair to be locked: the plugin turns the two cars into line and makes them one ship, and goes on trying until it is done, the pair is parted or the lock is
@@ -187,7 +221,7 @@ impl JointDesk {
     }
 
     /// The requests made since they were last taken, in order of pair; they are not asked for again.
-    pub fn take_requests(&self) -> BTreeSet<CoupledPair> {
+    pub fn take_requests(&self) -> BTreeSet<JointName> {
         std::mem::take(&mut self.desk().requests)
     }
 
@@ -209,6 +243,26 @@ impl JointDesk {
     /// Whether any pair is held apart (asked of every ship pair in every tick, so cheap).
     pub(crate) fn holds_any_apart(&self) -> bool {
         !self.desk().held_apart.is_empty()
+    }
+
+    /// The two ends of a joint that are to be neither drawn together nor coupled while they are where they could pull on each other.
+    pub fn hold_ends_apart(&self, joint: JointName) {
+        self.desk().ends_held_apart.insert(joint);
+    }
+
+    /// Whether the ends of a joint are held apart.
+    pub fn are_ends_held_apart(&self, joint: JointName) -> bool {
+        self.desk().ends_held_apart.contains(&joint)
+    }
+
+    /// The ends that are held apart, in order.
+    pub(crate) fn ends_held_apart(&self) -> BTreeSet<JointName> {
+        self.desk().ends_held_apart.clone()
+    }
+
+    /// Lets the ends of a joint be drawn together and coupled again.
+    pub fn let_go_of_ends(&self, joint: JointName) {
+        self.desk().ends_held_apart.remove(&joint);
     }
 
     /// Keeps the pairs held apart that `still_there` says are, and lets go of the rest.

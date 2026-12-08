@@ -556,14 +556,29 @@ impl Ships {
             .next()
     }
 
-    /// `/joint decouple`: the coupling nearest the player is let go of: the two cars are parted, and are not drawn together or coupled again until they have been farther apart than
-    /// their ends pull (and then are, if they are brought back). Nothing else is done to them. (A lock that was wanted of the pair is not wanted any more.)
+    /// `/joint decouple`: the one joint nearest the player is let go of. Its two ends are not drawn together or coupled again until they have been farther apart than they pull (and then are, if they are brought
+    /// back); if it was the only joint of the two cars, the cars are parted, and no ends of theirs are, until the same. Nothing else is done to them. (A lock that was wanted of the pair is not wanted any more.)
     fn decouple_nearest(&self, level: LevelIndex, eyes: WorldPosition) -> String {
-        let Some((_, (first, second))) = self.nearest_coupling(level, eyes) else {
+        let Some((_, joint)) = self
+            .joint_desk
+            .joints_within(level, eyes, NEAR)
+            .into_iter()
+            .next()
+        else {
             return format!("nothing is coupled within {NEAR} voxels of you");
         };
-        self.joint_desk.decouple((first, second));
-        format!("decoupled ships {} and {}", number(first), number(second))
+        let (first, second) = joint.pair;
+        let joints = self.joint_desk.joints_of(joint.pair);
+        self.joint_desk.decouple(joint);
+        if joints > 1 {
+            format!(
+                "decoupled one of {joints} joints of ships {} and {}",
+                number(first),
+                number(second)
+            )
+        } else {
+            format!("decoupled ships {} and {}", number(first), number(second))
+        }
     }
 
     /// `/joint lock`: the coupling nearest the player is to be locked: its two cars are turned into line, if they are not, and made one ship. It is asked of the plugin that couples, which

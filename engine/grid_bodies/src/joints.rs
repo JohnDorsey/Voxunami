@@ -125,6 +125,15 @@ impl JointSettings {
                 || approach.distance <= self.spin_waived_within)
     }
 
+    /// These settings with the lines of two hinges or axles taken as one line however far they are from it (short of square), each paired by the end of it that points more the same way: what the ends would hold
+    /// once they were brought into line, for ends that are still being pulled.
+    pub fn whatever_the_lines(&self) -> Self {
+        Self {
+            line_degrees: 90.0,
+            ..*self
+        }
+    }
+
     /// What two ends hold if they are coupled, and `None` if they cannot be: an end holds only an end of its own kind. Two hinges or two axles hold only if their lines are, to
     /// `line_degrees`, the same line in the world, whatever the turn of the pair about it (the lines do not move as it turns). Lines that cross hold nothing.
     pub fn holding(&self, first: &BlockFaceView, second: &BlockFaceView) -> Option<Holding> {

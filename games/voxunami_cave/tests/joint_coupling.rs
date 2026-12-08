@@ -531,6 +531,78 @@ fn ends_that_are_near_enough_but_do_not_fit_are_not_coupled_as_a_second_joint() 
 }
 
 #[test]
+fn the_second_ends_of_two_free_cars_are_pulled_together_without_moving_the_two_as_a_whole() {
+    // Two cars with ends 5 voxels apart that fit, the second made turned 15 degrees about its first end, which is on the first car's first: the second ends are 1.3 apart.
+    let (mut scene, report) = Scene::reporting();
+    weightless(&mut scene);
+    let stone = common::docking::stone();
+    let car = |stones_at: i128, ends_at: i128, look: FaceDirection| -> Vec<Placed> {
+        (0..6)
+            .map(|z| ([stones_at, 0, z], stone, PLAIN))
+            .chain([0, 5].map(|z| ([ends_at, 0, z], joint_block(), ball_end_toward(look))))
+            .collect()
+    };
+    make(
+        &mut scene,
+        pose(20.0, 230.0, 20.0),
+        false,
+        car(0, 1, FaceDirection::PositiveX),
+    );
+    let angle = 15.0_f64.to_radians();
+    let turn =
+        Orientation::from_components([0.0, libm::sin(angle / 2.0), 0.0, libm::cos(angle / 2.0)])
+            .unwrap();
+    // (The second's first pivot, (0, 0.5, 0.5) in its own voxels, 0.15 voxels east of the first's, at (22, 230.5, 20.5), so that the corners of the end blocks clear each other.)
+    let at = [
+        22.15 - 0.5 * libm::sin(angle),
+        230.0,
+        20.5 - 0.5 * libm::cos(angle),
+    ];
+    make(
+        &mut scene,
+        GridPose::new(WorldPosition::new(BrickCoordinate::ORIGIN, at), turn),
+        false,
+        car(1, 0, FaceDirection::NegativeX),
+    );
+    let apart = |scene: &Scene| {
+        pivot_gap(
+            scene,
+            (ship_id(0), [2.0, 0.5, 5.5]),
+            (ship_id(1), [0.0, 0.5, 5.5]),
+        )
+    };
+    assert_eq!(report().couplings, 1);
+    assert!(apart(&scene) > 1.0, "{}", apart(&scene));
+    for _ in 0..600 {
+        if report().couplings == 2 {
+            break;
+        }
+        scene.ticks(1);
+    }
+    scene.ticks(20);
+    assert_eq!(report().couplings, 2);
+    assert!(apart(&scene) < 0.01, "{}", apart(&scene));
+    // The two have the same mass, so what one gained of speed the other lost: a pull within a group is no push on it (nor on its rail).
+    let velocity = |id| {
+        scene
+            .rig
+            .server
+            .world()
+            .grids()
+            .get(id)
+            .unwrap()
+            .linear_velocity
+    };
+    let (one, other) = (velocity(ship_id(0)), velocity(ship_id(1)));
+    for axis in 0..3 {
+        assert!(
+            (one[axis] + other[axis]).abs() < 1e-6,
+            "{one:?} and {other:?}"
+        );
+    }
+}
+
+#[test]
 fn a_pair_held_by_two_joints_goes_to_another_frame_with_both() {
     // Two cars two voxels wide, each with two ends side by side that face the other's, and the pair of them put over the edge of its frame as above.
     let (mut scene, report) = Scene::reporting();
