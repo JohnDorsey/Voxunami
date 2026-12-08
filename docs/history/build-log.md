@@ -2998,4 +2998,8 @@ Owner: "make it rare for materials to have a rebound above 10%, yet still possib
 
 ## What a hit gives the contacts, probed (2026-12-07, branch `graphics-world-painting`)
 
-No code in the repository changed. The measurements and the rule they point to are in `docs/decisions/players-and-ships.md`, "Probed, not built: what a hit gives the contacts"; so is a bug they found (a ship sliding on level terrain hits brick seams), which is not fixed.
+No code in the repository changed. The measurements and the rule they point to are in `docs/decisions/players-and-ships.md`, "Probed, not built: what a hit gives the contacts"; so is a bug they found (a ship sliding on level terrain hit brick seams), fixed the next day (below).
+
+## A sliding ship no longer hits the seams of level terrain (2026-12-08, branch `graphics-world-painting`)
+
+The cut at a first touch is not made at a graze of level terrain (`first_touch.rs`; what and why in `docs/decisions/players-and-ships.md`). The first form of the check failed an older test (`settled_hit.rs`): a cast of voxel shapes that starts within 1e-15 of a surface can find nothing, so a square landing was taken for a graze; the shifted casts now start half a step earlier on the way. The second form asked it of two bodies as well and failed the chain tests of `group_on_a_rail.rs`. The same blindness is in the first cast, as it was before this: a cube of one voxel that lands square on terrain at 60 voxels a second or more, placed so that it is exactly touching as a step begins, is not cut at (4 and 2 of 48 round-number placements, 0.75 voxels deep).

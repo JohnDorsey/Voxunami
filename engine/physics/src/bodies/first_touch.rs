@@ -36,6 +36,14 @@
 //! touch and a tenth of a microsecond when they are not (`engine_probe castcost`), and a pair that has a contact already is not asked. A step in which nothing is about to touch is
 //! not cut, and is what it was bit for bit.
 //!
+//! **A graze of level terrain is not cut at** ([`GRAZE`]). A body that rests is a little way into what it rests on, about a ten-thousandth of a voxel, and where the ground goes
+//! on in another collider (the next brick of a level's terrain, whose box has a side face under the surface) a cast finds that side face, for all that nothing stands in the way. A piece that
+//! ended a hundred-thousandth of a voxel past it left the solver two overlaps to choose between, and the shallower one was the sideways one: a ship that slid on level terrain
+//! stopped dead at the seam, or was thrown up, from 2 voxels a second (a plate of 4 by 4 voxels, 5 of 16 arrivals at 2, 15 of 16 at 10; 23 to 1 and 4 voxels up in a running
+//! server). So a touch of terrain that is gone when the shape is moved a little to a side of it is left uncut, to the whole step after, which meets it with the depth in the way of
+//! the motion far over the depth of the resting, and the ground holds the body up (`tests/seams.rs`). **Not asked of two bodies:** their shapes are voxels, which never had the
+//! fault, and corners of two swinging cars that meet are grazes by this measure: left uncut, a chain at 70 and at 140 kilometres swung 0.008 apart and not 1e-7.
+//!
 //! What a body that turns does: the cast moves each shape at one speed, that of the place where the boxes of the two overlap, so a touch there is found as it is and one elsewhere
 //! on a body that turns fast only about (the cast that follows a turn, `cast_shapes_nonlinear`, finds nothing when the shape that turns is a voxel one, ran, and parry measures no
 //! distance between voxel shapes to follow it with). A bar of 12 voxels turning at up to 2 radians a second that hits a cube did not depend on the moment of the step to begin with
@@ -58,6 +66,13 @@ const HIT_SPEED_FLOOR: Real = 0.001;
 const MOST_CUTS_A_STEP: usize = 3;
 /// How far the shapes are let go into each other at the end of the first piece, in prediction distances: a hundred-thousandth of a voxel (1e-5) at the solver's margin of 0.02.
 const OVERSHOOT_IN_PREDICTIONS: Real = 0.0005;
+/// A touch that a shape misses when it is moved this many voxels to a side of it is a graze, and is not cut at: far over how deep a body that rests is in the ground, and
+/// under the lowest step there is in terrain, which is an eighth of a voxel.
+const GRAZE: Real = 0.05;
+/// How long before the others the casts of that question begin, in parts of the step: the shape is taken back along its motion. A cast of voxel shapes that begins right at a
+/// surface (within 1e-15 of it) can find nothing where one that begins a little further off finds the touch, and a cube that landed square at such a moment of a step was
+/// taken for a graze.
+const GRAZE_RUN_UP: Real = 0.5;
 
 /// When two shapes first touch, and the most they can be closing at (the relative speed of the bodies and what their turning adds, which a grazing approach does not reach).
 #[derive(Clone, Copy)]
@@ -215,14 +230,22 @@ impl BodyWorld {
                         body.velocity_at_point(meeting),
                         other_body.map_or(Vector::ZERO, |other| other.velocity_at_point(meeting)),
                     );
-                    match time_of_touch(first, first_there, second, second_there, within) {
-                        Cast::At(time) => {
+                    let cast = |from: &Pose, within: Real| {
+                        time_of_touch(from, first, first_there, second, second_there, within)
+                    };
+                    match cast(first.position(), within) {
+                        Cast::At { time, normal } => {
                             found.hit = true;
                             // A step is cut at a touch only if a step can take the shapes across the margin at the speed they close at: a slower touch was never cut at, and a cut
                             // is a break in the solving that a swinging chain makes much of (cut at, two chains that were swung at 70 and 140 kilometres differed by 0.5 and not
                             // by 5e-10).
                             if relative * within >= prediction
                                 && found.touch.is_none_or(|before| time < before.time)
+                                // (Asked last, for it costs up to four casts, and only of terrain, which has no body.)
+                                && (other.is_some() || {
+                                    let run_up = (first_there - second_there) * (within * GRAZE_RUN_UP);
+                                    !grazes(first.position(), normal, run_up, |from| cast(from, within * 2.0))
+                                })
                             {
                                 found.touch = Some(Touch {
                                     time,
@@ -287,12 +310,26 @@ enum Cast {
     Apart,
     /// They touch or overlap now.
     Touching,
-    /// They are apart now and touch at this time.
-    At(Real),
+    /// They are apart now and touch at this time, with the first shape's face looking this way there.
+    At { time: Real, normal: Vector },
 }
 
-/// When, within `within` seconds, two shapes touch, each going at the speed it is given: a straight cast.
+/// Whether a touch that a shape at `from` meets along `normal` is only a graze: whether it is missed (`cast`) with the shape moved [`GRAZE`] to one of four sides of it (and
+/// `run_up` back along its motion).
+fn grazes(from: &Pose, normal: Vector, run_up: Vector, cast: impl Fn(&Pose) -> Cast) -> bool {
+    let (side, other_side) = normal.any_orthonormal_pair();
+    [side, -side, other_side, -other_side]
+        .into_iter()
+        .any(|way| {
+            let mut moved = *from;
+            moved.translation += way * GRAZE - run_up;
+            matches!(cast(&moved), Cast::Apart)
+        })
+}
+
+/// When, within `within` seconds, two shapes touch, the first of them at `first_position`, each going at the speed it is given: a straight cast.
 fn time_of_touch(
+    first_position: &Pose,
     first: &Collider,
     first_velocity: Vector,
     second: &Collider,
@@ -306,7 +343,7 @@ fn time_of_touch(
         compute_impact_geometry_on_penetration: false,
     };
     let Some(hit) = query::cast_shapes(
-        first.position(),
+        first_position,
         first_velocity,
         first.shape(),
         second.position(),
@@ -322,6 +359,9 @@ fn time_of_touch(
     if hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist {
         Cast::Touching
     } else {
-        Cast::At(hit.time_of_impact)
+        Cast::At {
+            time: hit.time_of_impact,
+            normal: first_position.rotation * hit.normal1,
+        }
     }
 }
