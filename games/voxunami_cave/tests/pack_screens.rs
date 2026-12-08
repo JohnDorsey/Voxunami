@@ -302,3 +302,85 @@ fn a_players_own_folder_changes_what_their_window_draws_and_one_with_a_mistake_i
     );
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// A running server reads its packs again: the screens a player's window draws, and those a script can show, follow.
+#[test]
+fn a_reload_gives_the_players_the_new_screens_and_scripts_can_show_them() {
+    use std::time::{Duration, Instant};
+
+    use game_shell::Identity;
+    use game_shell::host::{HostSettings, ServerThread};
+    use game_shell::session::{Mode, Session};
+    use game_shell::view::camera_at;
+    use transport::Connection;
+    use voxunami_cave::game::Cave;
+
+    let directory = std::env::temp_dir().join(format!(
+        "voxunami_cave_screens_reload_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    let write = |path: &str, text: &str| {
+        let path = directory.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let banner =
+        |words: &str| format!(r#"{{"type": "screen", "shown": "always", "title": "{words}"}}"#);
+    write("live/pack.json", r#"{"id": "live"}"#);
+    write("live/screens/banner.json", &banner("before"));
+
+    let owner = Identity::from_secret([71; 32]);
+    let content = game_shell::content_with_packs::<Cave>(Some(&directory)).unwrap();
+    let world = content.new_overworld_world(SEED);
+    let mut settings = HostSettings::of_the_player(common::VIEW_RADIUS, owner.player_key());
+    settings.packs = Some(directory.clone());
+    let host = ServerThread::<Cave>::start(content, world, settings).unwrap();
+    let mut player = Session::<_, Cave>::connect(
+        Box::new(host.connect().unwrap()) as Box<dyn Connection>,
+        &owner,
+        "player",
+        Mode::Playing,
+        common::VIEW_RADIUS,
+        camera_at([16.5, 110.0, 16.5], 0.0, 0.0),
+        || std::thread::sleep(Duration::from_millis(1)),
+    )
+    .unwrap();
+
+    let titles = |player: &mut common::Player| -> Vec<String> {
+        screen(player)
+            .uis
+            .iter()
+            .filter_map(|ui| ui.root.title.clone())
+            .collect()
+    };
+    let wait_for = |player: &mut common::Player, wanted: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            player.advance().unwrap();
+            let now = titles(player);
+            if now.iter().any(|title| title == wanted) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "gave up waiting for {wanted}: {now:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for(&mut player, "before");
+
+    write("live/screens/banner.json", &banner("after"));
+    write(
+        "live/screens/later.json",
+        r#"{"type": "screen", "title": "shown by a script"}"#,
+    );
+    player.send_command("/reload");
+    wait_for(&mut player, "after");
+    player.send_command(">server.screens.show(get_calling_player(), 'live:later') and None");
+    wait_for(&mut player, "shown by a script");
+    drop(player);
+    drop(host);
+    let _ = std::fs::remove_dir_all(&directory);
+}

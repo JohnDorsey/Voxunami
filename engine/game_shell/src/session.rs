@@ -2212,6 +2212,33 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         }
     }
 
+    /// The player's own folder over what the server sends, read now and not yet put in use: what a reload loads.
+    pub(crate) fn read_own_interface(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<ui::Interface, String> {
+        let (files, _) =
+            data_packs::own_interface(folder, &self.package.interface, &self.content.live_values())
+                .map_err(|problems| {
+                    problems
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })?;
+        data_packs::read_interface(&files)
+    }
+
+    /// Draws with what [`Session::read_own_interface`] read. Returns whether anything is different.
+    pub(crate) fn put_interface(&mut self, interface: ui::Interface) -> bool {
+        if interface == self.interface {
+            return false;
+        }
+        self.interface = interface;
+        self.draw_screens_again();
+        true
+    }
+
     /// Does what a button of the open screen of the package's says.
     fn press_on_the_opened_screen(&mut self, action: &str) {
         let does = self

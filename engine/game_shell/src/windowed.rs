@@ -1148,6 +1148,24 @@ impl<G: GameDefinition> Reloadable<Viewer<G>> for PictureFolder {
     }
 }
 
+/// The player's own interface folder, as a reload reads it again.
+struct InterfaceFolder(std::path::PathBuf);
+
+impl<G: GameDefinition> Reloadable<Viewer<G>> for InterfaceFolder {
+    type Loaded = ui::Interface;
+
+    fn load(&self, viewer: &Viewer<G>) -> Result<Self::Loaded, String> {
+        viewer.session.read_own_interface(&self.0)
+    }
+
+    fn swap(&self, viewer: &mut Viewer<G>, loaded: Self::Loaded) -> Result<Option<String>, String> {
+        Ok(viewer
+            .session
+            .put_interface(loaded)
+            .then(|| "your screens, looks and words".to_owned()))
+    }
+}
+
 /// The kinds of content this window can reload (`.reload`), watched for changes if `--watch` was given. A kind whose folders are not there is not offered.
 fn what_can_be_reloaded<G: GameDefinition>(view: &ViewOptions) -> Reloads<Viewer<G>> {
     let mut reloads = Reloads::new(view.watch);
@@ -1183,6 +1201,18 @@ fn what_can_be_reloaded<G: GameDefinition>(view: &ViewOptions) -> Reloads<Viewer
         );
         if let Err(error) = added {
             eprintln!("warning: the pictures will not be reloaded: {error}");
+        }
+    }
+    if let Some(folder) = &view.interface_folder {
+        let added = reloads.add(
+            "interface",
+            DiskSource::new(folder),
+            Watcher::<DiskSource>::DEFAULT_SETTLE,
+            Watcher::<DiskSource>::DEFAULT_INTERVAL,
+            InterfaceFolder(folder.clone()),
+        );
+        if let Err(error) = added {
+            eprintln!("warning: your interface folder will not be reloaded: {error}");
         }
     }
     if let Some(folder) = &view.engine_shaders {

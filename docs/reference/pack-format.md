@@ -334,6 +334,8 @@ Every part may have a `name`, `if` and `unless` (`{"value": ...}` that is true o
 
 A player chooses with `.language de`. A pack speaks only for its own namespace and those of the packs it depends on (translating `base_blocks:grass` needs `base_blocks` in `depends_on`).
 
+**Your own, in your window only:** `voxunami cave --interface DIRECTORY` reads `screens`, `screen_additions`, `styles` and `languages` from that folder (no `pack.json`) over what the server sends; your own new screens are `my:name`. `.reload interface` reads it again, or `--watch` does by itself.
+
 **Looking at a screen** without playing:
 
 ```

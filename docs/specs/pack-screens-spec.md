@@ -168,3 +168,7 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 - **Checked** in a Cave session: key, question (no, Escape, yes), pages, `.screen`, the game's key winning, a script showing a pack's screen and the refusals.
 
 **Step 6 (2026-12-08):** `--interface DIRECTORY` holds `screens`, `screen_additions`, `styles` and `languages` over what the server sends, for that window; its own new screens are `my:name`, and it may change any namespace. A folder with anything wrong in it is left out whole and each problem is printed. **Not built: `.screen inspect`** (section 7): it needs the layout to report where every part landed and each part to remember its file and place through repeats and conditions.
+
+**Step 8 (2026-12-08):** `/reload` and `--watch` on a server already carried the screens, being part of the package; a script can show a screen that a reload added. A window's `.reload interface` (and `--watch`) reads the player's own folder again. **Checked** through a real server thread for the server's half; the window's own reload was not tried (it needs a window).
+
+**Step 7 (pictures and lettering): not built.** It needs textured drawing in the renderer, which today draws every letter and panel as flat rectangles; it is held for the owner to ask for after trying the rest.
