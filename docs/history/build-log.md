@@ -2995,3 +2995,7 @@ Owner: "make it rare for materials to have a rebound above 10%, yet still possib
 
 
 **Two tests of the whole path (2026-12-07).** The owner saw no bounce from pieces broken off a rod of the planet's materials; those four rebound by 0.019 to 0.088, which is next to nothing. Nothing had shown a material's rebound reaching the physics, so `tests/bounces.rs` now drops a ship of a lively recorded material, and a piece broken off one, in a running server: both bounce. Found on the way: an id given to `/dev_discover_material` that is neither a planet's nor recorded has no hidden properties at all (known for density, section 10 of the spec), so the lively ids I had handed the owner would not have bounced.
+
+## What a hit gives the contacts, probed (2026-12-07, branch `graphics-world-painting`)
+
+No code in the repository changed. The measurements and the rule they point to are in `docs/decisions/players-and-ships.md`, "Probed, not built: what a hit gives the contacts"; so is a bug they found (a ship sliding on level terrain hits brick seams), which is not fixed.

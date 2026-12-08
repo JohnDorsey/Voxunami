@@ -236,3 +236,24 @@ Entities on the wire, who a player is, players as entities, ships a player can m
 - **Not done, and not checked:** cars coupled by joints hit by a stranger; a body that bounces off a moving planet (kinematic ground is a body that is not moved by the impulse, which is right, but nothing was run); characters do not bounce; **a ship that is set on to ground that bounces and comes to a second hit at under 1 voxel a second does not bounce again, so a bouncing ball comes to rest sooner than a real one**.
 - **Costs** nothing where no block bounces; where one does, the speeds of every body are kept before each piece and each contact pair is looked at after it (the prototype cost +15% for six awake bodies at rest, +62 microseconds a tick).
 - **The declaration moves every game's pins** by 153 bytes, as friction's did; the controls are in the pins' comments.
+
+## Probed, not built: what a hit gives the contacts (for blocks that break; 2026-12-07, the owner asked for the measurement)
+
+**A rule for breaking on impact can be read from the contacts: sum the normal impulse of each pair of bodies over a tick, and divide by the voxel faces that touch.** It is steady at rest, the same at every phase of a tick, and sees hits that pass through stacks and joints. **A bug must be fixed first** (below): without it a ship that skids would break at every brick seam of level terrain. Measured with throwaway code (a recorder of every contact in every piece of a step; kept outside the repository), release build, the default settings, gravity 5.
+
+| Case | What the contacts gave |
+|---|---|
+| At rest, awake: cubes, plates (one over a terrain seam, one of two bricks), 64 voxels on one, a stack of ten | The force of every piece is the weight above it to 3 decimals; closing speed under 4e-6 voxels a second |
+| Dropped at 1.5 to 300, 8 phases of the tick, five shapes | Closing speed is the speed of the hit; impulse is mass times it, in one piece (1.00 to 1.04 of it in the largest piece); the same on a seam; no spread between phases beyond the pull over the fall |
+| Two cubes head on in space, 1:1 and 1:64, 2 to 200 | Impulse is the reduced mass times the speed (0.997 to 1.000) |
+| A cube onto a stack of five, at 20 | Every contact down to the ground carries 1.1 to 1.3 of its momentum; **the lower ones close at 0** |
+| Six cubes coupled in a column, end on to the ground | The ground contact carries the momentum of all six (6.3); **the closing speed and the mass of the touching body give a sixth of the energy** |
+| A 4-cube landing on an edge or corner | The points of the contact cover no area; at 5 degrees it is two hits, the edge and then the face |
+| Colliders made again under a resting body, a leg cut off, the two halves of a cut rod (spinning to 20 radians a second) | No hit |
+| The same drop twice; a world with and without the recorder | Same bits |
+
+- **So closing speed alone is not enough** (it misses what is under the top of a stack, and a train's weight behind its first car), and energy from the touching body's mass has the same fault. Impulse sees both. The pull of rest is in it too: over a tick, a column of N voxels presses as one voxel of the same stuff hitting at N / 4 voxels a second, so a threshold on impulse also **crushes** what carries enough. Whether that is wanted is the owner's to say.
+- **The area is not the points'.** Count the voxel faces a patch lies over, as `bodies/surfaces.rs` does for friction, at least one; the boxes of two terrain bricks overlap a twentieth at their seam and would be counted twice.
+- **Not measured:** hits of cars through ball joints sideways, a thruster pressing a ship into the ground, planet ground, characters, cost (the bounce pass, which reads the same contacts, cost 62 microseconds a tick for six awake bodies).
+
+**Found while measuring, not fixed: a ship that slides on level terrain hits the seam between two bricks as if it were a wall.** A body sliding on flat ground stops, or is thrown up, where its front reaches the next brick. Whether it catches depends on where in a tick it arrives: of 16 arrivals of a 4 by 4 plate, none at 1 voxel a second, 5 at 2, 12 at 5 and 14 or 15 at 10 and 12 (none at any of these with the cut off, below); at 25 in a running server a 4 by 4 plate went from 23 to 1 voxel a second and rose 4 voxels. The terrain of a level is boxes made brick by brick, a resting body is sunk about 0.0001 into them, and **the cut of a step at the first touch** (`first_touch.rs`) cuts exactly where the body meets the side face of the next brick's box, so that the contact's normal is along the ground. With `cut_at_first_touch` off no slide caught (but hits then come out as before the cut). A seam of voxel colliders, which ship hulls are and planet ground is made as, was clean (a ship's deck; planet ground itself was not run).
