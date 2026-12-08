@@ -8,14 +8,13 @@
 mod common;
 
 use server::GridView;
-use voxel_space::{GridId, LevelIndex, VoxelCoordinate};
+use voxel_space::{GridId, GridPose, LevelIndex, Orientation, VoxelCoordinate, WorldPosition};
 use voxunami_cave::content::CaveContent;
 
-use common::Scene;
 use common::rocket::{
     a_ship_with_a_seat_and_four_engines_over_the_planet, sit_and_let_go_going_up, state_of,
 };
-use common::tick_and_follow;
+use common::{Scene, make_ship, ship_id, ship_voxels, tick_and_follow, top_of_the_ground};
 
 #[test]
 fn a_ship_going_six_kilometres_a_second_is_given_colliders_for_the_bricks_ahead_and_not_for_a_cube_of_them()
@@ -113,5 +112,55 @@ fn a_floor_built_in_empty_space_is_still_met_by_a_fast_ship_though_the_generator
     assert!(
         stopped[1] < 75_000.0,
         "the ship went through the floor: it is at {stopped:?}, and at {free:?} with none"
+    );
+}
+
+#[test]
+fn a_ship_that_crashes_is_given_at_once_only_the_ground_it_can_reach() {
+    // The owner saw a lot of lag when a ship crashes at high speed. All the ground within two ticks of travel was made at once every way round it, behind it too; every way is a
+    // tick of travel now, and two the way it goes.
+    let (mut scene, report) = Scene::reporting_in_a_new_world();
+    scene.ticks(1);
+    let surface = top_of_the_ground(&mut scene, 0, 3, 3, 63_000..64_600) as f64;
+    let planet = ship_voxels(&scene, 0);
+    let number = scene.rig.server.world().grids().iter().count() as u64;
+    let speed = 600.0;
+    let over = [
+        planet[0],
+        planet[1] + surface + 30.0 + speed * 0.2,
+        planet[2],
+    ];
+    make_ship(
+        &mut scene,
+        GridPose::new(WorldPosition::from_voxels(over), Orientation::IDENTITY),
+        false,
+        [5, 5, 5],
+        |_| true,
+    );
+    for _ in 0..600 {
+        if report().ships_being_made == 0 {
+            break;
+        }
+        scene.ticks(1);
+    }
+    scene.run(move |world| {
+        world
+            .set_grid_velocity(ship_id(number), [speed * 0.3, -speed, 0.0], [0.3, 0.0, 0.2])
+            .unwrap();
+    });
+    let mut most_in_a_tick = 0;
+    for _ in 0..40 {
+        scene.ticks(1);
+        most_in_a_tick = most_in_a_tick.max(report().terrain_bricks_made_last_tick);
+        let above = ship_voxels(&scene, number)[1] - planet[1] - surface;
+        assert!(
+            above > -40.0,
+            "the ship went into the ground, to {above:.1}"
+        );
+    }
+    // 18 in the worst tick; with two ticks of travel every way it was 43.
+    assert!(
+        (1..=24).contains(&most_in_a_tick),
+        "{most_in_a_tick} bricks were given colliders in one tick"
     );
 }

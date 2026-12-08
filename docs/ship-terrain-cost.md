@@ -111,6 +111,22 @@ A free 3-voxel cube of stone, 2 km over Cave's planet, costs the server this muc
   the bricks' voxels, then the generator. No brick there is wholly solid (the caves), so none can be left out for being buried. **Not measured:** the client (drawing the crash), crashes onto level terrain or other ships in a server,
   and what many threads generating at once do to the frame rate of a game that is its own server.
 
+- **Only the ground a crashing ship can reach is made at once, 2026-12-08** (`grid_bodies`, `needed_reach`). The ground *needed* (made in the tick, whatever it costs) was all of it within two ticks of travel **every way**, behind the ship
+  too. It is two ticks the way the ship goes and one tick every other way, and never under 32 voxels, so ships under 300 voxels a second are as before; what is wanted and what is kept are as before. A ship that hits what stands
+  cannot be thrown faster than it came; one hit by a faster, heavier one can be.
+
+  | A solid ship at 600 voxels a second, middle of three runs of each, alternated | 3 s of ticks, ms | the worst tick, ms | ticks over 50 ms |
+  |---|---|---|---|
+  | 5x5x5 | 1,103 to 776 | 175 to 76 | 3 to 3 |
+  | 12x6x20 | 1,564 to 1,327 | 178 to 129 | 8 to 7 |
+  | 24x12x48 | 1,247 to 922 | 298 to 134 | 6 to 4 |
+
+  At 50 and 200 nothing changed. The ships ended in the same state in every run, 600 included.
+  **What is left in a bad tick** (the worst, 126 ms, timed in parts): 65 ms the ground's voxel collider taking new voxels one at a time, 32 the generator, 20 reading the bricks' voxels. Removing the ground behind took 20 to 45 ms of
+  some other ticks; spreading it over ticks was tried and left out (the worst ticks did not change).
+  **Tried outside the repository, not built (needs the owner: a patched copy of parry):** parry has no way to put a whole chunk of voxels in at once. A prototype that works out a chunk's neighbour bits from a mask put 1.8 million voxels
+  in in 8 ms where `set_voxel` took 175, with the same state for every voxel. A removal of a whole chunk would be the like for dropping.
+
 ## Not done (options, with what each needs)
 
 1. **The planet is not a second ground unless the ship is near its surface** (biggest of what is left: about 6.6 ms of 8.5 near the planet at 786 m/s). The planet's extent box holds a ship 2 km up, so its

@@ -3012,3 +3012,7 @@ The cut at a first touch is not made at a graze of level terrain (`first_touch.r
 ## Contacts on buried faces of level terrain are left out (2026-12-08, branch `graphics-world-painting`)
 
 The rest of the seam catch (`bodies/buried_faces.rs`; what and why in `docs/decisions/players-and-ships.md`). Reproduced first: 1 to 6 of 1,000 starting places caught at 2, 5 and 12 voxels a second, between two bricks, between two boxes of one brick and down a wall; none since (`tests/seams.rs`). The first form had every brick ask: contacts are then never reused, and a hull of 24 by 12 by 48 at rest and awake went from 0.04 to 0.36 ms a tick, so bricks ask only while something moves near them. Resting bodies and those that slide at 12 cost what they did; one that slides at 1 costs more (that hull 0.40 to 0.68 ms). The three pinned hashes of the physics crate's busy scene moved, and the two of Cave's ship scene (controls in the tests' comments). The first form of the rule let bodies that started deep in the ground fall out of the world; a patch must now also be a sliver under the surface. Eight ways of breaking the code were each caught by a test.
+
+## Only the ground a crashing ship can reach is made at once (2026-12-08, branch `graphics-world-painting`)
+
+`needed_reach` in `grid_bodies`; table and what is left in `docs/ship-terrain-cost.md`. Worst ticks at 600 voxels a second went from 175, 178 and 298 ms to 76, 129 and 134 for three sizes of ship, with the same end states. The new test (`fast_ships.rs`) counted 43 bricks in the worst tick before and 18 after.

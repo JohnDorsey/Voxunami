@@ -55,10 +55,14 @@ pub const PLANET_REACH_BRICKS: i128 = 4096;
 /// within a brick of its bounds, as it first had, stopped the game for a quarter of a second each time it crossed from one brick to the next.)
 const TERRAIN_LOOKAHEAD_VOXELS: f64 = 8.0;
 const TERRAIN_LOOKAHEAD_SECONDS: f64 = 0.25;
-/// The terrain a ship *needs* colliders of now: the bricks its bounds reach in the next two ticks (its speed for a tenth of a second) and two voxels more. These
-/// are always made in the tick, whatever it costs, so that a ship never reaches a brick that has none.
+/// The terrain a ship *needs* colliders of now: the bricks its bounds reach the way it goes in the next two ticks (its speed for a tenth of a second) and two voxels
+/// more, and every other way what it can reach in this tick (see [`needed_reach`]). These are always made in the tick, whatever it costs, so that a ship never reaches
+/// a brick that has none.
 const TERRAIN_NEEDED_VOXELS: f64 = 2.0;
 const TERRAIN_NEEDED_SECONDS: f64 = 0.1;
+const TERRAIN_NEEDED_EVERY_WAY_SECONDS: f64 = 0.05;
+/// The least that is needed every way, however slow the ship: a ship whose two ticks of travel are no more than this needs the cube round it.
+const TERRAIN_NEEDED_EVERY_WAY_VOXELS: f64 = 32.0;
 /// The rest of the lookahead is *wanted*, not needed: it is made nearest first, at most this many bricks a tick. It is a count and not a time, so that what
 /// is simulated is the same on every machine (a brick of natural terrain costs 5 to 25 ms to generate and make colliders of, so this bounds a tick).
 const TERRAIN_WANTED_BRICKS_PER_TICK: usize = 1;
@@ -1134,6 +1138,19 @@ struct Check {
     /// The blocks beside the places where blocks were taken out, since the ship was last known to be whole.
     seeds: BTreeSet<VoxelCoordinate>,
     flood: Connectivity,
+}
+
+/// How far the ground that a ship going at `speed` voxels a second needs at once reaches from its bounds: this far the way it goes, and at most the second number every other
+/// way (past which the way it goes is all that is left; see [`Reach`]). Two ticks of travel ahead; every other way one tick, since a ship that hits what stands cannot be
+/// thrown to a side or back faster than it came in the tick it is in, and in the next the ground is asked for anew. (One hit by a faster, heavier one can be.) A ship under
+/// 300 voxels a second needs the cube of its two ticks, as every ship did.
+fn needed_reach(speed: f64) -> (f64, f64) {
+    let ahead = TERRAIN_NEEDED_VOXELS + TERRAIN_NEEDED_SECONDS * speed;
+    let every_way = (TERRAIN_NEEDED_VOXELS + TERRAIN_NEEDED_EVERY_WAY_SECONDS * speed).clamp(
+        TERRAIN_NEEDED_EVERY_WAY_VOXELS,
+        physics::TERRAIN_EVERY_WAY_VOXELS,
+    );
+    (ahead, every_way)
 }
 
 const FACES: [[i128; 3]; 6] = [
@@ -2855,7 +2872,7 @@ impl Bodies {
             let [vx, vy, vz] = velocity;
             let speed = (vx * vx + vy * vy + vz * vz).sqrt();
             let lookahead = TERRAIN_LOOKAHEAD_VOXELS + TERRAIN_LOOKAHEAD_SECONDS * speed;
-            let needed_margin = TERRAIN_NEEDED_VOXELS + TERRAIN_NEEDED_SECONDS * speed;
+            let (needed_margin, needed_every_way) = needed_reach(speed);
             // (The way it goes, in the axes of the frame. A ship that stands has none: its margins are the cube.)
             let way = if speed > 0.0 {
                 [vx / speed, vy / speed, vz / speed]
@@ -2872,6 +2889,16 @@ impl Bodies {
             let rings = margins.len() - 1;
             margins.push(lookahead + TERRAIN_KEEP_EXTRA_VOXELS);
             let mut needed_by_this_ship: BTreeSet<BrickCoordinate> = BTreeSet::new();
+            // What is needed reaches less far to the sides and back than the rest does, so it is asked for by itself.
+            let needed_now = Reach {
+                margins: &margins[..1],
+                cap: needed_every_way,
+                direction: way,
+            };
+            let _ = visit_bricks_near(body, needed_now, &mut skip, &mut |brick, _| {
+                kept.insert(brick);
+                needed_by_this_ship.insert(brick);
+            });
             let reach = Reach {
                 margins: &margins,
                 cap: physics::TERRAIN_EVERY_WAY_VOXELS,
@@ -2879,9 +2906,6 @@ impl Bodies {
             };
             let reached = visit_bricks_near(body, reach, &mut skip, &mut |brick, margin| {
                 kept.insert(brick);
-                if margin == 0 {
-                    needed_by_this_ship.insert(brick);
-                }
                 // (What is needed is in the first ring of what is wanted, and what is kept and no more is in none.)
                 if rings > 0 && margin <= rings {
                     let ring = margin.max(1);
@@ -3908,6 +3932,27 @@ fn has_blocks(ship: &MovingGrid, block_channel: ChannelIndex, air: u32) -> bool 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ground_needed_at_once_is_two_ticks_ahead_and_a_tick_every_other_way() {
+        let tick = 0.05;
+        for speed in [
+            0.0, 1.0, 50.0, 300.0, 400.0, 600.0, 1_000.0, 2_520.0, 100_000.0,
+        ] {
+            let (ahead, every_way) = super::needed_reach(speed);
+            assert_eq!(ahead, 2.0 + speed * 2.0 * tick, "at {speed}");
+            // Whatever way a ship is thrown in a tick, as far as the reach that is kept every way goes.
+            assert!(
+                every_way >= (2.0 + speed * tick).min(physics::TERRAIN_EVERY_WAY_VOXELS),
+                "at {speed}: only {every_way} every way"
+            );
+            // A slow ship has the cube of what is ahead of it.
+            if speed <= 300.0 {
+                assert!(every_way >= ahead, "at {speed}: {every_way} of {ahead}");
+            }
+            assert!(every_way <= physics::TERRAIN_EVERY_WAY_VOXELS, "at {speed}");
+        }
+    }
+
     use super::*;
 
     fn cube_at(x: i128, y: i128, z: i128, level: u8) -> BrickCube {
