@@ -33,7 +33,7 @@ pub use model::{
 pub use paint::{Painted, paint};
 pub use reader::{Data, ReadError};
 pub use screen::{
-    Fault, Flow, Fraction, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place, Screen,
-    ScreenError, Section, Style, Text, Value, is_name,
+    Fault, Flow, Fraction, MAXIMUM_FIELDS, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place,
+    Screen, ScreenError, Section, Slot, Style, Text, is_name, is_reference,
 };
 pub use wrap::{NO_BREAK_SPACE, wrap_text};

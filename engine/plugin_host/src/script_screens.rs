@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use protocol::{ClientId, PlayerKey};
 use script_host::{ErrorKind, KeptValue, ScriptError};
-use ui::{Data, Screen, Value};
+use ui::{Data, Screen};
 
 use crate::forms::{FormId, Forms};
 use crate::scripts::Owner;
@@ -28,6 +28,10 @@ pub(crate) const FUNCTIONS: [&str; 7] = [SHOW, SET, REPLACE, CLOSE, IS_OPEN, ALL
 /// The most values one screen may hold, and the most actions it may be wired for.
 pub(crate) const MAXIMUM_VALUES: usize = 64;
 pub(crate) const MAXIMUM_ACTIONS: usize = 64;
+/// The most things all the values of one screen may be made of (a list and each of its items count), and how deep one
+/// value may be: what the server holds for a screen is bounded by these and by the length of a text.
+const MAXIMUM_VALUE_THINGS: usize = 1000;
+const MAXIMUM_VALUE_DEPTH: usize = 8;
 /// How deep, and of how many things, the data of a screen may be: more than any screen within its limits needs.
 const MAXIMUM_DATA_DEPTH: usize = 24;
 const MAXIMUM_DATA_THINGS: usize = 5000;
@@ -61,6 +65,88 @@ fn too_many_values() -> ScriptError {
     )
 }
 
+/// Refuses values that are made of more than a screen may hold.
+fn check_size(values: &BTreeMap<String, Data>) -> Result<(), ScriptError> {
+    fn things(data: &Data) -> usize {
+        1 + match data {
+            Data::List(items) => items.iter().map(things).sum(),
+            Data::Map(entries) => entries.iter().map(|(_, value)| things(value)).sum(),
+            _ => 0,
+        }
+    }
+    if values.values().map(things).sum::<usize>() > MAXIMUM_VALUE_THINGS {
+        return Err(wrong(
+            ErrorKind::Value,
+            format!(
+                "the values of a screen are made of at most {MAXIMUM_VALUE_THINGS} things, a list and each thing in it among them"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// One value a script gave, as plain data.
+fn value_data(
+    name: &str,
+    value: &KeptValue,
+    depth: usize,
+    left: &mut usize,
+) -> Result<Data, ScriptError> {
+    // (stops the walk early: a value may hold the same list many times over, and be far larger than it looks)
+    if depth > MAXIMUM_VALUE_DEPTH || *left == 0 {
+        return Err(wrong(
+            ErrorKind::Value,
+            format!("the value {name:?} is nested too deeply or has too much in it"),
+        ));
+    }
+    *left -= 1;
+    let text = |text: &str| {
+        if text.chars().count() > ui::MAXIMUM_TEXT_CHARACTERS {
+            return Err(wrong(
+                ErrorKind::Value,
+                format!(
+                    "the value {name:?} is longer than {} letters",
+                    ui::MAXIMUM_TEXT_CHARACTERS
+                ),
+            ));
+        }
+        Ok(text.to_owned())
+    };
+    let odd = || {
+        wrong(
+            ErrorKind::Type,
+            format!(
+                "the value {name:?} is a text, a number, True, False or None, or a list or dictionary of these"
+            ),
+        )
+    };
+    Ok(match value {
+        KeptValue::None => Data::Nothing,
+        KeptValue::Boolean(truth) => Data::Truth(*truth),
+        KeptValue::Integer(number) => Data::Integer(*number),
+        KeptValue::Float(bits) => Data::Float(f64::from_bits(*bits)),
+        KeptValue::Text(given) => Data::Text(text(given)?),
+        KeptValue::List(items) | KeptValue::Tuple(items) => Data::List(
+            items
+                .iter()
+                .map(|item| value_data(name, item, depth + 1, left))
+                .collect::<Result<_, _>>()?,
+        ),
+        KeptValue::Dictionary(entries) => Data::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let KeptValue::Text(key) = key else {
+                        return Err(odd());
+                    };
+                    Ok((text(key)?, value_data(name, value, depth + 1, left)?))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        _ => return Err(odd()),
+    })
+}
+
 /// A screen a script has up.
 #[derive(Clone, Debug)]
 pub(crate) struct ScriptScreen {
@@ -69,7 +155,7 @@ pub(crate) struct ScriptScreen {
     pub(crate) viewer: PlayerKey,
     /// The screen as it was written, with its values not yet put in.
     pub(crate) template: Screen,
-    pub(crate) values: BTreeMap<String, Value>,
+    pub(crate) values: BTreeMap<String, Data>,
     /// The names that may be set: those the screen asked for and those it was given.
     named: BTreeSet<String>,
     /// What each action does. Fixed when the screen is shown.
@@ -80,9 +166,10 @@ impl ScriptScreen {
     pub(crate) fn new(
         (owner, client, viewer): (Owner, ClientId, PlayerKey),
         template: Screen,
-        values: BTreeMap<String, Value>,
+        values: BTreeMap<String, Data>,
         actions: BTreeMap<String, Bound>,
     ) -> Result<Self, ScriptError> {
+        check_size(&values)?;
         let named: BTreeSet<String> = template
             .wanted_values()
             .into_iter()
@@ -131,8 +218,8 @@ impl ScriptScreen {
     /// The values after these are set, if each is a name the screen knows.
     pub(crate) fn with_set(
         &self,
-        values: BTreeMap<String, Value>,
-    ) -> Result<BTreeMap<String, Value>, ScriptError> {
+        values: BTreeMap<String, Data>,
+    ) -> Result<BTreeMap<String, Data>, ScriptError> {
         if let Some(unknown) = values.keys().find(|name| !self.named.contains(*name)) {
             return Err(wrong(
                 ErrorKind::Value,
@@ -141,6 +228,7 @@ impl ScriptScreen {
         }
         let mut now = self.values.clone();
         now.extend(values);
+        check_size(&now)?;
         Ok(now)
     }
 
@@ -240,7 +328,7 @@ pub(crate) fn screen(value: &KeptValue) -> Result<Screen, ScriptError> {
 }
 
 /// The values a script gave by name.
-pub(crate) fn values(value: &KeptValue) -> Result<BTreeMap<String, Value>, ScriptError> {
+pub(crate) fn values(value: &KeptValue) -> Result<BTreeMap<String, Data>, ScriptError> {
     let KeptValue::Dictionary(entries) = value else {
         return Err(wrong(
             ErrorKind::Type,
@@ -250,6 +338,7 @@ pub(crate) fn values(value: &KeptValue) -> Result<BTreeMap<String, Value>, Scrip
     if entries.len() > MAXIMUM_VALUES {
         return Err(too_many_values());
     }
+    let mut left = MAXIMUM_VALUE_THINGS;
     entries
         .iter()
         .map(|(name, value)| {
@@ -262,28 +351,7 @@ pub(crate) fn values(value: &KeptValue) -> Result<BTreeMap<String, Value>, Scrip
                     format!("a name is letters, digits and _: not {name:?}"),
                 ));
             }
-            let value = match value {
-                KeptValue::Text(text) if text.chars().count() > ui::MAXIMUM_TEXT_CHARACTERS => {
-                    return Err(wrong(
-                        ErrorKind::Value,
-                        format!(
-                            "the value {name:?} is longer than {} letters",
-                            ui::MAXIMUM_TEXT_CHARACTERS
-                        ),
-                    ));
-                }
-                KeptValue::Text(text) => Value::Text(text.clone()),
-                KeptValue::Integer(number) => Value::Integer(*number),
-                KeptValue::Float(bits) => Value::Float(f64::from_bits(*bits)),
-                KeptValue::Boolean(truth) => Value::Truth(*truth),
-                _ => {
-                    return Err(wrong(
-                        ErrorKind::Type,
-                        format!("the value {name:?} is a text, a number or True or False"),
-                    ));
-                }
-            };
-            Ok((name.clone(), value))
+            Ok((name.clone(), value_data(name, value, 1, &mut left)?))
         })
         .collect()
 }

@@ -141,3 +141,12 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 ## 10. What this draft rests on
 
 **Read in the code (2026-12-08):** Cave's hotbar and inventory are built by client plugins (`games/voxunami_cave/src/client.rs`); the flight readout reaches the client as lines of text; packs are read by the server only and reach clients in the content package; the five looks are fixed in `engine/ui/src/screen.rs`; letters are drawn as rectangles; identifiers cannot hold dots, so `name.field` is unambiguous. **Not checked:** that step 3 can match today's pixels; what filling screens every frame costs; how large a package with interface pictures gets (a frame holds at most 16 MiB, and block pictures already travel in it).
+
+## 11. As built
+
+**Step 1 (2026-12-08):** `each` (with `list`, `as`, `children`, `empty`), `if`, `unless` and values with fields, in the `ui` crate; scripts' trees have them too, and a script's values may be lists and dictionaries. Choices made while building:
+- The parts a repeat makes lose their `name`s (two rows would share one), and a repeat counts as a level of nesting.
+- A value that is missing, or a field that is, is an error; a value or field that **is** none shows nothing (a count of none is no count, a condition of none is false).
+- The values of one screen are made of at most 1000 things (a list and each thing in it among them), 8 deep, so that what the server holds is bounded. **[my numbers]**
+- A screen whose own condition fails is filled with nothing and takes no input.
+- **Checked:** a property test fills repeats of up to 300 rows and the screen is within the limits every time, and what follows the rows is still there.

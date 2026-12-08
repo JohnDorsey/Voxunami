@@ -7,7 +7,7 @@ use namespaced_id::NamespacedId;
 use proptest::prelude::*;
 use ui::{
     Anchor, Color, Data, Direction, Fault, Flow, Fraction, Node, Part, PartKind, Place, Screen,
-    ScreenError, Section, Style, Text, Value,
+    ScreenError, Section, Slot, Style, Text,
 };
 
 fn id(text: &str) -> NamespacedId {
@@ -77,9 +77,9 @@ fn everything() -> Screen {
                 }
                 .into(),
                 PartKind::Swatch {
-                    block: id("pack:stone"),
-                    count: Some(64),
-                    selected: true,
+                    block: Slot::Given(id("pack:stone")),
+                    count: Some(Slot::Given(64)),
+                    selected: Slot::Given(true),
                 }
                 .into(),
                 PartKind::Space(12).into(),
@@ -91,6 +91,7 @@ fn everything() -> Screen {
                 .into(),
             ],
         },
+        ..Screen::default()
     }
 }
 
@@ -241,12 +242,12 @@ fn values_are_put_where_they_are_asked_for_as_a_script_prints_them() {
         template.wanted_values().into_iter().collect::<Vec<_>>(),
         ["count", "full", "rate", "ready", "who"]
     );
-    let mut values: BTreeMap<String, Value> = [
-        ("who", Value::Text("Alex".to_owned())),
-        ("count", Value::Integer(5)),
-        ("ready", Value::Truth(true)),
-        ("rate", Value::Float(2.0)),
-        ("full", Value::Float(0.25)),
+    let mut values: BTreeMap<String, Data> = [
+        ("who", Data::Text("Alex".to_owned())),
+        ("count", Data::Integer(5)),
+        ("ready", Data::Truth(true)),
+        ("rate", Data::Float(2.0)),
+        ("full", Data::Float(0.25)),
     ]
     .map(|(name, value)| (name.to_owned(), value))
     .into();
@@ -262,16 +263,16 @@ fn values_are_put_where_they_are_asked_for_as_a_script_prints_them() {
         Node::Bar { permille: 250, .. }
     ));
     assert_eq!(decoded(&encoded(&filled)), Ok(filled));
-    let wrong = |values: &BTreeMap<String, Value>| template.filled(values).unwrap_err().to_string();
-    values.insert("full".to_owned(), Value::Float(1.5));
+    let wrong = |values: &BTreeMap<String, Data>| template.filled(values).unwrap_err().to_string();
+    values.insert("full".to_owned(), Data::Float(1.5));
     assert_eq!(
         wrong(&values),
         "children[1]: the value \"full\" fills a bar, so it is a number from 0 to 1"
     );
-    values.insert("full".to_owned(), Value::Float(f64::NAN));
+    values.insert("full".to_owned(), Data::Float(f64::NAN));
     assert!(wrong(&values).contains("from 0 to 1"));
-    values.insert("full".to_owned(), Value::Integer(1));
-    values.insert("who".to_owned(), Value::Text("a".repeat(81)));
+    values.insert("full".to_owned(), Data::Integer(1));
+    values.insert("who".to_owned(), Data::Text("a".repeat(81)));
     assert_eq!(
         wrong(&values),
         "title: the value \"who\" is longer than 80 letters"
@@ -360,9 +361,9 @@ fn arbitrary_part() -> impl Strategy<Value = Part> {
             }
         }),
         (any::<Option<u32>>(), any::<bool>()).prop_map(|(count, selected)| PartKind::Swatch {
-            block: id("pack:stone"),
-            count,
-            selected,
+            block: Slot::Given(id("pack:stone")),
+            count: count.map(Slot::Given),
+            selected: Slot::Given(selected),
         }),
         (0..=64u16).prop_map(PartKind::Space),
     ]
@@ -401,6 +402,7 @@ fn arbitrary_screen() -> impl Strategy<Value = Screen> {
                 children,
                 ..Section::default()
             },
+            ..Screen::default()
         })
 }
 
@@ -579,7 +581,7 @@ fn what_is_wrong_is_refused_saying_where() {
         ),
         (
             part("screen", &[("titel", text("x"))]),
-            "a screen has no \"titel\" (it has type, name, title, children, place, direction, style, takes_input)",
+            "a screen has no \"titel\" (it has type, name, title, children, place, direction, style, takes_input, if, unless)",
         ),
         (
             part("screen", &[("place", text("left"))]),
@@ -595,7 +597,7 @@ fn what_is_wrong_is_refused_saying_where() {
     for (child, why) in [
         (
             part("button", &[("txt", text("x")), ("action", text("a"))]),
-            "children[1]: a button has no \"txt\" (it has type, name, text, action)",
+            "children[1]: a button has no \"txt\" (it has type, name, text, action, if, unless)",
         ),
         (
             part("button", &[("text", text("x"))]),
@@ -608,7 +610,7 @@ fn what_is_wrong_is_refused_saying_where() {
         ),
         (
             part("lable", &[]),
-            "children[1]: \"lable\" is not one of panel, label, button, bar, swatch, space",
+            "children[1]: \"lable\" is not one of panel, label, button, bar, swatch, space, each",
         ),
         (
             part("screen", &[]),
@@ -703,10 +705,10 @@ proptest! {
     ) {
         if let Ok(screen) = Screen::read(&of(children)) {
             screen.check().unwrap();
-            let values: BTreeMap<String, Value> = screen
+            let values: BTreeMap<String, Data> = screen
                 .wanted_values()
                 .into_iter()
-                .map(|name| (name, Value::Integer(1)))
+                .map(|name| (name, Data::Integer(1)))
                 .collect();
             let filled = screen.filled(&values).unwrap();
             prop_assert_eq!(decoded(&encoded(&filled)), Ok(filled));

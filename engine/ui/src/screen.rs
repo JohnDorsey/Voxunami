@@ -2,8 +2,9 @@
 //! It names its looks, its blocks and what its buttons ask for, where an [`Ui`] has colours and numbers: the client turns a
 //! screen into an [`Ui`] to lay it out ([`Screen::drawn`]).
 //!
-//! A screen that was written may ask for *values* (`{"value": "visits"}`), which whoever holds it fills in
-//! ([`Screen::filled`]); only a filled screen is sent.
+//! A screen that was written may ask for *values* (`{"value": "visits"}`, or `{"value": "ship.name"}` for a field of
+//! one), repeat parts for each item of a list ([`PartKind::Each`]) and show a part only if a value says so
+//! ([`PartKind::When`]). Whoever holds it fills all of that in ([`Screen::filled`]); only a filled screen is sent.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,11 +14,21 @@ use crate::model::{
     Anchor, Color, Direction, MAXIMUM_BAR_CELLS, MAXIMUM_DEPTH, MAXIMUM_NODES, MAXIMUM_SPACE,
     MAXIMUM_TEXT_CHARACTERS, Node, Panel, Ui,
 };
+use crate::reader::{Data, keyed_text};
 
 /// How many letters the name of a part, an action or a value may have.
 pub const MAXIMUM_NAME: usize = 32;
 /// How many things a keyed text may be given to put into itself.
 pub const MAXIMUM_PARAMETERS: usize = 8;
+/// How many names a value may have with its dots: the value and the fields reached through it.
+pub const MAXIMUM_FIELDS: usize = 4;
+
+/// Something a written screen gives outright, or asks a value for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Slot<T> {
+    Given(T),
+    Value(String),
+}
 
 /// A look, by name. What each is drawn with is the client's (and later a pack's) to say.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,12 +252,26 @@ pub enum PartKind {
     },
     /// A block as an item's icon, with how many there are if that is worth saying, and whether it is the one chosen.
     Swatch {
-        block: NamespacedId,
-        count: Option<u32>,
-        selected: bool,
+        block: Slot<NamespacedId>,
+        count: Option<Slot<u32>>,
+        selected: Slot<bool>,
     },
     /// Empty room, this many pixels along the way the section flows.
     Space(u16),
+    /// `children` once for every item of the list the value `list` holds, each item called `item` while they are filled
+    /// in; `empty` if there is none. The parts take their places in the section the repeat is in.
+    Each {
+        list: String,
+        item: String,
+        children: Vec<Part>,
+        empty: Vec<Part>,
+    },
+    /// The part, if the value is `wanted` (`if` wants true, `unless` false).
+    When {
+        value: String,
+        wanted: bool,
+        part: Box<Part>,
+    },
 }
 
 /// A whole screen.
@@ -256,41 +281,11 @@ pub struct Screen {
     pub place: Place,
     /// Whether it asks for the player's input though it has no button.
     pub takes_input: bool,
+    /// It shows only if this value is true.
+    pub shown_if: Option<String>,
+    /// It does not show if this value is true.
+    pub shown_unless: Option<String>,
     pub root: Section,
-}
-
-/// What may be put where a screen asks for a value.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    Text(String),
-    Integer(i64),
-    Float(f64),
-    Truth(bool),
-}
-
-impl Value {
-    /// The value as a script would print it.
-    fn shown(&self) -> String {
-        match self {
-            Self::Text(text) => text.clone(),
-            Self::Integer(number) => number.to_string(),
-            // (the form of `{:?}` keeps the `.0` of a whole number with a fraction)
-            Self::Float(number) => format!("{number:?}"),
-            Self::Truth(true) => "True".to_owned(),
-            Self::Truth(false) => "False".to_owned(),
-        }
-    }
-
-    fn permille(&self) -> Option<u16> {
-        let fraction = match self {
-            Self::Integer(number) => *number as f64,
-            Self::Float(number) => *number,
-            Self::Text(_) | Self::Truth(_) => return None,
-        };
-        (0.0..=1.0)
-            .contains(&fraction)
-            .then(|| (fraction * 1000.0).round() as u16)
-    }
 }
 
 /// Why a screen is refused. Each is said with where, by [`ScreenError`].
@@ -324,6 +319,22 @@ pub enum Fault {
     ValueTooLong(String),
     #[error("the value {0:?} fills a bar, so it is a number from 0 to 1")]
     NotAFraction(String),
+    #[error("a value is a name, or a name and its fields with dots between: not {0:?}")]
+    BadReference(String),
+    #[error("a button cannot be repeated yet: a press could not say which")]
+    ButtonRepeated,
+    #[error("the value {0:?} has no such field")]
+    NoField(String),
+    #[error("the value {0:?} is not a list")]
+    NotAList(String),
+    #[error("the value {0:?} is not True or False")]
+    NotATruth(String),
+    #[error("the value {0:?} is not a block like pack:name")]
+    NotABlock(String),
+    #[error("the value {0:?} is not a count")]
+    NotACount(String),
+    #[error("the value {0:?} cannot be shown as a text")]
+    NotShowable(String),
 }
 
 /// A fault and where it is: `children[1].text`, empty for the screen itself.
@@ -366,12 +377,37 @@ fn check_name(path: &str, name: &str) -> Result<(), ScreenError> {
     }
 }
 
+/// Whether a text says which value: a name, or an identifier like `pack:name` for a value the player's own window knows,
+/// and after it any fields to reach into, with dots between.
+pub fn is_reference(text: &str) -> bool {
+    let mut names = text.split('.');
+    let head = names.next().unwrap_or_default();
+    (is_name(head) || head.parse::<NamespacedId>().is_ok())
+        && names.clone().count() < MAXIMUM_FIELDS
+        && names.all(is_name)
+}
+
+fn check_reference(path: &str, reference: &str) -> Result<(), ScreenError> {
+    if is_reference(reference) {
+        Ok(())
+    } else if reference.contains(['.', ':']) {
+        Err(fault(path, Fault::BadReference(reference.to_owned())))
+    } else {
+        Err(fault(path, Fault::BadName(reference.to_owned())))
+    }
+}
+
+/// The value a reference begins with, before any fields.
+fn head(reference: &str) -> &str {
+    reference.split('.').next().unwrap_or_default()
+}
+
 fn check_text(path: &str, text: &Text) -> Result<(), ScreenError> {
     let too_long = |text: &str| text.chars().count() > MAXIMUM_TEXT_CHARACTERS;
     match text {
         Text::Plain(text) if too_long(text) => Err(fault(path, Fault::TextTooLong)),
         Text::Plain(_) => Ok(()),
-        Text::Value(name) => check_name(path, name),
+        Text::Value(name) => check_reference(path, name),
         Text::Keyed { fallback, with, .. } => {
             if too_long(fallback) {
                 return Err(fault(path, Fault::TextTooLong));
@@ -408,157 +444,506 @@ impl Checking {
         }
     }
 
-    fn section(&mut self, path: &str, section: &Section, depth: usize) -> Result<(), ScreenError> {
+    fn section(
+        &mut self,
+        path: &str,
+        section: &Section,
+        depth: usize,
+        repeated: bool,
+    ) -> Result<(), ScreenError> {
         if depth > MAXIMUM_DEPTH {
             return Err(fault(path, Fault::TooDeep));
         }
         if let Some(title) = &section.title {
             check_text(&under(path, "title"), title)?;
         }
-        for (index, part) in section.children.iter().enumerate() {
-            let path = under(path, &format!("children[{index}]"));
-            self.parts += 1;
-            if self.parts > MAXIMUM_NODES {
-                return Err(fault(&path, Fault::TooManyParts));
-            }
-            if let Some(name) = &part.name {
-                self.name(&path, name)?;
-            }
-            match &part.kind {
-                PartKind::Panel(inner) => self.section(&path, inner, depth + 1)?,
-                PartKind::Label { text, .. } => check_text(&under(&path, "text"), text)?,
-                PartKind::Button { text, action } => {
-                    check_text(&under(&path, "text"), text)?;
-                    check_name(&under(&path, "action"), action)?;
-                    if !self.actions.insert(action.clone()) {
-                        return Err(fault(&path, Fault::ActionTwice(action.clone())));
-                    }
+        self.parts_of(path, "children", &section.children, depth, repeated)
+    }
+
+    fn parts_of(
+        &mut self,
+        path: &str,
+        list: &str,
+        parts: &[Part],
+        depth: usize,
+        repeated: bool,
+    ) -> Result<(), ScreenError> {
+        for (index, part) in parts.iter().enumerate() {
+            let path = under(path, &format!("{list}[{index}]"));
+            self.part(&path, part, depth, repeated)?;
+        }
+        Ok(())
+    }
+
+    fn part(
+        &mut self,
+        path: &str,
+        part: &Part,
+        depth: usize,
+        repeated: bool,
+    ) -> Result<(), ScreenError> {
+        // (a condition is a thing said about a part, not a part more; the conditions of one part are at most two)
+        if let PartKind::When {
+            value,
+            wanted,
+            part: inner,
+        } = &part.kind
+        {
+            check_reference(&under(path, if *wanted { "if" } else { "unless" }), value)?;
+            return self.part(path, inner, depth, repeated);
+        }
+        self.parts += 1;
+        if self.parts > MAXIMUM_NODES {
+            return Err(fault(path, Fault::TooManyParts));
+        }
+        if let Some(name) = &part.name {
+            self.name(path, name)?;
+        }
+        match &part.kind {
+            PartKind::Panel(inner) => self.section(path, inner, depth + 1, repeated)?,
+            PartKind::Label { text, .. } => check_text(&under(path, "text"), text)?,
+            PartKind::Button { text, action } => {
+                if repeated {
+                    return Err(fault(path, Fault::ButtonRepeated));
                 }
-                PartKind::Bar {
-                    fraction, width, ..
-                } => {
-                    match fraction {
-                        Fraction::Permille(permille) if *permille > 1000 => {
-                            return Err(fault(&path, Fault::BarOverfull));
-                        }
-                        Fraction::Permille(_) => {}
-                        Fraction::Value(name) => check_name(&path, name)?,
-                    }
-                    if *width > MAXIMUM_BAR_CELLS {
-                        return Err(fault(&path, Fault::BarTooWide));
-                    }
-                }
-                PartKind::Swatch { .. } => {}
-                PartKind::Space(size) => {
-                    if *size > MAXIMUM_SPACE {
-                        return Err(fault(&path, Fault::SpaceTooBig));
-                    }
+                check_text(&under(path, "text"), text)?;
+                check_name(&under(path, "action"), action)?;
+                if !self.actions.insert(action.clone()) {
+                    return Err(fault(path, Fault::ActionTwice(action.clone())));
                 }
             }
+            PartKind::Bar {
+                fraction, width, ..
+            } => {
+                match fraction {
+                    Fraction::Permille(permille) if *permille > 1000 => {
+                        return Err(fault(path, Fault::BarOverfull));
+                    }
+                    Fraction::Permille(_) => {}
+                    Fraction::Value(name) => check_reference(path, name)?,
+                }
+                if *width > MAXIMUM_BAR_CELLS {
+                    return Err(fault(path, Fault::BarTooWide));
+                }
+            }
+            PartKind::Swatch {
+                block,
+                count,
+                selected,
+            } => {
+                if let Slot::Value(name) = block {
+                    check_reference(&under(path, "block"), name)?;
+                }
+                if let Some(Slot::Value(name)) = count {
+                    check_reference(&under(path, "count"), name)?;
+                }
+                if let Slot::Value(name) = selected {
+                    check_reference(&under(path, "selected"), name)?;
+                }
+            }
+            PartKind::Space(size) => {
+                if *size > MAXIMUM_SPACE {
+                    return Err(fault(path, Fault::SpaceTooBig));
+                }
+            }
+            PartKind::Each {
+                list,
+                item,
+                children,
+                empty,
+            } => {
+                check_reference(&under(path, "list"), list)?;
+                check_name(&under(path, "as"), item)?;
+                if depth >= MAXIMUM_DEPTH {
+                    return Err(fault(path, Fault::TooDeep));
+                }
+                self.parts_of(path, "children", children, depth + 1, true)?;
+                self.parts_of(path, "empty", empty, depth + 1, repeated)?;
+            }
+            PartKind::When { .. } => unreachable!("looked at above"),
         }
         Ok(())
     }
 }
 
-/// Calls `visit` with every section from this one down, itself first.
-fn each_section<'screen>(section: &'screen Section, visit: &mut impl FnMut(&'screen Section)) {
-    visit(section);
+/// Calls `visit` with every part from this section down, in the order they are written, conditions and repeats included.
+fn each_part<'screen>(section: &'screen Section, visit: &mut impl FnMut(&'screen Part)) {
+    fn walk<'screen>(part: &'screen Part, visit: &mut impl FnMut(&'screen Part)) {
+        visit(part);
+        match &part.kind {
+            PartKind::Panel(inner) => each_part(inner, visit),
+            PartKind::When { part, .. } => walk(part, visit),
+            PartKind::Each {
+                children, empty, ..
+            } => {
+                for part in children.iter().chain(empty) {
+                    walk(part, visit);
+                }
+            }
+            _ => {}
+        }
+    }
     for part in &section.children {
-        if let PartKind::Panel(inner) = &part.kind {
-            each_section(inner, visit);
+        walk(part, visit);
+    }
+}
+
+/// The names of the values a written screen asks of whoever fills it in: not the items its repeats name themselves.
+#[derive(Default)]
+struct Wanted<'screen> {
+    items: Vec<&'screen str>,
+    values: BTreeSet<String>,
+}
+
+impl<'screen> Wanted<'screen> {
+    fn reference(&mut self, reference: &str) {
+        let head = head(reference);
+        if !self.items.contains(&head) {
+            self.values.insert(head.to_owned());
+        }
+    }
+
+    fn text(&mut self, text: &Text) {
+        match text {
+            Text::Plain(_) => {}
+            Text::Value(name) => self.reference(name),
+            Text::Keyed { with, .. } => {
+                for inner in with.values() {
+                    self.text(inner);
+                }
+            }
+        }
+    }
+
+    fn section(&mut self, section: &'screen Section) {
+        if let Some(title) = &section.title {
+            self.text(title);
+        }
+        for part in &section.children {
+            self.part(part);
+        }
+    }
+
+    fn part(&mut self, part: &'screen Part) {
+        match &part.kind {
+            PartKind::Panel(inner) => self.section(inner),
+            PartKind::Label { text, .. } | PartKind::Button { text, .. } => self.text(text),
+            PartKind::Bar { fraction, .. } => {
+                if let Fraction::Value(name) = fraction {
+                    self.reference(name);
+                }
+            }
+            PartKind::Swatch {
+                block,
+                count,
+                selected,
+            } => {
+                if let Slot::Value(name) = block {
+                    self.reference(name);
+                }
+                if let Some(Slot::Value(name)) = count {
+                    self.reference(name);
+                }
+                if let Slot::Value(name) = selected {
+                    self.reference(name);
+                }
+            }
+            PartKind::Space(_) => {}
+            PartKind::Each {
+                list,
+                item,
+                children,
+                empty,
+            } => {
+                self.reference(list);
+                self.items.push(item);
+                for part in children {
+                    self.part(part);
+                }
+                self.items.pop();
+                for part in empty {
+                    self.part(part);
+                }
+            }
+            PartKind::When { value, part, .. } => {
+                self.reference(value);
+                self.part(part);
+            }
         }
     }
 }
 
-fn fill_text(
-    path: &str,
-    text: &Text,
-    values: &BTreeMap<String, Value>,
-) -> Result<Text, ScreenError> {
-    Ok(match text {
-        Text::Plain(_) => text.clone(),
-        Text::Value(name) => {
-            let value = values
-                .get(name)
-                .ok_or_else(|| fault(path, Fault::NoValue(name.clone())))?;
-            let shown = value.shown();
-            if shown.chars().count() > MAXIMUM_TEXT_CHARACTERS {
-                return Err(fault(path, Fault::ValueTooLong(name.clone())));
-            }
-            Text::Plain(shown)
-        }
-        Text::Keyed {
-            key,
-            fallback,
-            with,
-        } => Text::Keyed {
-            key: key.clone(),
-            fallback: fallback.clone(),
-            with: with
-                .iter()
-                .map(|(name, inner)| Ok((name.clone(), fill_text(path, inner, values)?)))
-                .collect::<Result<_, ScreenError>>()?,
-        },
-    })
+/// Fills a written screen in.
+struct Filling<'a> {
+    values: &'a BTreeMap<String, Data>,
+    /// The items of the repeats being filled in, the innermost last.
+    items: Vec<(&'a str, &'a Data)>,
+    /// The parts made so far.
+    parts: usize,
+    /// The parts the screen was written with: room that rows of a repeat leave for what comes after them.
+    reserved: usize,
 }
 
-fn fill_section(
-    path: &str,
-    section: &Section,
-    values: &BTreeMap<String, Value>,
-) -> Result<Section, ScreenError> {
-    let title = section
-        .title
-        .as_ref()
-        .map(|title| fill_text(&under(path, "title"), title, values))
-        .transpose()?;
-    let children = section
-        .children
-        .iter()
-        .enumerate()
-        .map(|(index, part)| {
-            let path = under(path, &format!("children[{index}]"));
-            let kind = match &part.kind {
-                PartKind::Panel(inner) => PartKind::Panel(fill_section(&path, inner, values)?),
-                PartKind::Label { text, style } => PartKind::Label {
-                    text: fill_text(&under(&path, "text"), text, values)?,
-                    style: *style,
-                },
-                PartKind::Button { text, action } => PartKind::Button {
-                    text: fill_text(&under(&path, "text"), text, values)?,
-                    action: action.clone(),
-                },
-                PartKind::Bar {
-                    fraction: Fraction::Value(name),
-                    width,
-                    style,
-                } => {
-                    let value = values
-                        .get(name)
-                        .ok_or_else(|| fault(&path, Fault::NoValue(name.clone())))?;
-                    let permille = value
-                        .permille()
-                        .ok_or_else(|| fault(&path, Fault::NotAFraction(name.clone())))?;
-                    PartKind::Bar {
-                        fraction: Fraction::Permille(permille),
-                        width: *width,
-                        style: *style,
+const NOTHING: Data = Data::Nothing;
+
+impl<'a> Filling<'a> {
+    fn value(&self, path: &str, reference: &str) -> Result<&'a Data, ScreenError> {
+        let mut names = reference.split('.');
+        let head = names.next().unwrap_or_default();
+        let mut found = self
+            .items
+            .iter()
+            .rev()
+            .find(|(name, _)| *name == head)
+            .map(|(_, item)| *item)
+            .or_else(|| self.values.get(head))
+            .ok_or_else(|| fault(path, Fault::NoValue(head.to_owned())))?;
+        for field in names {
+            found = match found {
+                // what is none has no fields to miss
+                Data::Nothing => return Ok(&NOTHING),
+                Data::Map(entries) => entries.iter().find(|(key, _)| key == field).map(|(_, v)| v),
+                _ => None,
+            }
+            .ok_or_else(|| fault(path, Fault::NoField(reference.to_owned())))?;
+        }
+        Ok(found)
+    }
+
+    fn truth(&self, path: &str, reference: &str) -> Result<bool, ScreenError> {
+        match self.value(path, reference)? {
+            Data::Truth(truth) => Ok(*truth),
+            Data::Nothing => Ok(false),
+            _ => Err(fault(path, Fault::NotATruth(reference.to_owned()))),
+        }
+    }
+
+    fn text(&self, path: &str, text: &Text) -> Result<Text, ScreenError> {
+        Ok(match text {
+            Text::Plain(_) => text.clone(),
+            Text::Value(reference) => {
+                let shown = match self.value(path, reference)? {
+                    Data::Nothing => String::new(),
+                    Data::Text(text) => text.clone(),
+                    Data::Integer(number) => number.to_string(),
+                    // (the form of `{:?}` keeps the `.0` of a whole number with a fraction)
+                    Data::Float(number) => format!("{number:?}"),
+                    Data::Truth(true) => "True".to_owned(),
+                    Data::Truth(false) => "False".to_owned(),
+                    data => {
+                        return keyed_text(data)
+                            .filter(|text| check_text(path, text).is_ok())
+                            .ok_or_else(|| fault(path, Fault::NotShowable(reference.clone())));
                     }
+                };
+                if shown.chars().count() > MAXIMUM_TEXT_CHARACTERS {
+                    return Err(fault(path, Fault::ValueTooLong(reference.clone())));
                 }
-                other => other.clone(),
-            };
-            Ok(Part {
-                name: part.name.clone(),
-                kind,
-            })
+                Text::Plain(shown)
+            }
+            Text::Keyed {
+                key,
+                fallback,
+                with,
+            } => Text::Keyed {
+                key: key.clone(),
+                fallback: fallback.clone(),
+                with: with
+                    .iter()
+                    .map(|(name, inner)| {
+                        let filled = self.text(path, inner)?;
+                        if matches!(filled, Text::Keyed { .. }) {
+                            return Err(fault(path, Fault::KeyedInKeyed));
+                        }
+                        Ok((name.clone(), filled))
+                    })
+                    .collect::<Result<_, ScreenError>>()?,
+            },
         })
-        .collect::<Result<Vec<_>, ScreenError>>()?;
-    Ok(Section {
-        title,
-        direction: section.direction,
-        style: section.style,
-        children,
-    })
+    }
+
+    fn section(
+        &mut self,
+        path: &str,
+        section: &'a Section,
+        repeated: bool,
+    ) -> Result<Section, ScreenError> {
+        let title = section
+            .title
+            .as_ref()
+            .map(|title| self.text(&under(path, "title"), title))
+            .transpose()?;
+        let mut children = Vec::new();
+        self.parts_of(path, "children", &section.children, repeated, &mut children)?;
+        Ok(Section {
+            title,
+            direction: section.direction,
+            style: section.style,
+            children,
+        })
+    }
+
+    fn parts_of(
+        &mut self,
+        path: &str,
+        list: &str,
+        parts: &'a [Part],
+        repeated: bool,
+        made: &mut Vec<Part>,
+    ) -> Result<(), ScreenError> {
+        for (index, part) in parts.iter().enumerate() {
+            let path = under(path, &format!("{list}[{index}]"));
+            self.part(&path, part, repeated, made)?;
+        }
+        Ok(())
+    }
+
+    /// Adds what one written part comes to: nothing, itself filled in, or the rows of a repeat.
+    fn part(
+        &mut self,
+        path: &str,
+        part: &'a Part,
+        repeated: bool,
+        made: &mut Vec<Part>,
+    ) -> Result<(), ScreenError> {
+        let kind = match &part.kind {
+            PartKind::When {
+                value,
+                wanted,
+                part: inner,
+            } => {
+                let key = if *wanted { "if" } else { "unless" };
+                if self.truth(&under(path, key), value)? == *wanted {
+                    self.part(path, inner, repeated, made)?;
+                }
+                return Ok(());
+            }
+            PartKind::Each {
+                list,
+                item,
+                children,
+                empty,
+            } => {
+                let items: &'a [Data] = match self.value(&under(path, "list"), list)? {
+                    Data::List(items) => items,
+                    Data::Nothing => &[],
+                    _ => return Err(fault(&under(path, "list"), Fault::NotAList(list.clone()))),
+                };
+                if items.is_empty() {
+                    return self.parts_of(path, "empty", empty, repeated, made);
+                }
+                for (index, data) in items.iter().enumerate() {
+                    let before = self.parts;
+                    let mut row = Vec::new();
+                    self.items.push((item, data));
+                    let filled = self.parts_of(path, "children", children, true, &mut row);
+                    self.items.pop();
+                    filled?;
+                    if self.parts + self.reserved >= MAXIMUM_NODES {
+                        self.parts = before + 1;
+                        made.push(rows_left_out(items.len() - index));
+                        break;
+                    }
+                    made.append(&mut row);
+                }
+                return Ok(());
+            }
+            PartKind::Panel(inner) => {
+                self.parts += 1;
+                let section = self.section(path, inner, repeated)?;
+                made.push(Part {
+                    name: part.name.clone().filter(|_| !repeated),
+                    kind: PartKind::Panel(section),
+                });
+                return Ok(());
+            }
+            PartKind::Label { text, style } => PartKind::Label {
+                text: self.text(&under(path, "text"), text)?,
+                style: *style,
+            },
+            PartKind::Button { text, action } => PartKind::Button {
+                text: self.text(&under(path, "text"), text)?,
+                action: action.clone(),
+            },
+            PartKind::Bar {
+                fraction: Fraction::Value(reference),
+                width,
+                style,
+            } => {
+                let number = match self.value(path, reference)? {
+                    Data::Integer(number) => Some(*number as f64),
+                    Data::Float(number) => Some(*number),
+                    _ => None,
+                };
+                let permille = number
+                    .filter(|number| (0.0..=1.0).contains(number))
+                    .map(|number| (number * 1000.0).round() as u16)
+                    .ok_or_else(|| fault(path, Fault::NotAFraction(reference.clone())))?;
+                PartKind::Bar {
+                    fraction: Fraction::Permille(permille),
+                    width: *width,
+                    style: *style,
+                }
+            }
+            PartKind::Swatch {
+                block,
+                count,
+                selected,
+            } => PartKind::Swatch {
+                block: Slot::Given(match block {
+                    Slot::Given(block) => block.clone(),
+                    Slot::Value(reference) => {
+                        let path = under(path, "block");
+                        let found = match self.value(&path, reference)? {
+                            Data::Text(text) => text.parse().ok(),
+                            _ => None,
+                        };
+                        found.ok_or_else(|| fault(&path, Fault::NotABlock(reference.clone())))?
+                    }
+                }),
+                count: match count {
+                    None => None,
+                    Some(Slot::Given(count)) => Some(Slot::Given(*count)),
+                    Some(Slot::Value(reference)) => {
+                        let path = under(path, "count");
+                        match self.value(&path, reference)? {
+                            Data::Nothing => None,
+                            Data::Integer(count) if *count >= 0 => {
+                                Some(Slot::Given(u32::try_from(*count).unwrap_or(u32::MAX)))
+                            }
+                            _ => return Err(fault(&path, Fault::NotACount(reference.clone()))),
+                        }
+                    }
+                },
+                selected: Slot::Given(match selected {
+                    Slot::Given(selected) => *selected,
+                    Slot::Value(reference) => self.truth(&under(path, "selected"), reference)?,
+                }),
+            },
+            kind @ (PartKind::Bar { .. } | PartKind::Space(_)) => kind.clone(),
+        };
+        self.parts += 1;
+        made.push(Part {
+            name: part.name.clone().filter(|_| !repeated),
+            kind,
+        });
+        Ok(())
+    }
+}
+
+/// The line that stands for the rows of a repeat that do not fit.
+fn rows_left_out(count: usize) -> Part {
+    PartKind::Label {
+        text: Text::Keyed {
+            key: "engine:rows_left_out"
+                .parse()
+                .expect("constant identifier is valid"),
+            fallback: "and {count} more".to_owned(),
+            with: BTreeMap::from([("count".to_owned(), Text::Plain(count.to_string()))]),
+        },
+        style: Style::Muted,
+    }
+    .into()
 }
 
 impl Screen {
@@ -568,84 +953,92 @@ impl Screen {
         if let Some(name) = &self.name {
             checking.name("", name)?;
         }
-        checking.section("", &self.root, 1)
+        if let Some(value) = &self.shown_if {
+            check_reference("if", value)?;
+        }
+        if let Some(value) = &self.shown_unless {
+            check_reference("unless", value)?;
+        }
+        checking.section("", &self.root, 1, false)
     }
 
-    /// The names of the values the screen asks for.
+    /// The names of the values the screen asks for (of `ship.name`, `ship`).
     pub fn wanted_values(&self) -> BTreeSet<String> {
-        fn of_text(text: &Text, wanted: &mut BTreeSet<String>) {
-            match text {
-                Text::Plain(_) => {}
-                Text::Value(name) => {
-                    wanted.insert(name.clone());
-                }
-                Text::Keyed { with, .. } => {
-                    for inner in with.values() {
-                        of_text(inner, wanted);
-                    }
-                }
-            }
+        let mut wanted = Wanted::default();
+        for value in self.shown_if.iter().chain(&self.shown_unless) {
+            wanted.reference(value);
         }
-        let mut wanted = BTreeSet::new();
-        each_section(&self.root, &mut |section| {
-            if let Some(title) = &section.title {
-                of_text(title, &mut wanted);
-            }
-            for part in &section.children {
-                match &part.kind {
-                    PartKind::Label { text, .. } | PartKind::Button { text, .. } => {
-                        of_text(text, &mut wanted);
-                    }
-                    PartKind::Bar {
-                        fraction: Fraction::Value(name),
-                        ..
-                    } => {
-                        wanted.insert(name.clone());
-                    }
-                    _ => {}
-                }
+        wanted.section(&self.root);
+        wanted.values
+    }
+
+    /// The screen with everything it asks for put in: values, the rows of its repeats and the parts whose conditions
+    /// hold. One whose own condition does not hold is filled with nothing. The screen must have passed
+    /// [`Screen::check`].
+    pub fn filled(&self, values: &BTreeMap<String, Data>) -> Result<Screen, ScreenError> {
+        let mut reserved = 0;
+        each_part(&self.root, &mut |part| {
+            if !matches!(part.kind, PartKind::When { .. }) {
+                reserved += 1;
             }
         });
-        wanted
-    }
-
-    /// The screen with every value it asks for put in. The screen must have passed [`Screen::check`].
-    pub fn filled(&self, values: &BTreeMap<String, Value>) -> Result<Screen, ScreenError> {
+        let mut filling = Filling {
+            values,
+            items: Vec::new(),
+            parts: 0,
+            reserved,
+        };
+        let shown = match &self.shown_if {
+            Some(value) => filling.truth("if", value)?,
+            None => true,
+        } && match &self.shown_unless {
+            Some(value) => !filling.truth("unless", value)?,
+            None => true,
+        };
+        let root = if shown {
+            filling.section("", &self.root, false)?
+        } else {
+            Section {
+                direction: self.root.direction,
+                style: self.root.style,
+                ..Section::default()
+            }
+        };
         Ok(Screen {
             name: self.name.clone(),
             place: self.place,
-            takes_input: self.takes_input,
-            root: fill_section("", &self.root, values)?,
+            takes_input: self.takes_input && shown,
+            shown_if: None,
+            shown_unless: None,
+            root,
         })
+    }
+
+    /// Whether there is nothing of it to show: no title and no part.
+    pub fn is_empty(&self) -> bool {
+        self.root.title.is_none() && self.root.children.is_empty()
     }
 
     /// What its buttons ask for, in the order they are met going down the tree: the order the keyboard walks them and the
     /// numbers pick them.
     pub fn actions(&self) -> Vec<&str> {
-        fn collect<'screen>(section: &'screen Section, found: &mut Vec<&'screen str>) {
-            for part in &section.children {
-                match &part.kind {
-                    PartKind::Panel(inner) => collect(inner, found),
-                    PartKind::Button { action, .. } => found.push(action),
-                    _ => {}
-                }
-            }
-        }
         let mut found = Vec::new();
-        collect(&self.root, &mut found);
+        each_part(&self.root, &mut |part| {
+            if let PartKind::Button { action, .. } = &part.kind {
+                found.push(action.as_str());
+            }
+        });
         found
     }
 
     /// The text shown on the button that asks for `action`.
     pub fn button_text(&self, action: &str) -> Option<String> {
         let mut found = None;
-        each_section(&self.root, &mut |section| {
-            for part in &section.children {
-                if let PartKind::Button { text, action: its } = &part.kind
-                    && its == action
-                {
-                    found = Some(text.shown());
-                }
+        each_part(&self.root, &mut |part| {
+            if let PartKind::Button { text, action: its } = &part.kind
+                && its == action
+            {
+                found = Some(text.shown());
             }
         });
         found
@@ -672,6 +1065,8 @@ impl Screen {
             let children = section
                 .children
                 .iter()
+                // (a repeat or a condition that was not filled in has nothing to show)
+                .filter(|part| !matches!(part.kind, PartKind::Each { .. } | PartKind::When { .. }))
                 .map(|part| match &part.kind {
                     PartKind::Panel(inner) => Node::Panel(panel(inner, button, block_color)),
                     PartKind::Label { text, style } => Node::Label {
@@ -699,11 +1094,18 @@ impl Screen {
                         count,
                         selected,
                     } => Node::Swatch {
-                        color: block_color(block),
-                        count: *count,
-                        selected: *selected,
+                        color: match block {
+                            Slot::Given(block) => block_color(block),
+                            Slot::Value(_) => Color::BLACK,
+                        },
+                        count: match count {
+                            Some(Slot::Given(count)) => Some(*count),
+                            _ => None,
+                        },
+                        selected: matches!(selected, Slot::Given(true)),
                     },
                     PartKind::Space(size) => Node::Space(*size),
+                    PartKind::Each { .. } | PartKind::When { .. } => unreachable!("left out above"),
                 })
                 .collect();
             Panel {
