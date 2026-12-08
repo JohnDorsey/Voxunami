@@ -365,7 +365,12 @@ impl<'a> Registrar<'a> {
         run: impl FnMut(&mut Context<'_>, ClientId, &Arguments<'_>) + Send + 'static,
     ) {
         // (the host's own names are taken)
-        if [crate::host::HELP_COMMAND, crate::perm_command::PERM_COMMAND].contains(&spec.name)
+        if [
+            crate::host::HELP_COMMAND,
+            crate::host::SCREEN_COMMAND,
+            crate::perm_command::PERM_COMMAND,
+        ]
+        .contains(&spec.name)
             || self.builder.commands.contains_key(spec.name)
         {
             self.builder

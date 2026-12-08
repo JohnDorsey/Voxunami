@@ -376,7 +376,9 @@ const PINNED_RECORDING_LENGTH: usize = 84_932;
 // the records' lengths and checksums made again): the old length and the old checksum, 74_998_034, came back.
 // Protocol 15 (2026-12-07, code may be 8,192 bytes): the welcome says version 15, so the checksum moved to 143_067_646; the length did not.
 // Control, run: with the version set back to 14, the old checksum passed.
-const PINNED_RECORDING_CHECKSUM: u32 = 143_067_646;
+// Protocol 20 (2026-12-08, screens): the welcome says version 20, so the checksum moved to 17_531_940; the length did not.
+// Control, run: with the version set back to 15, the old checksum passed.
+const PINNED_RECORDING_CHECKSUM: u32 = 17_531_940;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

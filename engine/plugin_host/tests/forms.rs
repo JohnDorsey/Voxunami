@@ -11,51 +11,59 @@ use server::test_support::log_in;
 use server::{Server, ServerConfig};
 use transport::Connection;
 use transport::loopback::{LoopbackConnection, LoopbackConnector, loopback_listener};
-use ui::{Anchor, Color, Direction, Node, Panel, Ui};
+use ui::{Fraction, PartKind, Place, Screen, Section, Style, Text};
 use world_storage::test_support::{Game, Plugin as FixturePlugin, id, sample_world};
 
 type Shown = Arc<Mutex<Vec<Result<FormId, FormError>>>>;
 type Heard = Arc<Mutex<Vec<UiResponded>>>;
 type Closed = Arc<Mutex<Vec<bool>>>;
 
-fn modal(buttons: &[u32]) -> Ui {
-    Ui {
-        modal: true,
-        anchor: Anchor::Center,
-        root: Panel {
-            title: Some("Delete the level?".to_owned()),
-            color: Color([20, 20, 40]),
-            direction: Direction::Column,
+/// A screen with a button asking for `bN` for each number.
+fn modal(buttons: &[u32]) -> Screen {
+    Screen {
+        root: Section {
+            title: Some(Text::plain("Delete the level?")),
             children: buttons
                 .iter()
-                .map(|button| Node::Button {
-                    id: *button,
-                    text: format!("button {button}"),
+                .map(|button| {
+                    PartKind::Button {
+                        text: Text::plain(format!("button {button}")),
+                        action: format!("b{button}"),
+                    }
+                    .into()
                 })
                 .collect(),
+            ..Section::default()
         },
+        ..Screen::default()
     }
 }
 
-fn bar() -> Ui {
-    Ui {
-        modal: false,
-        anchor: Anchor::TopRight,
-        root: Panel {
-            title: None,
-            color: Color([0, 0, 0]),
-            direction: Direction::Row,
-            children: vec![Node::Bar {
-                permille: 500,
-                cells: 10,
-                color: Color([200, 30, 30]),
-            }],
+/// The press of the button numbered `button` of [`modal`].
+fn pressed(button: u32) -> UiAction {
+    UiAction::Pressed(format!("b{button}"))
+}
+
+fn bar() -> Screen {
+    Screen {
+        place: Place::TopEnd,
+        root: Section {
+            children: vec![
+                PartKind::Bar {
+                    fraction: Fraction::Permille(500),
+                    width: 10,
+                    style: Style::Bad,
+                }
+                .into(),
+            ],
+            ..Section::default()
         },
+        ..Screen::default()
     }
 }
 
 /// A plugin that shows forms on request and records what comes back: `/form` shows the caller a modal form with buttons 1
-/// and 2, `/bar` a panel that is not modal, `/unreachable` a panel with a button, `/absent` a form to someone who is not there,
+/// and 2, `/bar` a panel that takes no input, `/unfilled` a screen that asks for a value, `/absent` a form to someone who is not there,
 /// `/update N` changes the caller's form N to one with buttons 5 and 6, and `/close N` takes it away.
 #[derive(Debug)]
 struct Shower {
@@ -99,11 +107,11 @@ impl Plugin for Shower {
         );
         command(
             registrar,
-            "unreachable",
+            "unfilled",
             |context, client| {
-                let mut panel = modal(&[1]);
-                panel.modal = false;
-                context.show_ui(client, &panel)
+                let mut screen = modal(&[1]);
+                screen.root.title = Some(Text::Value("who".to_owned()));
+                context.show_ui(client, &screen)
             },
             &self.shown,
         );
@@ -138,7 +146,7 @@ impl Plugin for Shower {
         );
         let heard = Arc::clone(&self.heard);
         registrar.on::<UiResponded>(HandlerSpec::new("test:hear_forms"), move |event, _| {
-            heard.lock().unwrap().push(*event)
+            heard.lock().unwrap().push(event.clone())
         });
     }
 }
@@ -158,10 +166,20 @@ impl Client {
         });
     }
 
+    /// Responds to the first edition of a screen.
     fn respond(&mut self, id: FormId, action: UiAction) {
+        self.respond_to(id, 1, action);
+    }
+
+    fn respond_to(&mut self, id: FormId, version: u32, action: UiAction) {
+        let response = UiResponse {
+            id,
+            version,
+            action,
+        };
         self.send(&ClientMessage::GameMessage {
             kind: UiResponse::kind(),
-            payload: UiResponse { id, action }.encode(),
+            payload: response.encode(),
         });
     }
 
@@ -269,7 +287,8 @@ fn a_form_goes_to_the_player_it_is_shown_to_and_only_to_them_with_its_number() {
     let (mut first, mut second) = (rig.join(), rig.join());
     let form = show_form(&mut rig, &mut first);
     assert_eq!(form.id, FormId::new(1));
-    assert_eq!(form.ui, modal(&[1, 2]));
+    assert_eq!(form.screen, modal(&[1, 2]));
+    assert_eq!((form.version, form.from), (1, None));
     assert_eq!(second.screen(), (vec![], vec![]));
     assert_eq!(rig.shown.lock().unwrap().clone(), [Ok(FormId::new(1))]);
 }
@@ -279,14 +298,14 @@ fn a_press_reaches_the_plugin_each_time_and_the_form_stays_open() {
     let mut rig = Rig::new();
     let mut player = rig.join();
     let form = show_form(&mut rig, &mut player);
-    player.respond(form.id, UiAction::Pressed(2));
-    player.respond(form.id, UiAction::Pressed(2));
-    player.respond(form.id, UiAction::Pressed(1));
+    player.respond(form.id, pressed(2));
+    player.respond(form.id, pressed(2));
+    player.respond(form.id, pressed(1));
     rig.step();
     let responded = |button| UiResponded {
         client: ClientId::new(1),
         form: form.id,
-        action: UiAction::Pressed(button),
+        action: pressed(button),
     };
     assert_eq!(rig.heard(), [responded(2), responded(2), responded(1)]);
     assert_eq!(player.screen(), (vec![], vec![]), "nothing closed");
@@ -310,7 +329,7 @@ fn putting_a_modal_form_away_is_heard_once_closes_it_on_the_screen_and_ends_its_
     assert_eq!(player.screen(), (vec![], vec![UiClose(form.id)]));
     // It is gone: nothing more can be done with it.
     player.respond(form.id, UiAction::Dismissed);
-    player.respond(form.id, UiAction::Pressed(1));
+    player.respond(form.id, pressed(1));
     rig.step();
     assert_eq!(rig.heard().len(), 1);
     assert_eq!(player.screen(), (vec![], vec![]));
@@ -323,9 +342,9 @@ fn responses_that_are_not_the_players_to_make_are_ignored_and_a_response_that_ca
     let (mut shown_to, mut other) = (rig.join(), rig.join());
     let form = show_form(&mut rig, &mut shown_to);
     // A button it does not have, a form that was never shown, one shown to someone else, and a message that is not a response.
-    shown_to.respond(form.id, UiAction::Pressed(3));
-    shown_to.respond(FormId::new(77), UiAction::Pressed(1));
-    other.respond(form.id, UiAction::Pressed(1));
+    shown_to.respond(form.id, pressed(3));
+    shown_to.respond(FormId::new(77), pressed(1));
+    other.respond(form.id, pressed(1));
     other.respond(form.id, UiAction::Dismissed);
     shown_to.send(&ClientMessage::GameMessage {
         kind: UiResponse::kind(),
@@ -345,7 +364,7 @@ fn responses_that_are_not_the_players_to_make_are_ignored_and_a_response_that_ca
     );
     assert_eq!(other.screen(), (vec![], vec![]));
     // The form is still there for the one it was shown to.
-    shown_to.respond(form.id, UiAction::Pressed(1));
+    shown_to.respond(form.id, pressed(1));
     rig.step();
     assert_eq!(rig.heard().len(), 1);
 }
@@ -360,12 +379,15 @@ fn updating_a_form_keeps_its_number_sends_the_new_one_and_ends_the_old_buttons()
     let (shown, closed) = player.screen();
     assert_eq!((shown.len(), closed.len()), (1, 0));
     assert_eq!(shown[0].id, form.id);
-    assert_eq!(shown[0].ui, modal(&[5, 6]));
-    player.respond(form.id, UiAction::Pressed(1));
-    player.respond(form.id, UiAction::Pressed(5));
+    assert_eq!(shown[0].screen, modal(&[5, 6]));
+    assert_eq!(shown[0].version, 2);
+    player.respond_to(form.id, 2, pressed(1));
+    // (a button that was not there in the edition the player pressed)
+    player.respond_to(form.id, 1, pressed(5));
+    player.respond_to(form.id, 2, pressed(5));
     rig.step();
     assert_eq!(rig.heard().len(), 1);
-    assert_eq!(rig.heard()[0].action, UiAction::Pressed(5));
+    assert_eq!(rig.heard()[0].action, pressed(5));
     // A form that is not open cannot be updated, and nothing is sent for it.
     player.command("/update 9");
     rig.step();
@@ -380,15 +402,16 @@ fn updating_a_form_keeps_its_number_sends_the_new_one_and_ends_the_old_buttons()
 fn a_form_that_cannot_be_shown_is_an_error_to_the_plugin_and_nothing_to_the_player() {
     let mut rig = Rig::new();
     let mut player = rig.join();
-    player.command("/unreachable");
+    player.command("/unfilled");
     player.command("/absent");
     rig.step();
-    assert_eq!(
-        rig.shown.lock().unwrap().clone(),
-        [
-            Err(FormError::ButtonsNeedAModal),
-            Err(FormError::NotConnected)
-        ]
+    let results = rig.shown.lock().unwrap().clone();
+    assert!(
+        matches!(
+            results.as_slice(),
+            [Err(FormError::Refused(_)), Err(FormError::NotConnected)]
+        ),
+        "{results:?}"
     );
     assert_eq!(player.screen(), (vec![], vec![]));
     // The ninth panel at once is too many.
@@ -420,7 +443,7 @@ fn a_form_closed_by_the_plugin_is_closed_on_the_screen_and_cannot_be_responded_t
     rig.step();
     assert_eq!(rig.closed.lock().unwrap().last(), Some(&true));
     assert_eq!(player.screen(), (vec![], vec![UiClose(form.id)]));
-    player.respond(form.id, UiAction::Pressed(1));
+    player.respond(form.id, pressed(1));
     rig.step();
     assert_eq!(rig.heard(), []);
 }
@@ -433,7 +456,7 @@ fn a_player_who_leaves_takes_their_forms_with_them() {
     leaver.send(&ClientMessage::Goodbye);
     rig.step();
     let mut next = rig.join();
-    next.respond(form.id, UiAction::Pressed(1));
+    next.respond(form.id, pressed(1));
     rig.step();
     assert_eq!(rig.heard(), []);
     assert_eq!(

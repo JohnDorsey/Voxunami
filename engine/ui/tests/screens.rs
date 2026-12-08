@@ -94,6 +94,14 @@ fn everything() -> Screen {
     }
 }
 
+/// The screen drawn with every block black and each button numbered by its place.
+fn drawn(screen: &Screen) -> ui::Ui {
+    let actions = screen.actions();
+    screen.drawn(&|_| Color::BLACK, &mut |action| {
+        actions.iter().position(|other| *other == action).unwrap() as u32
+    })
+}
+
 fn encoded(screen: &Screen) -> Vec<u8> {
     let mut writer = ByteWriter::new();
     screen.encode(&mut writer);
@@ -243,7 +251,7 @@ fn values_are_put_where_they_are_asked_for_as_a_script_prints_them() {
     .map(|(name, value)| (name.to_owned(), value))
     .into();
     let filled = template.filled(&values).unwrap();
-    let drawn = filled.drawn(&|_| Color::BLACK);
+    let drawn = drawn(&filled);
     assert_eq!(drawn.root.title.as_deref(), Some("Alex"));
     assert!(
         matches!(&drawn.root.children[0], Node::Label { text, .. } if text == "5 coins, True, 2.0 {unknown} {"),
@@ -278,15 +286,18 @@ fn it_is_drawn_with_the_colours_of_its_looks_and_its_buttons_numbered_in_order()
     assert_eq!(screen.actions(), ["keep", "inner"]);
     assert_eq!(screen.button_text("inner").as_deref(), Some("Inner"));
     assert_eq!(screen.button_text("absent"), None);
-    let drawn = screen.drawn(&|block| {
-        assert_eq!(*block, id("pack:stone"));
-        Color([1, 2, 3])
-    });
+    let drawn = screen.drawn(
+        &|block| {
+            assert_eq!(*block, id("pack:stone"));
+            Color([1, 2, 3])
+        },
+        &mut |action| if action == "keep" { 7 } else { 3 },
+    );
     assert!(drawn.modal);
     assert_eq!(drawn.anchor, Anchor::BottomRight);
     assert_eq!(drawn.root.title.as_deref(), Some("Coins: 5"));
     assert_eq!(drawn.root.direction, Direction::Row);
-    assert_eq!(drawn.button_ids(), [0, 1]);
+    assert_eq!(drawn.button_ids(), [7, 3]);
     assert!(matches!(
         drawn.root.children[3],
         Node::Swatch {
@@ -302,7 +313,7 @@ fn it_is_drawn_with_the_colours_of_its_looks_and_its_buttons_numbered_in_order()
 fn a_screen_takes_input_if_it_has_a_button_or_says_so() {
     let mut quiet = screen(vec![label(Text::plain("x"))]);
     assert!(!quiet.wants_input());
-    assert!(!quiet.drawn(&|_| Color::BLACK).modal);
+    assert!(!drawn(&quiet).modal);
     quiet.takes_input = true;
     assert!(quiet.wants_input());
     assert!(screen(vec![button("a", "b")]).wants_input());
@@ -400,7 +411,7 @@ proptest! {
         match screen.check() {
             Ok(()) => {
                 prop_assert_eq!(decoded(&bytes), Ok(screen.clone()));
-                screen.drawn(&|_| Color::BLACK).check().unwrap();
+                drawn(&screen).check().unwrap();
             }
             Err(ScreenError { .. }) => prop_assert!(decoded(&bytes).is_err()),
         }

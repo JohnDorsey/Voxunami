@@ -947,7 +947,11 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                                 viewer.set_mouse_captured(false);
                                 viewer.keys.insert(code);
                             } else {
-                                if !viewer.keys.contains(&code) {
+                                // (a screen of another player's that waits has the key before the game does)
+                                if !viewer.keys.contains(&code)
+                                    && !(code == KeyCode::KeyO
+                                        && viewer.session.open_waiting_screen())
+                                {
                                     viewer.session.key_pressed(code);
                                 }
                                 viewer.keys.insert(code);

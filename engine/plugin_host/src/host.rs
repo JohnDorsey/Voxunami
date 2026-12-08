@@ -21,12 +21,14 @@ use entities::EntityCatalog;
 use crate::command::{
     Argument, Asked, CommandClass, CommandNode, CommandSpec, OTHERS, split_the_player,
 };
-use crate::context::{CommandOutcome, Context, Intent, MindContext, Queue, Queued};
+use crate::context::{
+    CommandOutcome, Context, Intent, MindContext, Queue, Queued, send_screen_closed,
+};
 use crate::error::RegistrationError;
 use crate::event::{
     ChannelsChanged, PlayerJoined, PlayerLeft, PromptAnswered, ShipParked, UiResponded,
 };
-use crate::forms::{UiAction, UiClose, UiResponse};
+use crate::forms::{FormOwner, UiAction, UiResponse};
 use crate::hole::{HoleAnswer, HoleRequest};
 use crate::perm_command::{self, PERM_COMMAND};
 use crate::perm_queries::{A_BAN_WINS, A_DENY_GOES_DOWN, NARROWER_WINS};
@@ -520,6 +522,41 @@ impl CommandRunner<'_> {
             }
             return Ok(CommandValue::None);
         }
+        if call.name == SCREEN_COMMAND && !registry.commands.is_empty() {
+            let spec = screen_spec();
+            let arguments = spec
+                .parse_items(&call.items)
+                .map_err(Fault::bad_arguments)?;
+            let subcommand = arguments.subcommand();
+            let asked = spec.asked(HELP_PACK, subcommand);
+            caller
+                .check_and_remember(
+                    &mut queue.permissions,
+                    &asked,
+                    &typed(&spec, subcommand),
+                    now,
+                )
+                .map_err(Fault::not_permitted)?;
+            let (Some(client), Actor::Player { key, .. }) = (caller.client, &caller.actor) else {
+                return Err(Fault::needs_player(
+                    "/screen dismiss needs a player: the console is not one".to_owned(),
+                ));
+            };
+            let viewer = Owner::Player(*key);
+            let closed = queue.forms.close_all(|to, _, open| {
+                to == client && matches!(open.owner, FormOwner::Script(owner) if owner != viewer)
+            });
+            for (client, id) in &closed {
+                send_screen_closed(world, *client, *id);
+            }
+            let said = match closed.len() {
+                0 => "no screen of another player is up".to_owned(),
+                1 => "took down 1 screen of another player".to_owned(),
+                count => format!("took down {count} screens of other players"),
+            };
+            caller.tell(world, &said);
+            return Ok(CommandValue::None);
+        }
         let Some(entry) = registry.commands.get(call.name.as_str()) else {
             let usages: Vec<String> = commands_seen_by(registry, &queue.permissions, caller, now)
                 .iter()
@@ -625,6 +662,7 @@ impl CommandRunner<'_> {
             HELP_COMMAND if !registry.commands.is_empty() => Some(help_spec()),
             PERM_COMMAND if !registry.commands.is_empty() => Some(perm_command::spec(true)),
             SHARED_COMMAND if !registry.commands.is_empty() => Some(shared_command::spec()),
+            SCREEN_COMMAND if !registry.commands.is_empty() => Some(screen_spec()),
             FUNCTION_COMMAND if !registry.commands.is_empty() => {
                 Some(shared_command::function_spec())
             }
@@ -1118,6 +1156,18 @@ impl HoleRunner for CommandRunner<'_> {
     }
 }
 
+/// The command for what a player does about screens other than press them.
+pub(crate) const SCREEN_COMMAND: &str = "screen";
+
+fn screen_spec() -> CommandSpec {
+    CommandSpec::new(SCREEN_COMMAND, "deals with screens others have shown you")
+        .class(CommandClass::Change)
+        .subcommand(CommandSpec::new(
+            "dismiss",
+            "takes down every screen other players have shown you",
+        ))
+}
+
 /// The name of the command the host provides itself.
 pub(crate) const HELP_COMMAND: &str = "help";
 
@@ -1187,6 +1237,7 @@ fn command_list(registry: &Registry) -> Vec<CommandSpec> {
     specs.push(perm_command::spec(true));
     specs.push(shared_command::spec());
     specs.push(shared_command::function_spec());
+    specs.push(screen_spec());
     specs.sort_by_key(CommandSpec::name);
     specs
 }
@@ -1431,9 +1482,9 @@ fn answer_prompt(
     );
 }
 
-/// A player does something with a form: if the form is open for them and the button is one it has (or the form is modal and
-/// they put it away), the plugins hear of it, and a form that was put away is closed on their screen too. Anything else
-/// is ignored (a message that cannot be read is counted, like any other).
+/// A player does something with a screen: if it is open for them and the button is one it has, as they saw it (or the
+/// screen takes input and they put it away), whoever's screen it is hears of it, and one that was put away is closed on
+/// their window too. Anything else is ignored (a message that cannot be read is counted, like any other).
 fn respond_to_form(
     registry: &Registry,
     queue: &mut Queue,
@@ -1446,15 +1497,17 @@ fn respond_to_form(
         registry.malformed_messages.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    if !queue.forms.respond(client, response.id, response.action) {
+    let Some(owner) = queue.forms.get(client, response.id).map(|open| open.owner) else {
+        return;
+    };
+    if !queue.forms.respond(client, &response, world.world_tick()) {
         return;
     }
     if response.action == UiAction::Dismissed {
-        world.send(
-            Audience::Client(client),
-            UiClose::kind(),
-            UiClose(response.id).encode(),
-        );
+        send_screen_closed(world, client, response.id);
+    }
+    if owner != FormOwner::Game {
+        return;
     }
     emit_and_drain(
         registry,

@@ -656,31 +656,32 @@ impl Screen {
         self.takes_input || !self.actions().is_empty()
     }
 
-    /// The screen as a client lays it out. `block_color` says what colour a block is drawn in. The identifier of a button is
-    /// its place in [`Screen::actions`].
-    pub fn drawn(&self, block_color: &dyn Fn(&NamespacedId) -> Color) -> Ui {
+    /// The screen as a client lays it out. `block_color` says what colour a block is drawn in, and `button` what identifier
+    /// the button that asks for something has: a client that keeps one identifier for one action keeps the keyboard's place
+    /// when a screen changes.
+    pub fn drawn(
+        &self,
+        block_color: &dyn Fn(&NamespacedId) -> Color,
+        button: &mut dyn FnMut(&str) -> u32,
+    ) -> Ui {
         fn panel(
             section: &Section,
-            buttons: &mut u32,
+            button: &mut dyn FnMut(&str) -> u32,
             block_color: &dyn Fn(&NamespacedId) -> Color,
         ) -> Panel {
             let children = section
                 .children
                 .iter()
                 .map(|part| match &part.kind {
-                    PartKind::Panel(inner) => Node::Panel(panel(inner, buttons, block_color)),
+                    PartKind::Panel(inner) => Node::Panel(panel(inner, button, block_color)),
                     PartKind::Label { text, style } => Node::Label {
                         text: text.shown(),
                         color: style.mark(),
                     },
-                    PartKind::Button { text, .. } => {
-                        let id = *buttons;
-                        *buttons += 1;
-                        Node::Button {
-                            id,
-                            text: text.shown(),
-                        }
-                    }
+                    PartKind::Button { text, action } => Node::Button {
+                        id: button(action),
+                        text: text.shown(),
+                    },
                     PartKind::Bar {
                         fraction,
                         width,
@@ -718,7 +719,7 @@ impl Screen {
         Ui {
             modal: self.wants_input(),
             anchor: self.place.anchor(),
-            root: panel(&self.root, &mut 0, block_color),
+            root: panel(&self.root, button, block_color),
         }
     }
 }

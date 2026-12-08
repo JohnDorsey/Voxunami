@@ -210,7 +210,7 @@ pub struct Session<C: Connection, G: GameDefinition> {
     /// The questions the server has asked and not closed, the oldest first.
     prompts: Vec<Prompt>,
     /// The forms the server has shown and not closed, in the order they were first shown: what the screen has besides the world.
-    forms: Vec<(FormId, ui::Ui)>,
+    forms: Vec<crate::screen::ShownForm>,
     mode: Mode,
     view_radius_bricks: i128,
     /// The level the player is in, and so the one they ask to watch.
@@ -396,14 +396,43 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
     }
 
     /// The forms the server has shown and not closed, in the order they were first shown.
-    pub fn forms(&self) -> &[(FormId, ui::Ui)] {
+    pub fn forms(&self) -> &[crate::screen::ShownForm] {
         &self.forms
     }
 
-    /// Tells the server what the player did with a form. A replay sends nothing.
-    pub fn respond_to_form(&mut self, id: FormId, action: UiAction) {
+    /// Tells the server what the player did with a form, of the edition they saw. A replay sends nothing.
+    pub fn respond_to_form(&mut self, id: FormId, version: u32, action: UiAction) {
         use protocol::Message;
-        self.send_game_message(UiResponse::kind(), UiResponse { id, action }.encode());
+        let response = UiResponse {
+            id,
+            version,
+            action,
+        };
+        self.send_game_message(UiResponse::kind(), response.encode());
+    }
+
+    /// Opens the first of the screens of other players that wait: whether there was one.
+    pub fn open_waiting_screen(&mut self) -> bool {
+        let waiting = self.forms.iter_mut().find(|form| form.waits());
+        waiting.map(|form| form.opened = true).is_some()
+    }
+
+    /// Takes in a screen the server shows, or a new edition of one.
+    fn screen_shown(&mut self, show: UiShow) {
+        let blocks = &self.package.blocks;
+        let color = |block: &namespaced_id::NamespacedId| {
+            let [red, green, blue] = blocks
+                .iter()
+                .find(|(identifier, _)| identifier == block)
+                .and_then(|(_, definition)| definition.as_ref())
+                .map_or([1.0, 0.0, 1.0], |definition| definition.color);
+            let byte = |component: f32| (component.clamp(0.0, 1.0) * 255.0).round() as u8;
+            ui::Color([byte(red), byte(green), byte(blue)])
+        };
+        match self.forms.iter_mut().find(|form| form.id == show.id) {
+            Some(form) => form.replace(show, &color),
+            None => self.forms.push(crate::screen::ShownForm::new(show, &color)),
+        }
     }
 
     /// What the server said the world looks like.
@@ -846,17 +875,14 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                     }
                 }
                 ClientEvent::GameMessage { kind, payload } if kind == UiShow::kind() => {
-                    // A form the server shows, or a new version of one it showed. One that cannot be read is dropped.
-                    if let Ok(UiShow { id, ui }) = UiShow::decode(&payload) {
-                        match self.forms.iter_mut().find(|(shown, _)| *shown == id) {
-                            Some(form) => form.1 = ui,
-                            None => self.forms.push((id, ui)),
-                        }
+                    // A screen the server shows, or a new edition of one it showed. One that cannot be read is dropped.
+                    if let Ok(show) = UiShow::decode(&payload) {
+                        self.screen_shown(show);
                     }
                 }
                 ClientEvent::GameMessage { kind, payload } if kind == UiClose::kind() => {
                     if let Ok(UiClose(id)) = UiClose::decode(&payload) {
-                        self.forms.retain(|(shown, _)| *shown != id);
+                        self.forms.retain(|form| form.id != id);
                     }
                 }
                 ClientEvent::GameMessage { kind, payload } if kind == PromptClosed::kind() => {
@@ -1727,7 +1753,11 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                     .encode(),
                 );
             }
-            ScreenAction::Form { form, action } => self.respond_to_form(form, action),
+            ScreenAction::Form {
+                form,
+                version,
+                action,
+            } => self.respond_to_form(form, version, action),
         }
     }
 
