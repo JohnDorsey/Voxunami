@@ -4465,6 +4465,7 @@ version = "0.0.0"
 dependencies = [
  "binary_codec",
  "font8x8",
+ "namespaced_id",
  "proptest",
  "thiserror 2.0.21",
 ]
