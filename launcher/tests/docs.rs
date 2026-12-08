@@ -90,6 +90,16 @@ fn every_document_the_code_and_the_documents_name_by_path_exists() {
     );
 }
 
+/// Whether `folder` has a file of exactly this name. (Asking the file system for it would not do: on Windows `readme.md`
+/// finds `README.md`, so that a name Linux has no file for passed there and failed in the Linux run of the tests.)
+fn is_a_file_with_exactly_this_name(folder: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name() == name && entry.path().is_file())
+    })
+}
+
 #[test]
 fn every_document_named_by_its_file_name_alone_is_somewhere_under_docs_and_only_once() {
     // The documents say "see `lod-spec.md`" without the folder, which stays true when the folders change, as long as the name is one document's.
@@ -133,7 +143,7 @@ fn every_document_named_by_its_file_name_alone_is_somewhere_under_docs_and_only_
             if is_bare_document
                 && !by_name.contains_key(token)
                 && !outside_docs.contains(&token)
-                && !root.join(token).is_file()
+                && !is_a_file_with_exactly_this_name(&root, token)
             {
                 missing.push(format!("{file}: `{token}`"));
             }
