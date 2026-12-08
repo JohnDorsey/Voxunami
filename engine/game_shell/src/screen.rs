@@ -25,6 +25,9 @@ const DIM_TEXT: Color = Color([210, 210, 210]);
 const REPLY_TEXT: Color = Color([255, 230, 150]);
 /// Around another player's screen and the line that says whose it is.
 const SENDER_COLOR: Color = Color([45, 35, 10]);
+/// The buttons of the question before a command is sent.
+const KEEP_BUTTON: u32 = 1;
+const SEND_BUTTON: u32 = 2;
 /// The key that opens another player's screen, as it is said to the player.
 pub const OPEN_WAITING_SCREEN: &str = "O";
 
@@ -132,6 +135,10 @@ pub enum Source {
     Typing,
     Form(FormId),
     Question(PromptId),
+    /// A screen of the package's that the player has open.
+    Opened,
+    /// The window's own question before a command of a screen's button is sent.
+    Confirm,
 }
 
 /// What the player's input did to the screen, for the session to tell the server.
@@ -145,6 +152,12 @@ pub enum ScreenAction {
         version: u32,
         action: UiAction,
     },
+    /// Pressed this button of the screen the player has open.
+    Opened { action: String },
+    /// Put the open screen away.
+    CloseOpened,
+    /// Said whether the command a button asked for is to be sent.
+    Confirm { send: bool },
 }
 
 /// The interfaces to draw, in order (later over earlier), and where each came from.
@@ -157,6 +170,8 @@ pub struct Screen {
     pub banner: Vec<Ui>,
     /// For each form drawn, its edition and what its buttons ask for.
     forms: BTreeMap<FormId, (u32, BTreeMap<u32, String>)>,
+    /// What the buttons of the open screen of the package's ask for.
+    opened: BTreeMap<u32, String>,
 }
 
 /// The most letters a line of the window's own text (its status, the command typed, the reply to the last one) may have. The layout breaks it into lines that fit the screen
@@ -349,8 +364,58 @@ impl Screen {
                     action: UiAction::Pressed(actions.get(&button)?.clone()),
                 })
             }
+            Source::Opened => Some(ScreenAction::Opened {
+                action: self.opened.get(&button)?.clone(),
+            }),
+            Source::Confirm => Some(ScreenAction::Confirm {
+                send: button == SEND_BUTTON,
+            }),
             _ => None,
         }
+    }
+
+    /// Puts the player's open screen of the package's over what the server shows, and under any question of the
+    /// server's. `buttons` says what each of its buttons asks for.
+    pub fn show_opened(&mut self, ui: Ui, buttons: BTreeMap<u32, String>) {
+        let at = self
+            .sources
+            .iter()
+            .position(|source| matches!(source, Source::Question(_)))
+            .unwrap_or(self.sources.len());
+        self.sources.insert(at, Source::Opened);
+        self.uis.insert(at, ui);
+        self.opened = buttons;
+    }
+
+    /// Asks, over everything, whether `line` is to be sent: a button of a screen asked for it, and the player sees exactly
+    /// what it would send. The first button is the one that does nothing, so that a number pressed twice sends nothing.
+    pub fn ask_to_send(&mut self, line: &str) {
+        self.sources.push(Source::Confirm);
+        self.uis.push(Ui {
+            modal: true,
+            anchor: Anchor::Center,
+            root: Panel {
+                title: Some("Send this command?".to_owned()),
+                color: QUESTION_COLOR,
+                title_color: Color::WHITE,
+                border: Color::BORDER,
+                direction: Direction::Column,
+                children: vec![
+                    Node::Label {
+                        text: line.to_owned(),
+                        color: REPLY_TEXT,
+                    },
+                    Node::Button {
+                        id: KEEP_BUTTON,
+                        text: "1) No".to_owned(),
+                    },
+                    Node::Button {
+                        id: SEND_BUTTON,
+                        text: "2) Yes, send it".to_owned(),
+                    },
+                ],
+            },
+        });
     }
 
     /// Lays the screen out for a window of `size` pixels, with the banner on top of everything and a button it hides not
@@ -457,6 +522,8 @@ impl Screen {
                     version: self.forms.get(&form)?.0,
                     action: UiAction::Dismissed,
                 }),
+                Source::Opened => Some(ScreenAction::CloseOpened),
+                Source::Confirm => Some(ScreenAction::Confirm { send: false }),
                 _ => None,
             },
         }

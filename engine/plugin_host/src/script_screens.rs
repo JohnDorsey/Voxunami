@@ -2,13 +2,19 @@
 //! values and what its buttons may do. Which screens are open for whom is [`crate::forms`]'s.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, RwLock};
 
+use namespaced_id::NamespacedId;
 use protocol::{ClientId, PlayerKey};
 use script_host::{ErrorKind, KeptValue, ScriptError};
 use ui::{Data, Screen};
 
 use crate::forms::{FormId, Forms};
 use crate::scripts::Owner;
+
+/// The screen files of the world's game and packs, which a script may show by name. Whoever runs the server fills it,
+/// and fills it again when the packs are read again.
+pub type ScreenFiles = Arc<RwLock<BTreeMap<NamespacedId, ui::ScreenFile>>>;
 
 /// The global of the prelude that `server.screens` is.
 pub(crate) const OFFERED: &str = "_screens";
@@ -322,9 +328,38 @@ pub(crate) fn data(value: &KeptValue) -> Result<Data, ScriptError> {
     walk(value, 0, &mut { MAXIMUM_DATA_THINGS })
 }
 
-/// The tree a script gave, read.
-pub(crate) fn screen(value: &KeptValue) -> Result<Screen, ScriptError> {
-    Screen::read(&data(value)?).map_err(|error| wrong(ErrorKind::Value, error.to_string()))
+/// The tree a script gave, read, or the screen of a file it named.
+pub(crate) fn screen(value: &KeptValue, files: &ScreenFiles) -> Result<Screen, ScriptError> {
+    let KeptValue::Text(name) = value else {
+        return Screen::read(&data(value)?)
+            .map_err(|error| wrong(ErrorKind::Value, error.to_string()));
+    };
+    let files = files
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = name
+        .parse::<NamespacedId>()
+        .ok()
+        .and_then(|name| files.get(&name))
+        .ok_or_else(|| wrong(ErrorKind::Missing, format!("there is no screen {name:?}")))?;
+    if file.shown_always || file.key.is_some() || !file.does.is_empty() {
+        return Err(wrong(
+            ErrorKind::Value,
+            format!("{name} is shown by a player's own window, not by a script"),
+        ));
+    }
+    if let Some(live) = file
+        .screen
+        .wanted_values()
+        .iter()
+        .find(|value| value.contains(':'))
+    {
+        return Err(wrong(
+            ErrorKind::Value,
+            format!("{name} asks for {live}, which only a player's own window knows"),
+        ));
+    }
+    Ok(file.screen.clone())
 }
 
 /// The values a script gave by name.

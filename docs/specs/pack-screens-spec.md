@@ -158,3 +158,11 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 - **Checked:** the whole drawn tree of both screens was pinned against the Rust code first and the files give the same, to the colour. The golden stream and package lengths grew by what was predicted from the files (Cave 1,103 bytes, the others 2).
 
 **Step 4 (2026-12-08):** `screen_additions` (applied after every pack's replacements, so one pack's addition outlives another's replacement) and `languages` (`.language CODE`); the game declares its live values with samples, and a screen file is checked against them as it loads (a misspelt value or field, or live and given values mixed, is an error); `check-pack` counts screen files; `draw-screen`; the flight's numbers (a game message beside the readout lines); the guide in `pack-format.md`, whose examples the launcher's test loads and draws. **Not built:** `pack-schema` does not yet write schemas for screen, style or language files, so editors cannot complete them; `check-pack` is what checks them.
+
+**Step 5 (2026-12-08):** a file's `key`, `command`, `open` and `close`; `.screen [NAME|close]`; the window's own question before a command ("Send this command?", with *No* as button 1, so a number pressed twice sends nothing; Escape is no); `server.screens.show(player, "pack:name", ...)`. Where it differs or adds:
+- A file is a window's or a script's, never both: `command`, `open`, `close`, `key` and `shown` on one side, `action` on the other.
+- What a window's buttons do is held by the file and is not in the screen format, so nothing a server or a script sends can carry a command.
+- A command is a `/` line of at most 200 letters with no `{`, `}` or line break.
+- A key is a letter, a digit or F1 to F12, not one the engine takes (W, A, S, D, T, O). **[my list]**
+- One screen of a pack's is open at a time. `open` must name a screen a player can open, checked when the packs load.
+- **Checked** in a Cave session: key, question (no, Escape, yes), pages, `.screen`, the game's key winning, a script showing a pack's screen and the refusals.

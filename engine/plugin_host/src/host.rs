@@ -142,6 +142,12 @@ impl PluginHost {
     }
 
     /// The same, saying how many ticks the server makes a second, which the times of rules are counted in. Without it, 20.
+    /// The screen files that scripts may show by name.
+    pub fn with_screen_files(mut self, files: crate::script_screens::ScreenFiles) -> Self {
+        self.queue.screen_files = files;
+        self
+    }
+
     pub fn with_ticks_per_second(mut self, ticks_per_second: u32) -> Self {
         self.queue
             .permissions

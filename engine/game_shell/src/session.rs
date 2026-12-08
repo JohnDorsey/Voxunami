@@ -244,6 +244,8 @@ pub struct Session<C: Connection, G: GameDefinition> {
     shown: BTreeMap<FormId, UiShow>,
     /// The language the shown screens were last drawn in.
     drawn_language: Option<String>,
+    /// The command a button of the open screen asked for, until the player says whether to send it.
+    command_to_confirm: Option<String>,
     mode: Mode,
     view_radius_bricks: i128,
     /// The level the player is in, and so the one they ask to watch.
@@ -419,6 +421,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             interface,
             shown: BTreeMap::new(),
             drawn_language: None,
+            command_to_confirm: None,
             mode,
             view_radius_bricks,
             level: LevelIndex::MAIN,
@@ -2028,9 +2031,24 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
 
     /// A key other than the movement keys went down: runs the actions on it.
     pub fn key_pressed(&mut self, key: KeyCode) {
-        if self.mode == Mode::Playing {
-            self.with_client_context(|host, context| host.press_key(key, context));
+        if self.mode != Mode::Playing {
+            return;
         }
+        // The game's own keys win; a key that is free opens, or puts away, the screen that names it.
+        if !self.client_host.has_action_on(key) {
+            let named = format!("{key:?}");
+            let screen = self
+                .interface
+                .screens
+                .iter()
+                .find(|(_, file)| file.key.as_deref() == Some(named.as_str()));
+            if let Some((name, _)) = screen {
+                let open = self.settings.opened_screen.as_ref() == Some(name);
+                self.settings.opened_screen = (!open).then(|| name.clone());
+                return;
+            }
+        }
+        self.with_client_context(|host, context| host.press_key(key, context));
     }
 
     /// A mouse button went down while the mouse is captured: runs the actions on it.
@@ -2139,7 +2157,37 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             self.draw_screens_again();
         }
         let overlays = self.with_client_context(|host, context| host.overlays(context));
-        crate::screen::build(&self.prompts, &self.forms, &overlays, text)
+        let opened = self.with_client_context(|host, context| {
+            let name = context.settings().opened_screen.clone()?;
+            let file = context.openable_screen(&name)?;
+            host.package_screen(&name, &file, context)
+        });
+        let mut screen = crate::screen::build(&self.prompts, &self.forms, &overlays, text);
+        match opened {
+            Some((ui, buttons)) => screen.show_opened(ui, buttons),
+            // (a screen that a new package no longer has, or has nothing to show of, is put away)
+            None => self.settings.opened_screen = None,
+        }
+        if let Some(line) = &self.command_to_confirm {
+            screen.ask_to_send(line);
+        }
+        screen
+    }
+
+    /// Does what a button of the open screen of the package's says.
+    fn press_on_the_opened_screen(&mut self, action: &str) {
+        let does = self
+            .settings
+            .opened_screen
+            .as_ref()
+            .and_then(|name| self.interface.screens.get(name))
+            .and_then(|file| file.does.get(action));
+        match does {
+            Some(ui::Does::Close) => self.settings.opened_screen = None,
+            Some(ui::Does::Open(other)) => self.settings.opened_screen = Some(other.clone()),
+            Some(ui::Does::Command(line)) => self.command_to_confirm = Some(line.clone()),
+            None => {}
+        }
     }
 
     /// Does what the player's input on the screen asked: answers the question, or tells the server what they did with a
@@ -2162,6 +2210,19 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 version,
                 action,
             } => self.respond_to_form(form, version, action),
+            ScreenAction::Opened { action } => {
+                if self.mode == Mode::Playing {
+                    self.press_on_the_opened_screen(&action);
+                }
+            }
+            ScreenAction::CloseOpened => self.settings.opened_screen = None,
+            ScreenAction::Confirm { send } => {
+                let line = self.command_to_confirm.take();
+                if let Some(line) = line.filter(|_| send && self.mode == Mode::Playing) {
+                    // (as it was shown: the file's reading let nothing into it that would run anything else)
+                    self.send_command(&line);
+                }
+            }
         }
     }
 

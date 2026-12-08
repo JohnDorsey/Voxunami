@@ -199,6 +199,27 @@ impl<'a> ClientContext<'a> {
         self.view.block_table
     }
 
+    /// The file of a screen a player can open, by name.
+    pub(crate) fn openable_screen(&self, name: &NamespacedId) -> Option<ui::ScreenFile> {
+        self.view
+            .interface
+            .screens
+            .get(name)
+            .filter(|file| !file.shown_always && file.is_for_a_window())
+            .cloned()
+    }
+
+    /// The screens of the world's that a player can open.
+    pub fn openable_screens(&self) -> Vec<NamespacedId> {
+        self.view
+            .interface
+            .screens
+            .iter()
+            .filter(|(_, file)| !file.shown_always && file.is_for_a_window())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The languages the world's packs have words for.
     pub fn languages(&self) -> Vec<String> {
         self.view.interface.languages.keys().cloned().collect()
@@ -662,31 +683,10 @@ impl ClientHost {
             .filter_map(|hook| hook(context))
             .collect();
         for (name, file) in &context.view.interface.screens {
-            if !file.shown_always {
-                continue;
-            }
-            let values = file
-                .screen
-                .wanted_values()
-                .into_iter()
-                .filter_map(|wanted| {
-                    let value = self.values.get_mut(&wanted)?(context);
-                    Some((wanted, value))
-                })
-                .collect();
-            match file.screen.filled(&values) {
-                // (one with nothing in it is not drawn)
-                Ok(filled) if filled.is_empty() => {}
-                Ok(filled) => panels.push(translated(filled, context).drawn(
-                    &context.view.interface.styles,
-                    &|block| context.view.package.swatch_color(block),
-                    &mut |_| 0,
-                )),
-                Err(error) => {
-                    if self.broken_screens.insert(name.clone()) {
-                        eprintln!("the screen {name} cannot be shown: {error}");
-                    }
-                }
+            if file.shown_always
+                && let Some((panel, _)) = self.package_screen(name, file, context)
+            {
+                panels.push(panel);
             }
         }
         panels
@@ -697,6 +697,52 @@ impl ClientHost {
             })
             .filter(|panel| panel.check().is_ok())
             .collect()
+    }
+
+    /// A screen of the package's filled from the live values, in the player's language, with what each of its buttons
+    /// is numbered. None if there is nothing of it to show, or it cannot be filled (which is said once).
+    pub(crate) fn package_screen(
+        &mut self,
+        name: &NamespacedId,
+        file: &ui::ScreenFile,
+        context: &ClientContext<'_>,
+    ) -> Option<(ui::Ui, BTreeMap<u32, String>)> {
+        let values = file
+            .screen
+            .wanted_values()
+            .into_iter()
+            .filter_map(|wanted| {
+                let value = self.values.get_mut(&wanted)?(context);
+                Some((wanted, value))
+            })
+            .collect();
+        match file.screen.filled(&values) {
+            Ok(filled) if filled.is_empty() => None,
+            Ok(filled) => {
+                let mut buttons = BTreeMap::new();
+                let panel = translated(filled, context).drawn(
+                    &context.view.interface.styles,
+                    &|block| context.view.package.swatch_color(block),
+                    &mut |action| {
+                        let number = buttons.len() as u32 + 1;
+                        buttons.insert(number, action.to_owned());
+                        number
+                    },
+                );
+                Some((panel, buttons))
+            }
+            Err(error) => {
+                if self.broken_screens.insert(name.clone()) {
+                    eprintln!("the screen {name} cannot be shown: {error}");
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether the game or the window has an action on this key.
+    pub(crate) fn has_action_on(&self, key: KeyCode) -> bool {
+        self.keys.iter().any(|binding| binding.keys.contains(&key))
     }
 
     /// The value of a name as it is now, and the names there are.

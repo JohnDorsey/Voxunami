@@ -162,8 +162,8 @@ fn every_problem_is_told_with_its_file_and_where_in_it() {
     .unwrap_err();
     let starts = [
         "my_pack/screens/broken.json: this is not JSON: ",
-        "my_pack/screens/given.json: a screen that is always shown can only use live values, whose names have a namespace: not \"coins\"",
-        "my_pack/screens/pressed.json: a screen that is always shown takes no input, so it has no button and no takes_input",
+        "my_pack/screens/given.json: a screen that a player's window shows can only use live values, whose names have a namespace: not \"coins\"",
+        "my_pack/screens/pressed.json: a screen that is always shown takes no input, so it has no button, no key and no takes_input",
         "my_pack/screens/sometimes.json: shown: it can only say \"always\"",
         "my_pack/screens/typo.json: children[0]: a label has no \"txt\"",
         "my_pack/styles/colours.json: my_pack:slot.panel: a colour is three whole numbers",

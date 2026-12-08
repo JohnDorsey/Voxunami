@@ -227,6 +227,33 @@ fn apply_addition(
     Ok(None)
 }
 
+/// Every screen a button opens is there and is one a window can show. Looked at once all the packs are in, so that a
+/// pack may open a screen of a later one's.
+pub(crate) fn check_openings(interface: &InterfaceFiles, errors: &mut Vec<PackError>) {
+    let Ok(read) = read_interface(interface) else {
+        return; // (what cannot be read has been told, file by file)
+    };
+    for (id, file) in &read.screens {
+        for does in file.does.values() {
+            let ui::Does::Open(target) = does else {
+                continue;
+            };
+            let problem = match read.screens.get(target) {
+                None => format!("a button opens {target}, and there is no such screen"),
+                Some(other) if other.shown_always || !other.is_for_a_window() => {
+                    format!("a button opens {target}, which is not a screen a player opens")
+                }
+                Some(_) => continue,
+            };
+            errors.push(PackError {
+                file: id.to_string(),
+                path: String::new(),
+                message: problem,
+            });
+        }
+    }
+}
+
 /// Applies a pack's additions, once every pack's screens are in.
 pub(crate) fn add_additions(
     interface: &mut InterfaceFiles,

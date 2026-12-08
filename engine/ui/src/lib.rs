@@ -37,6 +37,6 @@ pub use screen::{
     Fault, Flow, Fraction, MAXIMUM_FIELDS, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place,
     Screen, ScreenError, Section, Slot, Style, Text, is_name, is_reference,
 };
-pub use screen_file::{Interface, ScreenFile};
+pub use screen_file::{Does, Interface, MAXIMUM_BUTTON_COMMAND, ScreenFile};
 pub use styles::{Look, StyleChange, Styles};
 pub use wrap::{NO_BREAK_SPACE, wrap_text};

@@ -204,6 +204,9 @@ pub fn load_packs(
     for (raw, allowed) in &additions {
         interface::add_additions(&mut screens, raw, allowed, live, &mut warnings, &mut errors);
     }
+    if errors.is_empty() {
+        interface::check_openings(&screens, &mut errors);
+    }
     if !errors.is_empty() {
         return Err(PackErrors(errors));
     }

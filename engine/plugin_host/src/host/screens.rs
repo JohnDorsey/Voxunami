@@ -259,7 +259,7 @@ impl RunningCode<'_, '_> {
             }
             (REPLACE, [number, tree]) => {
                 let id = number_of(number, call)?;
-                let template = script_screens::screen(tree)?;
+                let template = script_screens::screen(tree, &self.runner.queue.screen_files)?;
                 self.change_screen(id, |screen| {
                     screen.check_actions(&template)?;
                     screen.replace(template)
@@ -319,7 +319,7 @@ impl RunningCode<'_, '_> {
         if to_another {
             self.may_show_to_others()?;
         }
-        let template = script_screens::screen(tree)?;
+        let template = script_screens::screen(tree, &self.runner.queue.screen_files)?;
         let values = script_screens::values(values)?;
         let actions = actions
             .into_iter()

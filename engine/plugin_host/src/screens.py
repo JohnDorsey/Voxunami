@@ -5,7 +5,8 @@
 
 _SCREENS = [
     'server.screens: screens a script shows a player',
-    '  show(player, tree, actions={}, values={}): shows one; the tree is dictionaries, actions says which function each',
+    '  show(player, tree, actions={}, values={}): shows one; the tree is dictionaries or the name of a screen of a pack,',
+    '    actions says which function each',
     '    button runs, and values fills in {"value": name}',
     '  get_all(): the screens you have up',
 ]
