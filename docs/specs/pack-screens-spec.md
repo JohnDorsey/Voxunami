@@ -166,3 +166,5 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 - A key is a letter, a digit or F1 to F12, not one the engine takes (W, A, S, D, T, O). **[my list]**
 - One screen of a pack's is open at a time. `open` must name a screen a player can open, checked when the packs load.
 - **Checked** in a Cave session: key, question (no, Escape, yes), pages, `.screen`, the game's key winning, a script showing a pack's screen and the refusals.
+
+**Step 6 (2026-12-08):** `--interface DIRECTORY` holds `screens`, `screen_additions`, `styles` and `languages` over what the server sends, for that window; its own new screens are `my:name`, and it may change any namespace. A folder with anything wrong in it is left out whole and each problem is printed. **Not built: `.screen inspect`** (section 7): it needs the layout to report where every part landed and each part to remember its file and place through repeats and conditions.

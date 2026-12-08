@@ -131,6 +131,7 @@ pub fn play<G: GameDefinition>(options: PlayOptions) -> Result<(), String> {
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
     session.set_release_map_pictures(view.release_map_pictures);
+    session.use_interface_folder(view.interface_folder.clone());
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }
@@ -180,6 +181,7 @@ pub fn replay<G: GameDefinition>(options: ReplayOptions) -> Result<(), String> {
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
     session.set_release_map_pictures(view.release_map_pictures);
+    session.use_interface_folder(view.interface_folder.clone());
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }

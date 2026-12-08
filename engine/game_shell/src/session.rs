@@ -246,6 +246,8 @@ pub struct Session<C: Connection, G: GameDefinition> {
     drawn_language: Option<String>,
     /// The command a button of the open screen asked for, until the player says whether to send it.
     command_to_confirm: Option<String>,
+    /// The player's own interface folder (`--interface`), over what the server sends.
+    own_folder: Option<std::path::PathBuf>,
     mode: Mode,
     view_radius_bricks: i128,
     /// The level the player is in, and so the one they ask to watch.
@@ -422,6 +424,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             shown: BTreeMap::new(),
             drawn_language: None,
             command_to_confirm: None,
+            own_folder: None,
             mode,
             view_radius_bricks,
             level: LevelIndex::MAIN,
@@ -1294,7 +1297,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .view_channels(self.client.world().world().main().overrides.layout())
             .map_err(|error| refuse(error.to_string()))?;
 
-        let interface = data_packs::read_interface(&package.interface)
+        let interface = self
+            .interface_of(&package)
             .map_err(|error| refuse(PackageError::Screens(error).to_string()))?;
 
         // All of it is good: swap.
@@ -2172,6 +2176,40 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             screen.ask_to_send(line);
         }
         screen
+    }
+
+    /// What a window draws of `package`: its screens and looks, with the player's own folder over them. A folder with
+    /// something wrong in it is left out whole, and each problem is printed.
+    fn interface_of(&self, package: &PackageData) -> Result<ui::Interface, String> {
+        let Some(folder) = &self.own_folder else {
+            return data_packs::read_interface(&package.interface);
+        };
+        match data_packs::own_interface(folder, &package.interface, &self.content.live_values()) {
+            Ok((files, warnings)) => {
+                for warning in warnings {
+                    println!("your interface folder: {warning}");
+                }
+                data_packs::read_interface(&files)
+            }
+            Err(problems) => {
+                for problem in problems {
+                    eprintln!("your interface folder: {problem}");
+                }
+                eprintln!("your interface folder is not used until that is put right");
+                data_packs::read_interface(&package.interface)
+            }
+        }
+    }
+
+    /// Draws with the player's own interface folder over what the server sends, from now on: its screens, additions,
+    /// looks and words (`--interface`). Reading it again (calling this again) takes up what was changed.
+    pub fn use_interface_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        self.own_folder = folder;
+        // (the package's own files were read when it came)
+        if let Ok(interface) = self.interface_of(&self.package) {
+            self.interface = interface;
+            self.draw_screens_again();
+        }
     }
 
     /// Does what a button of the open screen of the package's says.

@@ -230,3 +230,75 @@ fn a_script_shows_a_packs_screen_by_name_and_wires_its_buttons() {
         assert_eq!(said, [why], "{name}");
     }
 }
+
+#[test]
+fn a_players_own_folder_changes_what_their_window_draws_and_one_with_a_mistake_is_left_out() {
+    let (_rig, mut player) = setup();
+    let folder = std::env::temp_dir().join(format!("voxunami_cave_own_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let write = |path: &str, text: &str| {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    // their own screen, a change to the server's, a replacement of the game's, and a look
+    write(
+        "screens/notes.json",
+        r#"{"type": "screen", "key": "KeyK", "title": "My notes", "style": "my:paper"}"#,
+    );
+    write(
+        "screen_additions/more.json",
+        r#"{"to": "menus:more", "children": [{"type": "button", "text": "Fly", "command": "/fly"}]}"#,
+    );
+    write(
+        "screens/voxunami_cave/hotbar.json",
+        r#"{"type": "screen", "shown": "always", "title": "Mine"}"#,
+    );
+    write(
+        "styles/mine.json",
+        r#"{"my:paper": {"panel": [200, 190, 160]}}"#,
+    );
+
+    player.use_interface_folder(Some(folder.clone()));
+    player.key_pressed(KeyCode::KeyK);
+    // (a screen with no button takes no input: it is drawn all the same)
+    let notes = {
+        let screen = screen(&mut player);
+        let at = screen
+            .sources
+            .iter()
+            .position(|source| *source == Source::Opened)
+            .expect("the notes are drawn");
+        screen.uis[at].root.clone()
+    };
+    assert_eq!(notes.title.as_deref(), Some("My notes"));
+    assert_eq!(notes.color, ui::Color([200, 190, 160]));
+    assert!(
+        screen(&mut player)
+            .uis
+            .iter()
+            .any(|ui| ui.root.title.as_deref() == Some("Mine")),
+        "the hotbar is theirs"
+    );
+    // what a button they added would send is asked about like any other
+    player.client_command(".screen menus:more");
+    press(&mut player, 2);
+    assert!(matches!(modal(&mut player), Some((Source::Confirm, _))));
+    escape(&mut player);
+
+    // a mistake anywhere leaves the whole folder out, and the server's screens are as they were
+    write("styles/broken.json", "{");
+    player.use_interface_folder(Some(folder.clone()));
+    assert!(
+        screen(&mut player)
+            .uis
+            .iter()
+            .all(|ui| ui.root.title.as_deref() != Some("Mine"))
+    );
+    assert!(
+        player
+            .client_command(".screen my:notes")
+            .is_some_and(|said| said.starts_with("there is no screen"))
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}

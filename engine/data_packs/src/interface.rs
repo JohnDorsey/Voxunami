@@ -2,7 +2,8 @@
 //! checked, and kept as text, which is what the content package carries to clients. The client reads the same text with
 //! the same reader.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 use namespaced_id::NamespacedId;
 use serde_json::Value;
@@ -153,7 +154,7 @@ fn panel_named<'a>(part: &'a mut Value, name: &str) -> Option<&'a mut Value> {
 fn apply_addition(
     interface: &mut InterfaceFiles,
     text: &str,
-    allowed: &BTreeSet<String>,
+    allowed: &dyn Fn(&str) -> bool,
     live: &[LiveValue],
 ) -> Result<Option<String>, (String, String)> {
     let wrong = |path: &str, problem: String| Err((path.to_owned(), problem));
@@ -182,7 +183,7 @@ fn apply_addition(
     else {
         return wrong("to", "the screen to add to, as pack:name".to_owned());
     };
-    if !allowed.contains(to.namespace()) {
+    if !allowed(to.namespace()) {
         return wrong("to", not_allowed(to.namespace()));
     }
     let Some(Value::Array(children)) = entries.get("children") else {
@@ -258,7 +259,7 @@ pub(crate) fn check_openings(interface: &InterfaceFiles, errors: &mut Vec<PackEr
 pub(crate) fn add_additions(
     interface: &mut InterfaceFiles,
     raw: &RawPack,
-    allowed: &BTreeSet<String>,
+    allowed: &dyn Fn(&str) -> bool,
     live: &[LiveValue],
     warnings: &mut Vec<String>,
     errors: &mut Vec<PackError>,
@@ -297,7 +298,7 @@ pub(crate) fn add_pack(
     interface: &mut InterfaceFiles,
     pack_id: &str,
     raw: &RawPack,
-    allowed: &BTreeSet<String>,
+    allowed: &dyn Fn(&str) -> bool,
     live: &[LiveValue],
     warnings: &mut Vec<String>,
     errors: &mut Vec<PackError>,
@@ -314,7 +315,7 @@ pub(crate) fn add_pack(
             problem(&label, String::new(), "the name of this file is not the name of a screen: lowercase letters, digits and _".to_owned());
             continue;
         };
-        if !allowed.contains(id.namespace()) {
+        if !allowed(id.namespace()) {
             problem(&label, String::new(), not_allowed(id.namespace()));
             continue;
         }
@@ -341,7 +342,7 @@ pub(crate) fn add_pack(
                     .names()
                     .filter(|name| !Style::ALL.iter().any(|style| style.name() == *name))
                     .filter_map(|name| name.split_once(':'))
-                    .find(|(namespace, _)| !allowed.contains(*namespace));
+                    .find(|(namespace, _)| !allowed(namespace));
                 match foreign {
                     Some((namespace, _)) => {
                         problem(&label, String::new(), not_allowed(namespace));
@@ -359,7 +360,7 @@ pub(crate) fn add_pack(
 fn add_languages(
     interface: &mut InterfaceFiles,
     raw: &RawPack,
-    allowed: &BTreeSet<String>,
+    allowed: &dyn Fn(&str) -> bool,
     errors: &mut Vec<PackError>,
 ) {
     for (label, file) in files_of(&raw.languages, &raw.folder, "languages") {
@@ -393,7 +394,7 @@ fn add_languages(
                 problem(key, "a key is an identifier like pack:name".to_owned());
                 continue;
             };
-            if !allowed.contains(key_id.namespace()) {
+            if !allowed(key_id.namespace()) {
                 problem(key, not_allowed(key_id.namespace()));
                 continue;
             }
@@ -434,7 +435,7 @@ fn add_languages(
 pub fn builtin_interface(raw: &RawPack, live_values: &[LiveValue]) -> InterfaceFiles {
     let mut interface = InterfaceFiles::default();
     let (mut warnings, mut errors) = (Vec::new(), Vec::new());
-    let own = BTreeSet::from([raw.folder.clone()]);
+    let own = |namespace: &str| namespace == raw.folder;
     add_pack(
         &mut interface,
         &raw.folder,
@@ -458,4 +459,48 @@ pub fn builtin_interface(raw: &RawPack, live_values: &[LiveValue]) -> InterfaceF
         raw.folder
     );
     interface
+}
+
+/// The folders a player's own interface folder may have.
+const OWN_FOLDERS: [&str; 4] = ["screens", "screen_additions", "styles", "languages"];
+/// The namespace of a player's own new screens: `screens/guide.json` is `my:guide`.
+pub const OWN_NAMESPACE: &str = "my";
+
+/// The files of a player's own interface folder over `base`, what the server sends. It is the player's own window, so
+/// they may change anything the format draws, of any namespace; nothing they add can send a command without the window's
+/// question. The error is every problem, each with its file; then nothing of the folder is used.
+pub fn own_interface(
+    folder: &Path,
+    base: &InterfaceFiles,
+    live: &[LiveValue],
+) -> Result<(InterfaceFiles, Vec<String>), Vec<PackError>> {
+    let raw = crate::directory::read_interface_folder(folder, &OWN_FOLDERS)?;
+    let anyone = |_: &str| true;
+    let (mut warnings, mut errors) = (Vec::new(), Vec::new());
+    let mut interface = base.clone();
+    add_pack(
+        &mut interface,
+        OWN_NAMESPACE,
+        &raw,
+        &anyone,
+        live,
+        &mut warnings,
+        &mut errors,
+    );
+    add_additions(
+        &mut interface,
+        &raw,
+        &anyone,
+        live,
+        &mut warnings,
+        &mut errors,
+    );
+    if errors.is_empty() {
+        check_openings(&interface, &mut errors);
+    }
+    if errors.is_empty() {
+        Ok((interface, warnings))
+    } else {
+        Err(errors)
+    }
 }

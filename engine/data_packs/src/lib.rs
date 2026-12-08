@@ -35,7 +35,7 @@ pub use error::{PackError, PackErrors};
 pub use family::{FamilyData, FamilyParameters, FamilyProblem};
 pub use interface::{
     GameInterface, InterfaceFiles, MAXIMUM_LANGUAGES, MAXIMUM_SCREENS, MAXIMUM_TRANSLATIONS,
-    builtin_interface, is_language, read_interface, values_from_json,
+    OWN_NAMESPACE, builtin_interface, is_language, own_interface, read_interface, values_from_json,
 };
 pub use live_values::{LiveValue, engine_live_values, samples};
 pub use load::{Loaded, RawFile, RawPack, RawTexture, load_packs};

@@ -141,7 +141,7 @@ pub fn load_packs(
                 &mut screens,
                 id,
                 raw,
-                &allowed,
+                &|namespace| allowed.contains(namespace),
                 live,
                 &mut warnings,
                 &mut errors,
@@ -202,7 +202,15 @@ pub fn load_packs(
         &mut errors,
     );
     for (raw, allowed) in &additions {
-        interface::add_additions(&mut screens, raw, allowed, live, &mut warnings, &mut errors);
+        let allowed = |namespace: &str| allowed.contains(namespace);
+        interface::add_additions(
+            &mut screens,
+            raw,
+            &allowed,
+            live,
+            &mut warnings,
+            &mut errors,
+        );
     }
     if errors.is_empty() {
         interface::check_openings(&screens, &mut errors);
