@@ -12,6 +12,7 @@ mod editor_view;
 mod layout;
 mod model;
 mod paint;
+mod reader;
 mod screen;
 mod screen_codec;
 mod wrap;
@@ -30,6 +31,7 @@ pub use model::{
     MAXIMUM_TEXT_CHARACTERS, Node, Panel, Ui, UiError, next_button,
 };
 pub use paint::{Painted, paint};
+pub use reader::{Data, ReadError};
 pub use screen::{
     Fault, Flow, Fraction, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place, Screen,
     ScreenError, Section, Style, Text, Value, is_name,

@@ -6,7 +6,7 @@ use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use namespaced_id::NamespacedId;
 use proptest::prelude::*;
 use ui::{
-    Anchor, Color, Direction, Fault, Flow, Fraction, Node, Part, PartKind, Place, Screen,
+    Anchor, Color, Data, Direction, Fault, Flow, Fraction, Node, Part, PartKind, Place, Screen,
     ScreenError, Section, Style, Text, Value,
 };
 
@@ -410,6 +410,295 @@ proptest! {
     fn whatever_bytes_are_read_are_the_one_form_of_what_they_give(bytes in prop::collection::vec(any::<u8>(), 0..200)) {
         if let Ok(screen) = decoded(&bytes) {
             prop_assert_eq!(encoded(&screen), bytes);
+        }
+    }
+}
+
+// ---- reading plain data ----
+
+fn text(text: &str) -> Data {
+    Data::Text(text.to_owned())
+}
+
+fn map(entries: &[(&str, Data)]) -> Data {
+    Data::Map(
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+    )
+}
+
+fn part(kind: &str, entries: &[(&str, Data)]) -> Data {
+    let mut all = vec![("type", text(kind))];
+    all.extend_from_slice(entries);
+    map(&all)
+}
+
+fn of(children: Vec<Data>) -> Data {
+    part("screen", &[("children", Data::List(children))])
+}
+
+#[test]
+fn the_data_of_a_screen_is_read_into_it() {
+    let data = part(
+        "screen",
+        &[
+            ("name", text("menu")),
+            (
+                "title",
+                map(&[
+                    ("key", text("pack:text")),
+                    ("fallback", text("Coins: {gold}")),
+                    ("with", map(&[("gold", map(&[("value", text("gold"))]))])),
+                ]),
+            ),
+            ("place", text("bottom_end")),
+            ("takes_input", Data::Truth(true)),
+            ("direction", text("row")),
+            ("style", text("warning")),
+            (
+                "children",
+                Data::List(vec![
+                    part(
+                        "label",
+                        &[
+                            ("name", text("hello")),
+                            ("text", text("hello {not}")),
+                            ("style", text("muted")),
+                        ],
+                    ),
+                    part(
+                        "button",
+                        &[("text", text("Keep it")), ("action", text("keep"))],
+                    ),
+                    part(
+                        "bar",
+                        &[("fraction", Data::Float(0.64)), ("style", text("good"))],
+                    ),
+                    part(
+                        "bar",
+                        &[
+                            ("fraction", map(&[("value", text("full"))])),
+                            ("width", Data::Integer(3)),
+                        ],
+                    ),
+                    part(
+                        "swatch",
+                        &[
+                            ("block", text("pack:stone")),
+                            ("count", Data::Integer(64)),
+                            ("selected", Data::Truth(true)),
+                        ],
+                    ),
+                    part("space", &[("size", Data::Integer(12))]),
+                    part(
+                        "panel",
+                        &[
+                            ("title", Data::Nothing),
+                            (
+                                "children",
+                                Data::List(vec![part(
+                                    "label",
+                                    &[("text", map(&[("value", text("who"))]))],
+                                )]),
+                            ),
+                        ],
+                    ),
+                ]),
+            ),
+        ],
+    );
+    let screen = Screen::read(&data).unwrap();
+    assert_eq!(screen.name.as_deref(), Some("menu"));
+    assert_eq!(screen.place, Place::BottomEnd);
+    assert!(screen.takes_input);
+    assert_eq!(screen.root.direction, Flow::Row);
+    assert_eq!(screen.root.style, Style::Warning);
+    assert_eq!(
+        screen.wanted_values().into_iter().collect::<Vec<_>>(),
+        ["full", "gold", "who"]
+    );
+    assert_eq!(
+        screen.root.children[0],
+        Part {
+            name: Some("hello".to_owned()),
+            kind: PartKind::Label {
+                text: Text::plain("hello {not}"),
+                style: Style::Muted,
+            }
+        }
+    );
+    assert_eq!(screen.root.children[1], button("keep", "Keep it"));
+    assert_eq!(
+        screen.root.children[2].kind,
+        PartKind::Bar {
+            fraction: Fraction::Permille(640),
+            width: 10,
+            style: Style::Good
+        }
+    );
+    assert_eq!(screen.root.children[5], PartKind::Space(12).into());
+    assert!(
+        matches!(&screen.root.children[6].kind, PartKind::Panel(section) if section.title.is_none())
+    );
+}
+
+#[test]
+fn the_least_a_screen_can_say_is_its_type() {
+    assert_eq!(Screen::read(&of(vec![])), Ok(Screen::default()));
+    assert_eq!(Screen::read(&part("screen", &[])), Ok(Screen::default()));
+}
+
+#[test]
+fn what_is_wrong_is_refused_saying_where() {
+    let said = |data: Data| Screen::read(&data).unwrap_err().to_string();
+    let one = |child: Data| {
+        said(of(vec![
+            part("space", &[("size", Data::Integer(1))]),
+            child,
+        ]))
+    };
+    for (data, why) in [
+        (text("screen"), "a dictionary with a \"type\", not a text"),
+        (map(&[]), "there is no \"type\""),
+        (
+            part("panel", &[]),
+            "the whole is of type \"screen\", not \"panel\"",
+        ),
+        (
+            part("screen", &[("titel", text("x"))]),
+            "a screen has no \"titel\" (it has type, name, title, children, place, direction, style, takes_input)",
+        ),
+        (
+            part("screen", &[("place", text("left"))]),
+            "place: \"left\" is not one of center, top, bottom, start, end, top_start, top_end, bottom_start, bottom_end",
+        ),
+        (
+            part("screen", &[("children", text("x"))]),
+            "children: a list, not a text",
+        ),
+    ] {
+        assert_eq!(said(data), why);
+    }
+    for (child, why) in [
+        (
+            part("button", &[("txt", text("x")), ("action", text("a"))]),
+            "children[1]: a button has no \"txt\" (it has type, name, text, action)",
+        ),
+        (
+            part("button", &[("text", text("x"))]),
+            "children[1]: a button needs \"action\"",
+        ),
+        (part("label", &[]), "children[1]: a label needs \"text\""),
+        (
+            part("label", &[("text", Data::Integer(3))]),
+            "children[1].text: a text, a {\"value\": ...} or a {\"key\": ...}, not a whole number",
+        ),
+        (
+            part("lable", &[]),
+            "children[1]: \"lable\" is not one of panel, label, button, bar, swatch, space",
+        ),
+        (
+            part("screen", &[]),
+            "children[1]: a screen is the whole, and not a part of one",
+        ),
+        (
+            part("label", &[("text", text("x")), ("style", text("red"))]),
+            "children[1].style: \"red\" is not one of default, muted, good, warning, bad",
+        ),
+        (
+            part("bar", &[("fraction", Data::Integer(2))]),
+            "children[1].fraction: a number from 0 to 1",
+        ),
+        (
+            part("bar", &[("fraction", Data::Float(f64::NAN))]),
+            "children[1].fraction: a number from 0 to 1",
+        ),
+        (
+            part("space", &[("size", Data::Integer(-1))]),
+            "children[1].size: -1 is out of range",
+        ),
+        (
+            part("space", &[("size", Data::Integer(65))]),
+            "children[1]: a space is at most 64",
+        ),
+        (
+            part("swatch", &[("block", text("stone"))]),
+            "children[1].block: \"stone\" is not an identifier like pack:name",
+        ),
+        (
+            part("label", &[("text", map(&[("key", text("pack:a"))]))]),
+            "children[1].text: a keyed text needs \"fallback\"",
+        ),
+        (
+            part("label", &[("text", map(&[("value", text("a b"))]))]),
+            "children[1].text: a name is 1 to 32 letters, digits and _: not \"a b\"",
+        ),
+        (
+            part(
+                "label",
+                &[("text", map(&[("value", text("a")), ("key", text("p:a"))]))],
+            ),
+            "children[1].text: a value has no \"key\" (it has value)",
+        ),
+    ] {
+        assert_eq!(one(child), why);
+    }
+}
+
+#[test]
+fn data_that_is_too_deep_or_too_big_is_refused_before_it_is_walked() {
+    let mut deep = part("panel", &[]);
+    // (building and dropping the data itself recurses, so whoever makes it bounds how deep it is)
+    for _ in 0..100 {
+        deep = part("panel", &[("children", Data::List(vec![deep]))]);
+    }
+    let error = Screen::read(&of(vec![deep])).unwrap_err();
+    assert_eq!(error.problem, "panels are nested too deeply: at most 6");
+    let many = of(vec![part("space", &[("size", Data::Integer(1))]); 100_000]);
+    assert_eq!(
+        Screen::read(&many).unwrap_err().problem,
+        "there are too many parts: at most 200"
+    );
+}
+
+fn arbitrary_data() -> impl Strategy<Value = Data> {
+    let word = prop::sample::select(vec![
+        "type", "screen", "panel", "label", "button", "bar", "swatch", "space", "text", "action",
+        "children", "title", "value", "key", "fallback", "with", "name", "fraction", "size",
+        "block", "pack:a", "row", "good",
+    ])
+    .prop_map(str::to_owned);
+    let leaf = prop_oneof![
+        Just(Data::Nothing),
+        any::<bool>().prop_map(Data::Truth),
+        (-3i64..100).prop_map(Data::Integer),
+        (-1.0f64..2.0).prop_map(Data::Float),
+        word.clone().prop_map(Data::Text),
+    ];
+    leaf.prop_recursive(5, 40, 6, move |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..5).prop_map(Data::List),
+            prop::collection::vec((word.clone(), inner), 0..6).prop_map(Data::Map),
+        ]
+    })
+}
+
+proptest! {
+    #[test]
+    fn whatever_data_is_accepted_is_a_screen_that_survives_the_wire(
+        children in prop::collection::vec(arbitrary_data(), 0..4)
+    ) {
+        if let Ok(screen) = Screen::read(&of(children)) {
+            screen.check().unwrap();
+            let values: BTreeMap<String, Value> = screen
+                .wanted_values()
+                .into_iter()
+                .map(|name| (name, Value::Integer(1)))
+                .collect();
+            let filled = screen.filled(&values).unwrap();
+            prop_assert_eq!(decoded(&encoded(&filled)), Ok(filled));
         }
     }
 }
