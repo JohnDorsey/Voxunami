@@ -124,8 +124,21 @@ A free 3-voxel cube of stone, 2 km over Cave's planet, costs the server this muc
   At 50 and 200 nothing changed. The ships ended in the same state in every run, 600 included.
   **What is left in a bad tick** (the worst, 126 ms, timed in parts): 65 ms the ground's voxel collider taking new voxels one at a time, 32 the generator, 20 reading the bricks' voxels. Removing the ground behind took 20 to 45 ms of
   some other ticks; spreading it over ticks was tried and left out (the worst ticks did not change).
-  **Tried outside the repository, not built (needs the owner: a patched copy of parry):** parry has no way to put a whole chunk of voxels in at once. A prototype that works out a chunk's neighbour bits from a mask put 1.8 million voxels
-  in in 8 ms where `set_voxel` took 175, with the same state for every voxel. A removal of a whole chunk would be the like for dropping.
+
+- **Voxels go into a collider a chunk at a time, 2026-12-08** (`physics/src/bodies/voxel_chunks.rs`; the owner approved a patched copy of parry: `design-decisions.md`, physics). Parry has no way to put a whole chunk of voxels in at once, so our copy has one,
+  `Voxels::set_chunk`, which works a chunk's neighbour bits out from its own mask. Chunks are added and taken away in the order `set_voxel` would, so **the shape is the same in every field and no result of the simulation changed**
+  (150 random brick changes compared field by field; six ways of breaking it caught; no pinned hash moved). Alone: 7 to 8 times as fast for adding, 4 to 5 for removing (more in a bench of the shape by itself: 22 for adding).
+
+  | A solid ship, middle of three runs of each, alternated, on a quiet machine | 3 s of ticks, ms | the worst tick, ms | ticks over 50 ms |
+  |---|---|---|---|
+  | 5x5x5 at 200 voxels a second | 781 to 589 | 30 to 19 | 0 to 0 |
+  | 5x5x5 at 600 | 789 to 514 | 77 to 43 | 3 to 0 |
+  | 12x6x20 at 200 | 345 to 267 | 39 to 22 | 0 to 0 |
+  | 12x6x20 at 600 | 1,333 to 888 | 128 to 69 | 7 to 1 |
+  | 24x12x48 at 200 | 904 to 733 | 49 to 32 | 0 to 0 |
+  | 24x12x48 at 600 | 927 to 633 | 139 to 72 | 4 to 3 |
+
+  The ships ended in the same state in every run. **What is left** of a bad tick is mostly the generator and reading the bricks' voxels.
 
 ## Not done (options, with what each needs)
 

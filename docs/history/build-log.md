@@ -3016,3 +3016,7 @@ The rest of the seam catch (`bodies/buried_faces.rs`; what and why in `docs/deci
 ## Only the ground a crashing ship can reach is made at once (2026-12-08, branch `graphics-world-painting`)
 
 `needed_reach` in `grid_bodies`; table and what is left in `docs/ship-terrain-cost.md`. Worst ticks at 600 voxels a second went from 175, 178 and 298 ms to 76, 129 and 134 for three sizes of ship, with the same end states. The new test (`fast_ships.rs`) counted 43 bricks in the worst tick before and 18 after.
+
+## Voxels go into a collider a chunk at a time (2026-12-08, branch `graphics-world-painting`)
+
+`Voxels::set_chunk` in our patched copy of parry, and `physics/src/bodies/voxel_chunks.rs`; table in `docs/ship-terrain-cost.md`. Worst ticks of a ship crashing at 600 voxels a second: 77, 128 and 139 ms to 43, 69 and 72, with every result of the simulation the same to the bit. A first timing run said the new code was 5 to 20 times slower: another session's tests were using 15 cores. The quiet run gave the table.

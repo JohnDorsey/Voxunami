@@ -19,6 +19,7 @@ mod ghost_support;
 mod sleeping;
 mod surfaces;
 mod voxel_cast;
+mod voxel_chunks;
 
 use buried_faces::LevelTerrain;
 use couplings::Coupling;
@@ -26,6 +27,7 @@ pub use couplings::{CouplingError, CouplingId, CouplingOptions, PivotPair, Solve
 use ghost_support::Piece;
 pub use ghost_support::{Correction, StepPlan};
 use surfaces::{BrickSurfaces, ContactHooks};
+use voxel_chunks::set_brick_voxels;
 
 const EDGE: usize = BRICK_EDGE_LENGTH;
 
@@ -660,18 +662,6 @@ impl BodyWorld {
             None => body.surfaces.remove(&brick),
         };
         let before = body.filled.remove(&brick);
-        // The voxels that are not what they were, in order of z, then y, then x, and whether each is now filled: a row of 32 is compared as one word, and only a row that
-        // differs is looked into.
-        let changes: Vec<(usize, usize, usize, bool)> = (0..EDGE * EDGE)
-            .flat_map(|row| {
-                let was = before.as_ref().map_or(0, |rows| rows[row]);
-                let is = wanted[row];
-                let differing = was ^ is;
-                (0..EDGE)
-                    .filter(move |x| differing & (1 << x) != 0)
-                    .map(move |x| (x, row % EDGE, row / EDGE, is & (1 << x) != 0))
-            })
-            .collect();
         // The voxel collider: edited in place if it exists, or made from the voxels of the first brick that has any.
         match body.voxels {
             Some(handle) => {
@@ -680,16 +670,14 @@ impl BodyWorld {
                     .get_mut(handle)
                     .and_then(|collider| collider.shape_mut().as_voxels_mut())
                 {
-                    for &(x, y, z, filled) in &changes {
-                        voxels.set_voxel(key(x, y, z)?, filled);
-                    }
+                    set_brick_voxels(voxels, key(0, 0, 0)?, before.as_deref(), &wanted);
                 }
             }
             None => {
                 let mut keys = Vec::new();
-                for &(x, y, z, filled) in &changes {
-                    if filled {
-                        keys.push(key(x, y, z)?);
+                for (row, &filled) in wanted.iter().enumerate() {
+                    for x in (0..EDGE).filter(|x| filled & (1 << x) != 0) {
+                        keys.push(key(x, row % EDGE, row / EDGE)?);
                     }
                 }
                 if !keys.is_empty() {

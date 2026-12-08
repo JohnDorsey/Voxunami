@@ -2260,8 +2260,7 @@ dependencies = [
 [[package]]
 name = "parry3d-f64"
 version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffb9e04261f1783d8f66f36767b2b73132a63c9b30b12a5ed47e1faa240f7591"
+source = "git+https://github.com/JohnDorsey/parry?branch=voxel-set-chunk#5097faada1a0b4716375f36ceaafc5be19154496"
 dependencies = [
  "approx",
  "arrayvec",

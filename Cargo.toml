@@ -81,3 +81,8 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[patch.crates-io]
+# Parry (Rapier's shapes) with one addition, `Voxels::set_chunk`, which puts a chunk of voxels into a collider at once (`engine/physics/src/bodies/voxel_chunks.rs`; owner, 2026-12-08).
+# The branch is the release of the same number with that one commit. A newer Rapier that wants a newer Parry needs the commit moved onto it.
+parry3d-f64 = { git = "https://github.com/JohnDorsey/parry", branch = "voxel-set-chunk" }
