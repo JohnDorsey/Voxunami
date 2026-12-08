@@ -1,11 +1,12 @@
-//! A rod on an axle is not stirred by what lands near it, and a car on one joint stays on it when a heap lands (`docs/decisions/joints-and-cars.md`, "What a joint does when
+//! A rod on an axle is not stirred by what lands near it, and mechanisms stay whole when heaps land on them (`docs/decisions/joints-and-cars.md`, "What a joint does when
 //! things hit").
 //!
 //! Both were reported from play (2026-12-07): a rod on an axle bounced the moment blocks broken off its end reached the ground, and once, with the game stalling, drooped almost
 //! to the ground and came back. A step is cut where any two shapes first touch, which leaves pieces many times shorter than their neighbours, and a joint takes what it is apart by
 //! out at a speed that is that over the length of the piece; a hinge or an axle was two balls half a voxel apart, which the solver converges on so badly that what was left of that
 //! speed grew with each cut (0.29, 2.5, 13 and 52 radians a second in the three cuts of one step) and a long car sagged, by an amount that depended on how many steps the tick
-//! was cut into. One revolute joint in their place converges. **Chains of several cars can still be taken apart** (the test that is ignored at the end).
+//! was cut into. One revolute joint in their place converges. Chains of several cars were still taken apart, and are held by solving all joints exactly
+//! after each piece of a cut step (`bodies/joint_correction.rs`; `docs/history/chain-probe.md`).
 
 mod block_bodies;
 
@@ -103,13 +104,24 @@ fn at(position: [f64; 3]) -> BodyState {
 /// A chain of `cars` cars of `length` voxels held out level from a fixed anchor, each coupled to the one before it with the ends half a voxel apart (as the bars of two joint
 /// blocks are), over flat ground. Each car turns at `spin` about its own length.
 fn a_chain(joint: Joint, cars: u64, length: i128, spin: f64) -> BodyWorld {
-    let mut world = BodyWorld::new(
-        BrickCoordinate::ORIGIN,
-        BodySettings {
-            gravity: [0.0, -10.0, 0.0],
-            ..BodySettings::default()
-        },
-    );
+    a_chain_under(joint, cars, length, spin, with_a_pull())
+}
+
+fn with_a_pull() -> BodySettings {
+    BodySettings {
+        gravity: [0.0, -10.0, 0.0],
+        ..BodySettings::default()
+    }
+}
+
+fn a_chain_under(
+    joint: Joint,
+    cars: u64,
+    length: i128,
+    spin: f64,
+    settings: BodySettings,
+) -> BodyWorld {
+    let mut world = BodyWorld::new(BrickCoordinate::ORIGIN, settings);
     let bricks_along = i128::from(cars) * (length + 1) / BRICK_EDGE_LENGTH as i128 + 3;
     for x in -2..bricks_along {
         for z in -2..3 {
@@ -252,13 +264,13 @@ fn worst_over(world: &mut BodyWorld, cars: u64, ticks: usize) -> (f64, f64) {
 
 /// Twelve cubes come down beside or on chains of every kind of joint, each of `shapes` (how many cars, of what length). Those in which a coupling came apart by more than a
 /// hundredth of a voxel or a car was set spinning wildly.
-fn what_a_heap_pulls_apart(shapes: &[(u64, i128)]) -> Vec<String> {
+fn what_a_heap_pulls_apart(shapes: &[(u64, i128)], settings: BodySettings) -> Vec<String> {
     let mut wrong = Vec::new();
     for joint in EVERY_JOINT {
         let spin = if joint == Joint::Axle { 3.0 } else { 0.0 };
         for &(cars, length) in shapes {
             for onto in [false, true] {
-                let mut world = a_chain(joint, cars, length, spin);
+                let mut world = a_chain_under(joint, cars, length, spin, settings);
                 if onto {
                     drop_onto(&mut world, 12, cars as f64 * length as f64, 0.0);
                 } else {
@@ -286,7 +298,7 @@ fn what_a_heap_pulls_apart(shapes: &[(u64, i128)]) -> Vec<String> {
 /// (With two balls for an axle or a hinge, one car came apart from its anchor by up to 69 voxels and turned at up to 1,886 radians a second.)
 #[test]
 fn a_heap_that_comes_down_on_a_car_on_one_joint_or_beside_it_does_not_pull_it_off() {
-    let wrong = what_a_heap_pulls_apart(&[(1, 4), (1, 16), (1, 96)]);
+    let wrong = what_a_heap_pulls_apart(&[(1, 4), (1, 16), (1, 96)], with_a_pull());
     assert!(
         wrong.is_empty(),
         "
@@ -298,21 +310,184 @@ fn a_heap_that_comes_down_on_a_car_on_one_joint_or_beside_it_does_not_pull_it_of
     );
 }
 
-/// **Open (2026-12-07):** chains of axles, hinges and rigid joints still come apart, by up to thousands of voxels. The ways found to stop it cost accuracy of hits, which is the
-/// owner's to choose (`docs/decisions/joints-and-cars.md`, "What a joint does when things hit").
 #[test]
-#[ignore = "open: a heap still takes chains of cars apart"]
 fn a_heap_that_comes_down_on_a_chain_of_cars_or_beside_it_does_not_pull_it_apart() {
-    let wrong = what_a_heap_pulls_apart(&[(3, 8), (6, 8)]);
-    assert!(
-        wrong.is_empty(),
-        "
-{}",
-        wrong.join(
-            "
-"
-        )
-    );
+    let wrong = what_a_heap_pulls_apart(&[(3, 8), (6, 8)], with_a_pull());
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// The control of the test above: with the joints left as the impulse joints leave them, the same heaps take the same chains apart, by up to hundreds of voxels.
+#[test]
+fn without_the_joints_put_right_after_a_cut_a_heap_takes_chains_apart() {
+    let settings = BodySettings {
+        correct_joints_in_a_cut_step: false,
+        ..with_a_pull()
+    };
+    let wrong = what_a_heap_pulls_apart(&[(6, 8)], settings);
+    assert!(!wrong.is_empty(), "nothing came apart");
+}
+
+/// Cars of a very heavy and a very light material in turn (20 and 38,600 kg a voxel, the ends of what materials weigh), and cubes of the heavier rained on them: the case that
+/// the softer joints and slacks that were tried let blow up.
+#[test]
+fn a_chain_of_very_unlike_cars_stays_whole_under_a_rain_of_blocks() {
+    for joint in EVERY_JOINT {
+        let mut world = a_chain(joint, 6, 8, if joint == Joint::Axle { 6.0 } else { 0.0 });
+        for car in 0..6 {
+            let density = if car % 2 == 0 { 38_600.0 } else { 20.0 };
+            let mass = MassMoments::sum((0..8).map(|x| MassMoments::of_voxel([x, 0, 0], density)))
+                .properties()
+                .expect("a row has a mass");
+            world.set_mass(BodyId(FIRST_CAR + car), mass).unwrap();
+        }
+        for number in 0..30_u64 {
+            let place = [
+                (number * 7 % 29) as f64 * 1.6 + 0.3,
+                HEIGHT + 3.0 + (number * 11 % 25) as f64,
+                0.4,
+            ];
+            add_block(&mut world, FIRST_FALLING + number, 1, place, [0.0; 3]);
+        }
+        let (widest, fastest) = worst_over(&mut world, 6, 160);
+        assert!(
+            widest < 0.5 && fastest < 300.0,
+            "{joint:?}: apart by {widest}, turning at {fastest}"
+        );
+    }
+}
+
+/// The tick is one step of the solver here, so that a tick that was cut ends with a piece of a cut step: then every joint is closed, which the impulse joints alone leave
+/// open under a hit. A cube goes into the middle car of a chain in free space, from the side, slowly enough that no tick is cut into more steps.
+#[test]
+fn after_a_step_that_was_cut_every_joint_is_closed() {
+    for joint in EVERY_JOINT {
+        let settings = BodySettings {
+            substeps: 1,
+            gravity: [0.0; 3],
+            ..BodySettings::default()
+        };
+        let mut world = a_chain_under(joint, 3, 8, 0.0, settings);
+        add_block(
+            &mut world,
+            FIRST_FALLING,
+            2,
+            // (Not a whole number of ticks' way: a touch at the very end of a step is not cut at.)
+            [12.0, HEIGHT - 0.3, 4.3],
+            [0.0, 0.0, -12.0],
+        );
+        let mut cut_ticks = 0;
+        for tick in 0..40 {
+            let (cuts, steps) = (world.cuts_made(), world.steps_taken());
+            world.step();
+            if world.cuts_made() == cuts || world.steps_taken() != steps + 1 {
+                continue;
+            }
+            cut_ticks += 1;
+            for coupling in 0..3 {
+                let apart = world.pivot_gap(CouplingId(coupling)).unwrap();
+                assert!(
+                    apart < 1e-9,
+                    "{joint:?}, tick {tick}: joint {coupling} is apart by {apart}"
+                );
+            }
+        }
+        assert!(cut_ticks > 0, "{joint:?}: no tick of one step was cut");
+    }
+}
+
+/// Two joints between the same two bodies say some things twice. The solve leaves those out: a rod held at both ends, with cubes that cut steps on it, stays held.
+#[test]
+fn a_rod_held_at_both_ends_stays_held_while_blocks_land_on_it() {
+    for off in [0.0, 0.001] {
+        let mut world = a_chain(Joint::Axle, 1, 8, 3.0);
+        let far = BodyId(2);
+        add_row(&mut world, far, BodyKind::Fixed, 1, at([9.5, HEIGHT, 0.0]));
+        // (The far end's axle, a millimetre off the line the second time.)
+        let pivot = |along: f64| PivotPair {
+            first: [8.25 + along, 0.5, 0.5],
+            second: [along - 0.25, 0.5, 0.5 + off],
+        };
+        world
+            .couple(
+                CouplingId(1),
+                BodyId(FIRST_CAR),
+                far,
+                &[pivot(0.25), pivot(-0.25)],
+                CouplingOptions::default(),
+            )
+            .unwrap();
+        drop_onto(&mut world, 3, 9.0, 0.0);
+        let (mut widest, mut fastest): (f64, f64) = (0.0, 0.0);
+        for _ in 0..160 {
+            world.step();
+            for coupling in 0..2 {
+                widest = widest.max(world.pivot_gap(CouplingId(coupling)).unwrap());
+            }
+            let state = world.state(BodyId(FIRST_CAR)).unwrap();
+            fastest = fastest.max(length_of(state.angular_velocity));
+        }
+        assert!(world.cuts_made() > 0, "no block landed on it");
+        assert!(
+            widest < 0.01 && fastest < 60.0,
+            "{off} off: apart by {widest}, turning at {fastest}"
+        );
+    }
+}
+
+/// A column of rigid cubes with a heavy top that stands on the ground rests still: nothing is cut while it rests, so nothing is put right, and nothing rattles.
+#[test]
+fn a_rigid_column_with_a_heavy_top_rests_still_on_the_ground() {
+    let mut world = BodyWorld::new(BrickCoordinate::ORIGIN, with_a_pull());
+    for x in -1..2 {
+        for z in -1..2 {
+            world.set_terrain_brick(BrickCoordinate::new(x, -1, z), &mut Floor);
+        }
+    }
+    for cube in 0..4_u64 {
+        let place = [10.0, 0.01 + 2.5 * cube as f64, 10.0];
+        add_block(&mut world, FIRST_CAR + cube, 2, place, [0.0; 3]);
+        world
+            .set_can_sleep(BodyId(FIRST_CAR + cube), false)
+            .unwrap();
+    }
+    for cube in 0..3 {
+        let pivot = PivotPair {
+            first: [1.0, 2.25, 1.0],
+            second: [1.0, -0.25, 1.0],
+        };
+        let (below, above) = (BodyId(FIRST_CAR + cube), BodyId(FIRST_CAR + cube + 1));
+        world
+            .couple(
+                CouplingId(cube),
+                below,
+                above,
+                &[pivot],
+                CouplingOptions::default(),
+            )
+            .unwrap();
+        world.make_rigid(CouplingId(cube)).unwrap();
+    }
+    let heavy = MassMoments::sum(
+        (0..8).map(|n| MassMoments::of_voxel([n % 2, n / 2 % 2, n / 4], 100.0 * DENSITY)),
+    )
+    .properties()
+    .expect("a cube has a mass");
+    world.set_mass(BodyId(FIRST_CAR + 3), heavy).unwrap();
+    for _ in 0..600 {
+        world.step();
+    }
+    for tick in 0..200 {
+        world.step();
+        let top = world.state(BodyId(FIRST_CAR + 3)).unwrap();
+        let (speed, turn) = (
+            length_of(top.linear_velocity),
+            length_of(top.angular_velocity),
+        );
+        assert!(
+            speed < 1e-6 && turn < 1e-6,
+            "tick {tick}: the top goes at {speed} and turns at {turn}"
+        );
+    }
 }
 
 /// How far a car's own length is from level, as the height one voxel along it gains.

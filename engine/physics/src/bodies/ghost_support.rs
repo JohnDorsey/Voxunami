@@ -30,6 +30,8 @@ pub(super) struct Piece {
     pub(super) without_margin: bool,
     /// Whether it was solved as a hit (with the settling passes of one).
     pub(super) as_a_hit: bool,
+    /// Whether it was a piece of a step that was cut (after which the joints are put right).
+    pub(super) in_a_cut_step: bool,
 }
 
 /// How a tick was stepped: the pieces it was solved in, one after another, and whether any of them had a contact between bodies on different sides.
@@ -97,7 +99,7 @@ impl BodyWorld {
                 self.parameters.normalized_prediction_distance = 0.0;
             }
             self.forced_hit = Some(piece.as_a_hit);
-            self.solve(piece.length);
+            self.solve(piece.length, piece.in_a_cut_step);
             self.parameters.normalized_prediction_distance = margin;
         }
         self.forced_hit = None;

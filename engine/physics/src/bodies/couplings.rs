@@ -174,7 +174,7 @@ pub(super) struct Coupling {
     pub(super) second: BodyId,
     pub(super) pivots: Vec<PivotPair>,
     pub(super) options: CouplingOptions,
-    joints: Vec<ImpulseJointHandle>,
+    pub(super) joints: Vec<ImpulseJointHandle>,
     /// Whether the coupling was made rigid at the turn its bodies had (`make_rigid`), whatever its pivots hold.
     rigid_at_the_turn_it_had: bool,
 }

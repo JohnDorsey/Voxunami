@@ -4,6 +4,9 @@ The owner asked: can chains of jointed cars be kept from breaking apart with joi
 no real reason matters far more than energy. Prototypes ran inside the game's own `BodyWorld` behind temporary switches (`spikes/chains/prototype.patch`, which applies to commit 9c7f54a, with
 its two harnesses; set `PROBE_JOINTS`), Windows, Rapier 0.36.1 `f64`, with the revolute joint of `engine/physics/tests/joint_stability.rs`. Every number *ran* unless it says otherwise.
 
+**Built the same day** (the owner: "Yes"): cut-only, as `engine/physics/src/bodies/joint_correction.rs`. One thing below was then found wrong: promise (a)'s test was not only a coin flip, its
+two chains were not the same at the start. From one start the promise holds on a rail and fails free of one: see the build log. As built, one stress scene stretched to 0.43 of a voxel for one tick (the table's 0.29 is the prototype's).
+
 ## What had been set aside, and why (read: `loop-probe.md`, `decisions/joints-and-cars.md`)
 - **Multibody (reduced-coordinate) joints**, set aside on 2026-11-09 mainly over **momentum**, not energy: a spinning free rig's centre wandered (2.7 m in 40 s at a 1 ms step), cost grew
   with the cube of the cars (56 cars 71 ms of a 50 ms tick), and energy was gained only at a coarse step or a huge mass ratio.

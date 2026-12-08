@@ -12,6 +12,14 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
 
 ## Open
 
+### `games/voxunami_cave/tests/play.rs`: `a_fire_is_frozen_unless_a_player_in_its_level_is_within_range` and `a_world_saved_while_it_burns_keeps_the_fire_and_it_goes_on_burning_when_loaded`
+
+- **The tests.** Two tests of fire that load a world and wait for it with `Rig::settle` (`tests/common/mod.rs:211`), which fails with `LoadingTimedOut` at its deadline.
+- **Occurrence 1: 2026-12-07**, branch `physics-bugs` (the joint correction, uncommitted), `python tools/test_gate.py --skip-gpu`, Windows, **while a build and test run in WSL went on at the same time**. Both failed with `LoadingTimedOut`; 4,317 other tests passed.
+- **Reruns.** Each alone: passed (14.8 s and 16.9 s). The whole `play` binary, with the machine otherwise idle: 41 of 41 passed (45 s).
+- **Beliefs about the cause.** **Believed, not tested**: the load of the two runs at once made loading miss its deadline. Neither test has a ship with a joint, which is what the branch changed (**read**, not checked by running them without the change under the same load).
+- **What would settle it.** The gate again with the same load, and the time `settle` took, printed when it fails.
+
 ### `renderer/tests/gpu_rendering/facing_cull.rs`: `the_pictures_of_coarse_nodes_are_the_same_to_the_pixel_whether_or_not_the_faces_that_look_away_are_drawn`
 
 - **The test.** Draws a scene of coarse nodes from seeded random cameras (the same cameras every run) with all six faces of each brick and again with only the faces that can look at the camera, and asserts that the two pictures are the same pixel for pixel (`differing == 0`, `facing_cull.rs:79`).

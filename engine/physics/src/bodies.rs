@@ -14,6 +14,7 @@ use region_octree::BrickCube;
 mod couplings;
 mod first_touch;
 mod ghost_support;
+mod joint_correction;
 mod sleeping;
 
 use couplings::Coupling;
@@ -129,6 +130,9 @@ pub struct BodySettings {
     /// the same bit for bit. The question is also what tells the world that a hit has begun: the settling passes of a hit are made from the moment a touch is found, or shapes
     /// that touch are found going against each other.
     pub cut_at_first_touch: bool,
+    /// Whether all the joints are solved exactly after each piece of a step that was cut (`bodies/joint_correction.rs`). Without it the pieces of very unequal length take chains
+    /// of cars apart. It does nothing in a piece of a step that was not cut, or with no coupling.
+    pub correct_joints_in_a_cut_step: bool,
 }
 
 impl Default for BodySettings {
@@ -149,6 +153,7 @@ impl Default for BodySettings {
             settling_passes_between_hits: SETTLING_PASSES_BETWEEN_HITS,
             hit_duration: HIT_DURATION,
             cut_at_first_touch: true,
+            correct_joints_in_a_cut_step: true,
         }
     }
 }
@@ -1043,8 +1048,8 @@ impl BodyWorld {
         self.steps
     }
 
-    /// One step of the solver, `time` seconds long.
-    fn solve(&mut self, time: Real) {
+    /// One step of the solver, `time` seconds long. `in_a_cut_step` is whether it is a piece of a step that was cut at a touch.
+    fn solve(&mut self, time: Real, in_a_cut_step: bool) {
         self.parameters.dt = time;
         // Without the cut the world is not told when a touch is met, so any piece may be a hit; and a mechanism, whose hits are chaotic, is solved as a hit all the time (the
         // comment of `BodySettings::settling_passes_between_hits` says why).
@@ -1069,6 +1074,7 @@ impl BodyWorld {
                 length: time,
                 without_margin: self.parameters.normalized_prediction_distance == 0.0,
                 as_a_hit,
+                in_a_cut_step,
             });
         }
         self.pipeline.step(
@@ -1086,6 +1092,10 @@ impl BodyWorld {
             &(),
             &(),
         );
+        if in_a_cut_step && self.settings.correct_joints_in_a_cut_step && !self.couplings.is_empty()
+        {
+            self.correct_joints();
+        }
         self.hit_time_left = (self.hit_time_left - time).max(0.0);
         if self.recorder.is_some() && self.contact_across_sides() {
             self.crossed = true;

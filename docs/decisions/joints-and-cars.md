@@ -133,7 +133,7 @@ This file records the talk that came before any code; the measurements behind th
   `additional_pgs_iterations`). **A coupled car gets extra substeps by default (owner, 2026-11-09: yes; the number proposed is 4 extra):** a car a thousand times lighter than its partner, swinging
   fast, left a gap of 6.0 mm at the game's settings and 0.16 mm with 12 extra (`build-log.md`, "Joints, step 1").
 - **Since 2026-12-07 the joints are as few as hold what the pivots hold** (mine, inside the same box): two pivots on a line, a hinge's and an axle's, are one revolute joint and not two
-  spherical ones (as three that are not on a line have been one fixed joint since 2026-11-14). See "What a joint does when things hit".
+  spherical ones (as three that are not on a line have been one fixed joint since 2026-11-14); and after a step that was cut at a touch they are all solved directly beside Rapier (the owner). See "What a joint does when things hit".
 - **Planned, not built: the owner will set the kind of joint per ship with commands.** The options named (2026-11-09): impulse joints for everything (the first, above); a multibody with impulse joints for
   the loops; a multibody with an MLCP solver for the loops. This is why the physics layer is given a **coupling = two cars and a list of pivot pairs**, never one joint per block: the choice of solver is
   inside that one box, and nothing outside it (the blocks, the coupling logic, the commands) may know which kind it is.
@@ -424,16 +424,15 @@ the ground and came back, perhaps spinning more slowly. Both reproduced, and one
 - **Fixed: two pivots on a line are one revolute joint** (`bodies/couplings.rs`; mine, inside the box that the solver is in). Of 1,152 scenes of one car on one joint, with blocks of up to 38,600 kg a voxel, none came apart
   (the widest gap 3.5 centimetres, under the heaviest blocks). A rod on an axle also no longer sags (it did, 0.02 degrees at 16 voxels and 0.05 at 48, by an amount that changed with the number of steps of a tick). Balls and
   rigid joints are as they were.
-- **Open, for the owner: chains of several cars still come apart** (six cars on axles, hinges or rigid joints, by up to hundreds of voxels with a dozen blocks coming down; the test of it in `engine/physics/tests/joint_stability.rs`
-  is ignored). It was not reported from play. The owner asked for broader fixes, other joint types included, with breaking apart weighed far above conservation (2026-12-07, measured in `history/chain-probe.md`):
-  - **Multibody joints** (Rapier's only other kind) are the worst choice: ball chains of unequal cars blow up once a car swings into the block it hangs from and panic the library, cost grows with the cube of the cars, and momentum drifts.
-  - **What I would build:** the impulse joints stay, and after each piece of a step that was cut at a touch every joint is solved directly (exact, momentum kept). It held 720 stress scenes, moves no pin, changes nothing
-    where nothing touches or at rest, and passes the game's tests but promise (a), which is a coin flip today (below).
-  - *Stronger, with a price:* the same after every piece (a joint is never apart at all), but tall rigid columns rattle at up to 11 millimetres a second and the pins move.
-  - Softer joints (8,000 hertz; the table in `history/build-log.md`) and no cut in a coupled world also held; the first loosens hit tests, the second makes hits go deeper. (This corrects what stood here: no cut is not
-    worse at the planet hit, which comes out as far apart today at other distances.)
-- **Seen on the way: two tests pass by luck of their numbers.** Promise (a) (`group_on_a_rail.rs`), after the swinging chain's impact with itself, misses at 23 of 30 distances on a rail and 13 with a stranger today; the
-  planet hit (`group_hit_beside_a_planet_on_a_rail.rs`) misses its bound at 45 of 80 starting distances today. Neither is fixed here.
+- **Fixed: chains of several cars** (six cars on axles, hinges or rigid joints came apart by hundreds of voxels with a dozen blocks coming down; not reported from play). The owner asked for broader fixes, other joint types
+  included, with breaking apart weighed far above conservation, and said yes to this one (2026-12-07; measured in `history/chain-probe.md`): **the impulse joints stay, and after each piece of a step that was cut at a touch
+  every joint is solved directly** (`bodies/joint_correction.rs`; exact, momentum kept). A piece that nothing cut is not touched, so no older pin moved and a mechanism at rest is as it was. A joint can still give way for a
+  moment under a violent hit (0.43 voxels for one tick at the most seen, cars of 20 and 38,600 kg a voxel). Not chosen: multibody joints (ball chains of unequal cars blow up once a car swings into the block it hangs from and panic the
+  library, and cost grows with the cube of the cars); the same solve after every piece (never apart at all, but tall rigid columns rattle at up to 11 millimetres a second); softer joints; no cut in a coupled world.
+- **Promise (a) after a mechanism hits itself** (found on the way; not caused by this). Its test passed by luck of its two distances: it compared chains that were not the same at the start (the planet pulled their parts
+  differently for two ticks). From one start, **on a rail the promise holds** through the impact (to 2.5e-13), and the test now asks that. **Free of a rail it does not**: with a stranger near, 12 of 30 distances differ after
+  the impact, by up to 0.19, as the frame of the group is moved by sums that round differently at different speeds. Open, with an ignored test (`group_on_a_rail.rs`).
+- **Seen on the way:** the planet hit (`group_hit_beside_a_planet_on_a_rail.rs`) misses its bound at 45 of 80 starting distances; it passes by luck of its distance. Not fixed.
 - **Not a break of determinism:** nothing in the simulation reads a clock (searched), so a stall cannot change what happens; the lost spin was the solver's runaway, the same on every machine.
 - **Still open:** a second joint between the same two bodies is not made (a rod with an axle at each end held to the ground by both: the second never couples; "One ball for two cars, in one frame" under "Coupling, lock, unlock"
   is why). Confirmed: with the far end on another anchored ship, both couple.

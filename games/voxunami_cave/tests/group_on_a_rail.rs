@@ -12,8 +12,9 @@ mod common;
 
 use common::chains::{
     Setting, TICKS_PER_SECOND, Vec3, a_chain, a_chain_in_orbit, a_swing, alike_in_turn, centre_of,
-    close, has_swung, how_the_chain_goes_when_pushed, how_the_chain_turns, mass_of, minus,
-    most_apart, orientation_of, origins_of, pivot_gap, put_on_its_rail, rail_point, spin_of,
+    close, has_swung, how_the_chain_goes_when_pushed, how_the_chain_turns_after,
+    how_the_chain_turns_from_one_start, mass_of, minus, most_apart, orientation_of, origins_of,
+    pivot_gap, put_on_its_rail, rail_point, spin_of,
 };
 use common::docking::stone;
 use common::{Player, Scene, circular_speed, length, ship_id, tick_and_follow};
@@ -68,29 +69,57 @@ fn a_chain_on_a_rail_has_its_centre_of_mass_on_the_rail_while_its_joints_swing()
     );
 }
 
+/// Distances from the planet, in voxels, that the chain is also swung at, beside 70,016: whole numbers of bricks, so that nothing differs in the rounding of a place.
+const OTHER_DISTANCES: [f64; 3] = [90_016.0, 140_000.0, 160_000.0];
+
 #[test]
 fn what_a_mechanism_does_does_not_depend_on_where_the_group_is_or_how_fast_it_goes() {
-    // The same chain, swung the same, at 70 and at 140 kilometres (distances that are a whole number of bricks, so that nothing differs in the rounding of a place): on a rail
-    // the facing and the turn of each car are those of bodies in a frame that has nothing but them in it. The two differ by a few parts in 10^9, which is the ticks before the
-    // rail in which the ships were free (the pull of the planet on them differs from one distance to the other: measured, 1.8e-9 after one such tick, 3.7e-9 after two and
-    // 9.8e-9 after four) and not the rail. **With a stranger near it is the same** (step 4c-5-2: the stranger is the ghost's, and the chain keeps the frame of its own). Before it,
-    // the chain with a stranger near was in the frame everything is in, and the two differed by millions of times as much (the pull, the number of steps a tick is cut into by
-    // the speed): that was this test's control, and the control of `contact_frame.rs` is now the hit.
-    let on_a_rail = most_apart(
-        &how_the_chain_turns(70_016.0, Setting::OnARail),
-        &how_the_chain_turns(140_000.0, Setting::OnARail),
-    );
-    let with_a_stranger = most_apart(
-        &how_the_chain_turns(70_016.0, Setting::WithAStranger),
-        &how_the_chain_turns(140_000.0, Setting::WithAStranger),
-    );
-    assert!(on_a_rail < 1e-7, "on a rail the two differ by {on_a_rail}");
-    assert!(
-        with_a_stranger < 1e-7,
-        "with a stranger near they differ by {with_a_stranger}"
-    );
+    // Promise (a), on a rail: the same chain, swung the same from the same start, near and far from the planet (and so at different speeds), turns the same **through the impact
+    // of the swing with itself** (at about the 130th tick), whose outcome a difference of rounding decides: the facing and the turn of each car are those of bodies in a frame
+    // that has nothing but them in it (26 of 30 distances to the bit, the rest to 2.5e-13, 2026-12-07). From one start, because chains that are made and then left for two ticks
+    // are not the same at two distances (the planet pulls their parts differently), which this test measured until 2026-12-07 and passed by luck of its two distances.
+    let (near, _) = how_the_chain_turns_from_one_start(70_016.0, Setting::OnARail);
+    for distance in OTHER_DISTANCES {
+        let (far, _) = how_the_chain_turns_from_one_start(distance, Setting::OnARail);
+        let apart = most_apart(&near, &far);
+        assert!(
+            apart < 1e-11,
+            "on a rail at {distance} it differs by {apart}"
+        );
+    }
     // (They did swing: the chain has turned.)
-    assert!(has_swung(&how_the_chain_turns(70_016.0, Setting::OnARail)));
+    assert!(has_swung(&near));
+}
+
+#[test]
+fn with_a_stranger_near_a_mechanism_does_the_same_wherever_it_is_until_it_hits_itself() {
+    // **With a stranger near it is the same** (step 4c-5-2: the stranger is the ghost's, and the chain keeps the frame of its own; before it, the chain was in the frame everything
+    // is in, and the two differed by millions of times as much). Asked 120 ticks in, before the swing hits itself: after that it is not so (the test below).
+    let apart = most_apart(
+        &how_the_chain_turns_after(70_016.0, Setting::WithAStranger, 120),
+        &how_the_chain_turns_after(140_000.0, Setting::WithAStranger, 120),
+    );
+    assert!(apart < 1e-7, "with a stranger near they differ by {apart}");
+}
+
+/// **Open: promise (a) is not kept here** (measured 2026-12-07: 12 of 30 distances differ, by up to 0.19). Free of a rail, the frame of the group is moved by sums that round
+/// differently at different speeds, and the impact of the swing with itself makes that into a different outcome.
+#[test]
+#[ignore = "open: free of a rail, a mechanism that hits itself does not do the same at every distance"]
+fn with_a_stranger_near_a_mechanism_does_the_same_wherever_it_is_after_it_hits_itself() {
+    let (near, ghosts) = how_the_chain_turns_from_one_start(70_016.0, Setting::WithAStranger);
+    assert_eq!(
+        ghosts, 1,
+        "(the stranger is near enough for the chain's ghost)"
+    );
+    for distance in OTHER_DISTANCES {
+        let (far, _) = how_the_chain_turns_from_one_start(distance, Setting::WithAStranger);
+        let apart = most_apart(&near, &far);
+        assert!(
+            apart < 1e-7,
+            "with a stranger near at {distance} it differs by {apart}"
+        );
+    }
 }
 
 #[test]

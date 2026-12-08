@@ -2868,3 +2868,14 @@ No cut in a world with a coupling: hit 6, two of them by 1.9 voxels. Before the 
 
 ## Chains of jointed cars: broader fixes looked into (2026-12-07, branch `physics-bugs`)
 Measured, not built: `chain-probe.md` (multibody joints, Rapier's warm start, a direct solve of the joints after every piece or only in cut steps, a slack). The choice is the owner's: `docs/decisions/joints-and-cars.md`, "What a joint does when things hit".
+
+## Chains of jointed cars held (2026-12-07, branch `physics-bugs`)
+Built: after each piece of a step that was cut at a touch, all joint rows of the world are solved at once by `L D L^T` over blocks of joints (`bodies/joint_correction.rs`), places twice, then speeds (`BodySettings::correct_joints_in_a_cut_step`).
+Tests: the chain test of `engine/physics/tests/joint_stability.rs` is no longer ignored, with its control (setting off), very unlike cars under rain, a rod held at both ends, a rigid column at rest, joints closed after a cut step; the
+solve alone (`block_solve.rs`, 3); a bit-exact pin of a run with cut steps (`tests/couplings.rs`). Broken on purpose: places never put right, speeds never put right, only the cut piece corrected, every piece corrected: each caught. No older pin moved.
+
+The probe's stress scenes again, on the code as built (a throwaway copy of `spikes/chains/methods_harness.rs`, release): 1,056 runs, **none blew up**. One scene is past 0.3 of a voxel: ball joints, cars of 38,600 and 20 kg a voxel by turns
+under a heap, **0.43 for one tick**, closed to 0.01 afterwards (with the setting off it ends 4.5 apart). The prototype's most was 0.29; the cause of the difference was not looked into.
+
+Promise (a), from one start (every ship put back where it was made in the tick that sets the chain swinging), 30 distances against 70,016: on a rail 26 the same to the bit and 4 within 2.5e-13, with the correction and without; with a
+stranger (free of a rail) none to the bit, 10 over 1e-11 with the correction and 12 without, by up to 0.19. The old test (not from one start) passed on its one pair and failed at 23 of 30.

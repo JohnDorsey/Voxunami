@@ -40,6 +40,9 @@
 //! on a body that turns fast only about (the cast that follows a turn, `cast_shapes_nonlinear`, finds nothing when the shape that turns is a voxel one, ran, and parry measures no
 //! distance between voxel shapes to follow it with). A bar of 12 voxels turning at up to 2 radians a second that hits a cube did not depend on the moment of the step to begin with
 //! (0.2 percent), and with the cut it did not, but for one moment, 1.3 percent off.
+//!
+//! **What the cut does to joints.** Its pieces are very unequal, which took chains of jointed cars apart, so the joints are solved exactly after each piece of a step that was
+//! cut (`joint_correction.rs`).
 
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::{self, ShapeCastOptions, ShapeCastStatus};
@@ -108,10 +111,10 @@ impl BodyWorld {
                 // The piece that ends at a touch: no contact may act before it.
                 let margin = self.parameters.normalized_prediction_distance;
                 self.parameters.normalized_prediction_distance = 0.0;
-                self.solve(piece);
+                self.solve(piece, true);
                 self.parameters.normalized_prediction_distance = margin;
             } else {
-                self.solve(piece);
+                self.solve(piece, cuts > 0);
             }
             left = if piece == left { 0.0 } else { left - piece };
         }

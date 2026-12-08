@@ -914,6 +914,56 @@ fn the_state_of_a_run_with_an_axle_and_a_hinge_is_the_same_to_the_bit_on_every_m
 /// Taken on Windows on 2026-12-07 and checked under Linux (WSL) the same day.
 const PINNED_HASH_ON_TWO_PIVOTS: u64 = 7_412_952_490_324_731_515;
 
+/// A run in which steps are cut where bodies touch, so that the joints are solved directly after the pieces (`bodies/joint_correction.rs`): two cars on a ball swinging, one of
+/// them a thousandth of the other's weight a side, and cubes that fly into them. The hash of where they are, and how many steps were cut.
+fn hash_of_the_pinned_run_with_cuts() -> (u64, u64) {
+    let mut world = free_space();
+    two_cars_on_a_ball(&mut world, 4, [0.0; 3], [0.0, 0.0, 1.0], [0.5, 0.0, -1.0]);
+    for id in [FIRST, SECOND] {
+        world
+            .set_brick(id, BrickCoordinate::ORIGIN, &mut Cube(4))
+            .unwrap();
+    }
+    for (number, place) in [
+        [112.0, 101.0, 101.0],
+        [92.0, 102.0, 100.5],
+        [106.0, 112.0, 102.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = BodyId(10 + number as u64);
+        let towards = [104.0, 102.0, 102.0];
+        let velocity = [0, 1, 2].map(|axis| 4.0 * (towards[axis] - place[axis]));
+        add_car(
+            &mut world,
+            id,
+            BodyKind::Dynamic,
+            1,
+            place,
+            velocity,
+            [0.0; 3],
+        );
+        world
+            .set_brick(id, BrickCoordinate::ORIGIN, &mut Cube(1))
+            .unwrap();
+    }
+    for _ in 0..100 {
+        world.step();
+    }
+    (world.state_hash(), world.cuts_made())
+}
+
+#[test]
+fn the_state_of_a_run_with_a_coupling_and_cut_steps_is_the_same_to_the_bit_on_every_machine() {
+    let (hash, cuts) = hash_of_the_pinned_run_with_cuts();
+    assert!(cuts > 0, "no step was cut, so no joint was solved directly");
+    assert_eq!(hash, PINNED_HASH_WITH_CUTS);
+}
+
+/// Taken on Windows on 2026-12-07 and checked under Linux (WSL) the same day.
+const PINNED_HASH_WITH_CUTS: u64 = 17_968_612_455_281_436_068;
+
 /// Taken on Windows on 2026-11-14 and checked under Linux (WSL) the same day. (Moved on purpose from `15_871_630_393_772_392_020`: every body has 15 extra solver passes and a step is cut
 /// where two bodies first touch, step 4c-5-A; the test of the run with both off keeps the old value. Moved on purpose again the same day, from `16_786_669_780_439_343_234`: the solver makes 16 settling
 /// passes after each part of a step, where Rapier makes one, and the piece after a cut is what is left of the step, not a twelfth of a tick at most (`docs/history/loop-probe.md`, section 20);

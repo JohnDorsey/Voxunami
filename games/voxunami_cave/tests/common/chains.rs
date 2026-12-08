@@ -426,6 +426,12 @@ pub enum Setting {
 /// beyond its east end going the same way: near enough to have the chain's ghost, and too far for the swing to touch it. The chain's ships (numbers 1 to 3).
 fn a_swinging_chain_at(distance: f64, speed: f64, stranger: bool) -> (Scene, Vec<GridId>) {
     let mut scene = Scene::in_a_new_world();
+    make_a_chain_at(&mut scene, distance, speed, stranger);
+    (scene, (1..=3).map(ship_id).collect())
+}
+
+/// Makes the cars of a chain (and the stranger, if asked) going at `speed`, and gives them two ticks; where each was made, in the order of their numbers from 1.
+fn make_a_chain_at(scene: &mut Scene, distance: f64, speed: f64, stranger: bool) -> Vec<GridPose> {
     let cars = a_chain();
     let mut at = 0.0;
     let mut made = Vec::new();
@@ -436,9 +442,52 @@ fn a_swinging_chain_at(distance: f64, speed: f64, stranger: bool) -> (Scene, Vec
     if stranger {
         made.push((pose_at(at + 15.0, distance, 0.0), stones(0, 1)));
     }
-    super::docking::make_all_going(&mut scene, made, [0.0, 0.0, speed]);
+    let poses = made.iter().map(|(pose, _)| *pose).collect();
+    super::docking::make_all_going(scene, made, [0.0, 0.0, speed]);
     scene.ticks(2);
-    (scene, (1..=3).map(ship_id).collect())
+    poses
+}
+
+/// The same as [`how_the_chain_turns`], with every ship **put back where it was made, in the tick that sets the chain swinging**, so that chains at two distances begin the
+/// same to the last digit against each other. Without it they do not: in the two ticks before, the planet pulls their parts by different amounts (more or less by a part in
+/// 10^9), and the impact of the swing at the 130th tick makes that into a different outcome at most pairs of distances (23 of 30 on a rail, measured 2026-12-07). Also how
+/// many contact ghosts were made, to say that a stranger was one that the chain had a ghost for.
+pub fn how_the_chain_turns_from_one_start(
+    distance: f64,
+    setting: Setting,
+) -> (Vec<(Orientation, Vec3)>, u64) {
+    let speed = {
+        let scene = Scene::in_a_new_world();
+        super::circular_speed(&scene, 0, distance)
+    };
+    let (mut scene, report) = Scene::reporting_in_a_new_world();
+    let stranger = setting == Setting::WithAStranger;
+    let poses = make_a_chain_at(&mut scene, distance, speed, stranger);
+    let ships: Vec<GridId> = (1..=3).map(ship_id).collect();
+    let set = ships.clone();
+    scene.run(move |world| {
+        for (number, pose) in poses.into_iter().enumerate() {
+            world
+                .set_grid_pose(ship_id(number as u64 + 1), pose)
+                .unwrap();
+        }
+        if stranger {
+            world
+                .set_grid_velocity(ship_id(4), [0.0, 0.0, speed], [0.0; 3])
+                .unwrap();
+        }
+        set_going_in(world, &set, speed, a_swing());
+        if setting == Setting::OnARail {
+            let rail = rail_of_the_group(world, ship_id(0), &set);
+            world.set_grid_rail(set[0], Some(rail)).unwrap();
+        }
+    });
+    scene.ticks(200);
+    let turns = ships
+        .iter()
+        .map(|ship| (orientation_of(&scene, *ship), spin_of(&scene, *ship)))
+        .collect();
+    (turns, report().ghosts_made)
 }
 
 /// The facing and the turn of each car of the chain, 200 ticks (ten seconds) after it is set swinging at this distance from the planet, in this setting.
