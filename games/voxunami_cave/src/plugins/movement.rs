@@ -422,7 +422,9 @@ impl Plugin for MovementPlugin {
 
         let bodies = Arc::clone(&movement);
         registrar.command(
-            CommandSpec::new("fly", "toggles flying and walking").class(CommandClass::Change),
+            CommandSpec::new("fly", "toggles flying and walking")
+                .class(CommandClass::Change)
+                .can_name_a_player(),
             move |context, client, _| {
                 let flying = locked(&bodies).toggle_flying(client);
                 context.answer(
@@ -440,7 +442,9 @@ impl Plugin for MovementPlugin {
             CommandSpec::new(
                 "thrusters",
                 "switches the suit thrusters: in the air the movement keys (and space and shift) push you, and nothing brakes you",
-            ).class(CommandClass::Change),
+            )
+            .class(CommandClass::Change)
+            .can_name_a_player(),
             move |context, client, _| {
                 let thrusters = locked(&bodies).toggle_thrusters(client);
                 context.answer(
@@ -462,9 +466,10 @@ impl Plugin for MovementPlugin {
             )
             .class(CommandClass::Change)
             .default_access(DefaultAccess::Ops)
-            .argument(Argument::word("where").optional())
+            .argument(Argument::word_or_number("where").optional())
             .argument(Argument::rest("numbers").optional())
-            .shown_as(&["", "X Y Z", "PLACE [LATITUDE LONGITUDE | X Y Z]"]),
+            .shown_as(&["", "X Y Z", "PLACE [LATITUDE LONGITUDE | X Y Z]"])
+            .can_name_a_player(),
             move |context, client, arguments| {
                 let mut presence = lock(&players);
                 let outcome = tp(

@@ -216,8 +216,7 @@ pub fn show_screen_with_editor(
         .iter()
         .map(|editor| (ui::Anchor::BottomLeft, editor.area))
         .collect();
-    let mut laid = ui::layout_beside(
-        &screen.uis,
+    let mut laid = screen.layout(
         (size.0 as i32, size.1 as i32),
         ui::scale_for_height(size.1),
         focus,

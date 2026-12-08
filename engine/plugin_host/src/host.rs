@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,13 +18,17 @@ use world_storage::{FarFileMaker, SavedShip, Section, ShipFormat, WorldData};
 
 use entities::EntityCatalog;
 
-use crate::command::{Argument, Asked, CommandClass, CommandNode, CommandSpec};
-use crate::context::{CommandOutcome, Context, Intent, MindContext, Queue, Queued};
+use crate::command::{
+    Argument, Asked, CommandClass, CommandNode, CommandSpec, OTHERS, split_the_player,
+};
+use crate::context::{
+    CommandOutcome, Context, Intent, MindContext, Queue, Queued, send_screen_closed,
+};
 use crate::error::RegistrationError;
 use crate::event::{
     ChannelsChanged, PlayerJoined, PlayerLeft, PromptAnswered, ShipParked, UiResponded,
 };
-use crate::forms::{UiAction, UiClose, UiResponse};
+use crate::forms::{FormOwner, UiAction, UiResponse};
 use crate::hole::{HoleAnswer, HoleRequest};
 use crate::perm_command::{self, PERM_COMMAND};
 use crate::perm_queries::{A_BAN_WINS, A_DENY_GOES_DOWN, NARROWER_WINS};
@@ -35,6 +40,7 @@ use crate::registry::{HandlerKind, Registry, Runner};
 use crate::rules::Target;
 use crate::script_data::{ScriptAttribute, Thing};
 use crate::script_functions;
+use crate::script_screens;
 use crate::script_sharing;
 use crate::scripts::{self, Owner, ServerView, Unread};
 use crate::shared_command::{self, FUNCTION_COMMAND, SHARED_COMMAND};
@@ -344,6 +350,45 @@ impl Caller<'_> {
         }
     }
 
+    /// A command was run on another player. What it said to them is theirs, since it is written to the one it is about;
+    /// the caller hears it too, after the other's name, and the other hears whose doing it was.
+    fn did_to_another(
+        &mut self,
+        world: &mut ServerWorld,
+        other: ClientId,
+        mark: usize,
+        typed: &str,
+        outcome: CommandOutcome,
+    ) -> Result<CommandValue, Fault> {
+        let them = world
+            .nickname(other)
+            .map_or_else(|| "that player".to_owned(), |name| name.as_str().to_owned());
+        if let Some(message) = outcome.failure {
+            return Err(Fault::from(format!("{them}: {message}")));
+        }
+        let heard: Vec<String> = world
+            .replies_since(mark, other)
+            .map(|text| format!("{them}: {text}"))
+            .collect();
+        let who = match &self.actor {
+            Actor::Console => "the console".to_owned(),
+            Actor::Player { nickname, .. } => nickname.as_str().to_owned(),
+        };
+        world.reply(other, &format!("that was {who}, with {typed}"));
+        // (what a button does to the one who pressed it is not told to its owner at every press)
+        if self.pressed().is_none() {
+            for line in heard {
+                self.tell(world, &line);
+            }
+        }
+        Ok(outcome.given.unwrap_or(CommandValue::None))
+    }
+
+    /// The press of a button that the code that runs came of, if it did.
+    fn pressed(&self) -> Option<&Press> {
+        self.acting.first().and_then(Acting::press)
+    }
+
     /// Refuses what is not for the caller, or, while a shared function runs for them, what is not for it. The error is
     /// why; [`refusal`] puts it into words for them.
     fn check(&self, permissions: &Permissions, asked: &Asked, now: u64) -> Result<(), String> {
@@ -384,6 +429,16 @@ impl Caller<'_> {
 
 fn refusal(typed: &str, reason: &str) -> String {
     format!("you may not use {typed}: {reason}")
+}
+
+/// The connected player a command names, by nickname or by key.
+fn player_here(world: &ServerWorld, typed: &str) -> Result<ClientId, Fault> {
+    let (_, client) = perm_words::find_player(world, typed).map_err(Fault::bad_arguments)?;
+    client.ok_or_else(|| {
+        Fault::bad_arguments(format!(
+            "there is no player {typed} here: name one who is connected, or give their key"
+        ))
+    })
 }
 
 /// A command as typed down to the subcommand reached.
@@ -476,6 +531,41 @@ impl CommandRunner<'_> {
             }
             return Ok(CommandValue::None);
         }
+        if call.name == SCREEN_COMMAND && !registry.commands.is_empty() {
+            let spec = screen_spec();
+            let arguments = spec
+                .parse_items(&call.items)
+                .map_err(Fault::bad_arguments)?;
+            let subcommand = arguments.subcommand();
+            let asked = spec.asked(HELP_PACK, subcommand);
+            caller
+                .check_and_remember(
+                    &mut queue.permissions,
+                    &asked,
+                    &typed(&spec, subcommand),
+                    now,
+                )
+                .map_err(Fault::not_permitted)?;
+            let (Some(client), Actor::Player { key, .. }) = (caller.client, &caller.actor) else {
+                return Err(Fault::needs_player(
+                    "/screen dismiss needs a player: the console is not one".to_owned(),
+                ));
+            };
+            let viewer = Owner::Player(*key);
+            let closed = queue.forms.close_all(|to, _, open| {
+                to == client && matches!(open.owner, FormOwner::Script(owner) if owner != viewer)
+            });
+            for (client, id) in &closed {
+                send_screen_closed(world, *client, *id);
+            }
+            let said = match closed.len() {
+                0 => "no screen of another player is up".to_owned(),
+                1 => "took down 1 screen of another player".to_owned(),
+                count => format!("took down {count} screens of other players"),
+            };
+            caller.tell(world, &said);
+            return Ok(CommandValue::None);
+        }
         let Some(entry) = registry.commands.get(call.name.as_str()) else {
             let usages: Vec<String> = commands_seen_by(registry, &queue.permissions, caller, now)
                 .iter()
@@ -487,21 +577,57 @@ impl CommandRunner<'_> {
                 format!("unknown command; try {}", usages.join(", "))
             }));
         };
+        // the words that say which player the command is about, for a command that can be told
+        let (items, named) = if entry.spec.names_a_player_anywhere() {
+            let (items, named) = split_the_player(&call.items);
+            (Cow::Owned(items), named)
+        } else {
+            (Cow::Borrowed(&call.items[..]), Vec::new())
+        };
         let arguments = entry
             .spec
-            .parse_items(&call.items)
+            .parse_items(&items)
             .map_err(Fault::bad_arguments)?;
         let subcommand = arguments.subcommand();
         let asked = typed(&entry.spec, subcommand);
+        if let [_, _, ..] = named.as_slice() {
+            return Err(Fault::bad_arguments(format!(
+                "usage: {}; PLAYER is given twice",
+                arguments.usage()
+            )));
+        }
+        if !named.is_empty() && !entry.spec.names_a_player_at(subcommand) {
+            return Err(Fault::bad_arguments(format!(
+                "usage: {}; there is no argument PLAYER",
+                arguments.usage()
+            )));
+        }
         let node = entry.spec.asked(&entry.pack, subcommand);
         caller
             .check_and_remember(&mut queue.permissions, &node, &asked, now)
             .map_err(Fault::not_permitted)?;
-        let Some(client) = caller.client else {
+        // whom it is about, when that is somebody other than the one who runs it
+        let mut other = None;
+        if let Some(name) = named.first() {
+            let client = player_here(world, name)?;
+            if Some(client) != caller.client {
+                caller
+                    .check_and_remember(
+                        &mut queue.permissions,
+                        &entry.spec.asked_of_another(&entry.pack, subcommand),
+                        &format!("{asked} on another player"),
+                        now,
+                    )
+                    .map_err(Fault::not_permitted)?;
+                other = Some(client);
+            }
+        }
+        let Some(client) = other.or(caller.client) else {
             return Err(Fault::needs_player(format!(
                 "{asked} needs a player: the console is not one"
             )));
         };
+        let mark = world.reply_count();
         let outcome = {
             let mut run = entry
                 .run
@@ -520,6 +646,9 @@ impl CommandRunner<'_> {
             context.outcome
         };
         drain(registry, queue, world, tick);
+        if let Some(other) = other {
+            return caller.did_to_another(world, other, mark, &asked, outcome);
+        }
         match outcome.failure {
             Some(message) => Err(Fault::from(message)),
             None => Ok(outcome.given.unwrap_or(CommandValue::None)),
@@ -542,6 +671,7 @@ impl CommandRunner<'_> {
             HELP_COMMAND if !registry.commands.is_empty() => Some(help_spec()),
             PERM_COMMAND if !registry.commands.is_empty() => Some(perm_command::spec(true)),
             SHARED_COMMAND if !registry.commands.is_empty() => Some(shared_command::spec()),
+            SCREEN_COMMAND if !registry.commands.is_empty() => Some(screen_spec()),
             FUNCTION_COMMAND if !registry.commands.is_empty() => {
                 Some(shared_command::function_spec())
             }
@@ -658,7 +788,9 @@ struct RunningCode<'line, 'host> {
 }
 
 mod functions;
-use functions::{Acting, Spent};
+use functions::{Acting, Press, Spent};
+
+mod screens;
 
 impl RunningCode<'_, '_> {
     fn view(&self) -> ServerView<'_> {
@@ -719,10 +851,11 @@ impl RunningCode<'_, '_> {
             .acting
             .last()
             .and_then(|function| function.lent(permissions));
+        let only_lent = caller.pressed().is_some();
         let world = &*self.runner.world;
         let answered = script_sharing::answer(
             &mut queue.scripts.shared,
-            (&asker, lent.as_ref()),
+            (&asker, lent.as_ref(), only_lent),
             call,
             now,
             || {
@@ -955,7 +1088,11 @@ impl ScriptWorld for RunningCode<'_, '_> {
     }
 
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
-        if call.receiver.is_none() && script_sharing::FUNCTIONS.contains(&call.function.as_str()) {
+        if call.receiver.is_none() && script_screens::FUNCTIONS.contains(&call.function.as_str()) {
+            self.screens(&call)
+        } else if call.receiver.is_none()
+            && script_sharing::FUNCTIONS.contains(&call.function.as_str())
+        {
             self.shared_variables(&call)
         } else if call.receiver.is_none()
             && script_functions::FUNCTIONS.contains(&call.function.as_str())
@@ -966,7 +1103,13 @@ impl ScriptWorld for RunningCode<'_, '_> {
         } else if call.receiver.is_none() && call.function == script_sharing::OWNER {
             self.view().owner_from_key(&call)
         } else if call.receiver.is_none() && call.function == scripts::CALLING_PLAYER_FUNCTION {
-            Ok(self.view().calling_player())
+            // (to a button's function it is who pressed, though it runs as its owner)
+            Ok(match self.runner.caller.pressed() {
+                Some(press) => {
+                    scripts::owner_handle(Owner::Player(press.presser), self.runner.world)
+                }
+                None => self.view().calling_player(),
+            })
         } else if call.function == scripts::MAY_METHOD
             && call.receiver.is_some_and(scripts::is_a_player)
         {
@@ -986,8 +1129,13 @@ impl ScriptWorld for RunningCode<'_, '_> {
 
     fn printed(&mut self, text: &str) {
         // (what is handed over is told at once, so that it comes before the replies of what is called next)
+        // (what a button's function prints is for who pressed it)
+        let presser = self.runner.caller.pressed().map(|press| press.client);
         for line in text.lines() {
-            self.runner.caller.tell(self.runner.world, line);
+            match presser {
+                Some(client) => self.runner.world.reply(client, line),
+                None => self.runner.caller.tell(self.runner.world, line),
+            }
         }
     }
 }
@@ -1033,6 +1181,18 @@ impl HoleRunner for CommandRunner<'_> {
         self.shown = shown;
         Ok(value)
     }
+}
+
+/// The command for what a player does about screens other than press them.
+pub(crate) const SCREEN_COMMAND: &str = "screen";
+
+fn screen_spec() -> CommandSpec {
+    CommandSpec::new(SCREEN_COMMAND, "deals with screens others have shown you")
+        .class(CommandClass::Change)
+        .subcommand(CommandSpec::new(
+            "dismiss",
+            "takes down every screen other players have shown you",
+        ))
 }
 
 /// The name of the command the host provides itself.
@@ -1104,6 +1264,7 @@ fn command_list(registry: &Registry) -> Vec<CommandSpec> {
     specs.push(perm_command::spec(true));
     specs.push(shared_command::spec());
     specs.push(shared_command::function_spec());
+    specs.push(screen_spec());
     specs.sort_by_key(CommandSpec::name);
     specs
 }
@@ -1131,6 +1292,17 @@ fn help(
                 // (more words than the command has subcommands: what `/help` itself says it takes)
                 Some(spec) => {
                     let mut lines = spec.describe(path).ok_or_else(help_line)?;
+                    let pack = pack_of(registry, spec.name());
+                    for named in spec.paths_that_name_a_player(path) {
+                        let of_another = spec.asked_of_another(pack, &named[1..]);
+                        if caller.check(permissions, &of_another, now).is_ok() {
+                            lines.push(format!(
+                                "add player=NAME to /{} to do it to another player (permission {}.{OTHERS})",
+                                named.join(" "),
+                                named.join(".")
+                            ));
+                        }
+                    }
                     if spec.name() == PERM_COMMAND
                         && path.is_empty()
                         && (spec.has_subcommand("why") || spec.has_subcommand("grant"))
@@ -1248,8 +1420,11 @@ fn run_line(
         line_is_code: sigil == Sigil::Code,
         spent: Spent::default(),
     };
-    let value =
-        line_language::evaluate(&line, &mut runner).map_err(|failure| failure.to_string())?;
+    let evaluated = line_language::evaluate(&line, &mut runner);
+    // (a line may have changed a mark, which the line under another player's screen says)
+    screens::refresh_lines(runner.registry, runner.queue, runner.world);
+    screens::send_pending(runner.queue, runner.world);
+    let value = evaluated.map_err(|failure| failure.to_string())?;
     if sigil == Sigil::Code
         && let Some(shown) = runner.shown.take()
     {
@@ -1337,9 +1512,9 @@ fn answer_prompt(
     );
 }
 
-/// A player does something with a form: if the form is open for them and the button is one it has (or the form is modal and
-/// they put it away), the plugins hear of it, and a form that was put away is closed on their screen too. Anything else
-/// is ignored (a message that cannot be read is counted, like any other).
+/// A player does something with a screen: if it is open for them and the button is one it has, as they saw it (or the
+/// screen takes input and they put it away), whoever's screen it is hears of it, and one that was put away is closed on
+/// their window too. Anything else is ignored (a message that cannot be read is counted, like any other).
 fn respond_to_form(
     registry: &Registry,
     queue: &mut Queue,
@@ -1352,15 +1527,23 @@ fn respond_to_form(
         registry.malformed_messages.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    if !queue.forms.respond(client, response.id, response.action) {
+    let Some(owner) = queue.forms.get(client, response.id).map(|open| open.owner) else {
+        return;
+    };
+    if !queue.forms.respond(client, &response, world.world_tick()) {
         return;
     }
     if response.action == UiAction::Dismissed {
-        world.send(
-            Audience::Client(client),
-            UiClose::kind(),
-            UiClose(response.id).encode(),
-        );
+        send_screen_closed(world, client, response.id);
+    }
+    if owner != FormOwner::Game {
+        match &response.action {
+            UiAction::Pressed(action) => {
+                screens::press(registry, queue, world, tick, (client, response.id), action);
+            }
+            UiAction::Dismissed => queue.script_screens.prune(&queue.forms),
+        }
+        return;
     }
     emit_and_drain(
         registry,
@@ -1412,7 +1595,18 @@ impl GameLogic for PluginHost {
     fn client_left(&mut self, client: ClientId, world: &mut ServerWorld) {
         self.prepare(world);
         self.queue.prompts.forget(client);
+        // a screen goes when its owner does, whoever it was up for
+        if let Some(key) = self.queue.scripts.key_of(client) {
+            let owner = FormOwner::Script(Owner::Player(key));
+            let closed = self.queue.forms.close_all(|_, _, open| open.owner == owner);
+            for (viewer, id) in closed {
+                if viewer != client {
+                    send_screen_closed(world, viewer, id);
+                }
+            }
+        }
         self.queue.forms.forget(client);
+        self.queue.script_screens.prune(&self.queue.forms);
         self.queue.scripts.left(client);
         let tick = world.tick();
         emit_and_drain(

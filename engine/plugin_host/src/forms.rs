@@ -1,15 +1,16 @@
-//! Showing a player an interface: a panel the server describes, which the player's client draws, and what the player does
-//! with it, back.
+//! Showing a player an interface: a [`ui::Screen`] the server holds, which the player's client draws, and what the player
+//! does with it, back.
 //!
-//! A plugin shows a form with [`crate::Context::show_ui`] and hears what the player presses as the event [`UiResponded`]. A
-//! form stays until the plugin changes it ([`crate::Context::update_ui`]) or closes it ([`crate::Context::close_ui`]), the
-//! player dismisses a modal one, or the player leaves. The engine keeps which forms are open for whom, so that only the
-//! player a form was shown to can respond to it, and only with a button it has; anything else is ignored.
+//! A plugin shows a screen with [`crate::Context::show_ui`] and hears what the player presses as the event [`UiResponded`];
+//! a script shows one with `server.screens` (`docs/specs/screens-spec.md`). A screen stays until its owner changes or closes
+//! it, the player puts it away, or the player leaves. The engine keeps which screens are open for whom, so that only the
+//! player a screen was shown to can respond to it, and only with a button it has that has not changed since they saw it;
+//! anything else is ignored.
 //!
-//! A *modal* form takes the player's input (the mouse is freed, the world stops hearing keys) and has buttons; one that is not
-//! modal is a panel of the screen, such as a bar the server keeps up to date, and has none.
+//! A screen with a button (or that says so) takes the player's input: the mouse is freed and the world stops hearing keys.
+//! One from another player waits until the player opens it.
 //!
-//! The three messages are the engine's own, so every game's clients can draw a form with no plugin of their own, and a
+//! The three messages are the engine's own, so every game's clients can draw a screen with no plugin of their own, and a
 //! recording shows it.
 
 use std::collections::BTreeMap;
@@ -17,16 +18,28 @@ use std::collections::BTreeMap;
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use namespaced_id::NamespacedId;
 use protocol::{ClientId, Message};
-use ui::{Ui, UiError};
+use ui::{Screen, ScreenError};
 
-/// How many forms may be open for one player at once.
+use crate::scripts::Owner;
+
+/// How many screens of the game's own plugins may be open for one player at once.
 pub const MAXIMUM_FORMS_PER_PLAYER: usize = 8;
+/// How many screens a player may have up of their own scripts.
+pub const MAXIMUM_OWN_SCREENS: usize = 4;
+/// How many screens other players may have up for one player, all of them together.
+pub const MAXIMUM_SCREENS_OF_OTHERS: usize = 4;
+/// And how many of those may be one other player's.
+pub const MAXIMUM_SCREENS_OF_ONE_OTHER: usize = 2;
+/// The ticks that must pass between two presses a player makes on screens of scripts.
+pub const TICKS_BETWEEN_PRESSES: u64 = 5;
+/// The longest line under a screen that says whose it is and what its buttons may use, in bytes.
+pub const MAXIMUM_SENDER_LINE: usize = 600;
 
 fn kind(text: &str) -> NamespacedId {
     text.parse().expect("constant identifier is valid")
 }
 
-/// Which form. Numbered from 1 in the order they are shown, and not used again while the server runs.
+/// Which screen. Numbered from 1 in the order they are shown, and not used again while the server runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FormId(u64);
 
@@ -46,44 +59,51 @@ impl std::fmt::Display for FormId {
     }
 }
 
-/// Why a form could not be shown or changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+/// Why a screen could not be shown or changed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FormError {
     #[error(transparent)]
-    Refused(#[from] UiError),
-    #[error("a form that is not modal has no buttons: the player cannot reach them")]
-    ButtonsNeedAModal,
+    Refused(#[from] ScreenError),
     #[error("a player has at most {MAXIMUM_FORMS_PER_PLAYER} forms open")]
     TooManyForms,
+    #[error("you have {MAXIMUM_OWN_SCREENS} screens up already: close one")]
+    TooManyOwnScreens,
+    #[error(
+        "that player has as many screens from others as they may: {MAXIMUM_SCREENS_OF_OTHERS}, and {MAXIMUM_SCREENS_OF_ONE_OTHER} of one player's"
+    )]
+    TooManyScreensOfOthers,
     #[error("there is no such player to show it to")]
     NotConnected,
     #[error("that form is not open for that player")]
     NotOpen,
 }
 
-/// Whether an interface can be shown as a form.
-pub(crate) fn check(ui: &Ui) -> Result<(), FormError> {
-    ui.check()?;
-    if !ui.modal && !ui.button_ids().is_empty() {
-        return Err(FormError::ButtonsNeedAModal);
-    }
-    Ok(())
-}
-
-/// What a player did with a form.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a player did with a screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
-    /// Pressed the button with this identifier.
-    Pressed(u32),
-    /// Put the form away (Esc). Only a modal form can be.
+    /// Pressed the button that asks for this.
+    Pressed(String),
+    /// Put the screen away (Esc). Only one that takes input can be.
     Dismissed,
 }
 
-/// Server to client: show this form, or replace the form with this number.
+/// Whose a screen is, when it is another player's: what the client says of it, outside the screen itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sender {
+    /// Who, as the client names them while the screen waits to be opened.
+    pub name: String,
+    /// The line under the screen: whose it is and what its buttons may use.
+    pub line: String,
+}
+
+/// Server to client: show this screen, or replace the screen with this number.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiShow {
     pub id: FormId,
-    pub ui: Ui,
+    /// Which edition of the screen this is, counted from 1; a press says which it was made on.
+    pub version: u32,
+    pub screen: Screen,
+    pub from: Option<Sender>,
 }
 
 impl Message for UiShow {
@@ -94,63 +114,96 @@ impl Message for UiShow {
     fn encode(&self) -> Vec<u8> {
         let mut writer = ByteWriter::new();
         writer.write_varint(self.id.get());
-        self.ui.encode(&mut writer);
+        writer.write_varint(u64::from(self.version));
+        match &self.from {
+            Some(sender) => {
+                writer.write_u8(1);
+                writer.write_string(&sender.name);
+                writer.write_string(&sender.line);
+            }
+            None => writer.write_u8(0),
+        }
+        self.screen.encode(&mut writer);
         writer.into_bytes()
     }
 
     fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = ByteReader::new(payload);
         let id = FormId::new(reader.read_varint()?);
-        let ui = Ui::decode(&mut reader)?;
+        let version = read_version(&mut reader)?;
+        let from = match reader.read_u8()? {
+            0 => None,
+            1 => {
+                let name = reader.read_string()?.to_owned();
+                let line = reader.read_string()?.to_owned();
+                if name.len() > MAXIMUM_SENDER_LINE || line.len() > MAXIMUM_SENDER_LINE {
+                    return Err(DecodeError::Invalid("the line under a screen is too long"));
+                }
+                Some(Sender { name, line })
+            }
+            _ => return Err(DecodeError::Invalid("a flag is neither 0 nor 1")),
+        };
+        let screen = Screen::decode(&mut reader)?;
         reader.finish()?;
-        check(&ui).map_err(|_| DecodeError::Invalid("a form is not one that can be shown"))?;
-        Ok(Self { id, ui })
+        Ok(Self {
+            id,
+            version,
+            screen,
+            from,
+        })
     }
 
     fn samples() -> Vec<Self> {
-        use ui::{Anchor, Color, Direction, Node, Panel};
+        use ui::{Fraction, PartKind, Section, Style, Text};
+        let button = |action: &str, text: &str| {
+            PartKind::Button {
+                text: Text::plain(text),
+                action: action.to_owned(),
+            }
+            .into()
+        };
         vec![
             Self {
                 id: FormId::new(1),
-                ui: Ui {
-                    modal: true,
-                    anchor: Anchor::Center,
-                    root: Panel {
-                        title: Some("Delete the level?".to_owned()),
-                        color: Color([20, 20, 40]),
-                        direction: Direction::Column,
-                        children: vec![
-                            Node::Button {
-                                id: 1,
-                                text: "Keep it".to_owned(),
-                            },
-                            Node::Button {
-                                id: 2,
-                                text: "Delete it".to_owned(),
-                            },
-                        ],
+                version: 1,
+                screen: Screen {
+                    root: Section {
+                        title: Some(Text::plain("Delete the level?")),
+                        children: vec![button("keep", "Keep it"), button("delete", "Delete it")],
+                        ..Section::default()
                     },
+                    ..Screen::default()
                 },
+                from: None,
             },
             Self {
                 id: FormId::new(300),
-                ui: Ui {
-                    modal: false,
-                    anchor: Anchor::TopRight,
-                    root: Panel {
-                        title: None,
-                        color: Color([0, 0, 0]),
-                        direction: Direction::Row,
-                        children: vec![Node::Bar {
-                            permille: 640,
-                            cells: 10,
-                            color: Color([200, 30, 30]),
-                        }],
+                version: 70_000,
+                screen: Screen {
+                    root: Section {
+                        children: vec![
+                            PartKind::Bar {
+                                fraction: Fraction::Permille(640),
+                                width: 10,
+                                style: Style::Bad,
+                            }
+                            .into(),
+                        ],
+                        ..Section::default()
                     },
+                    ..Screen::default()
                 },
+                from: Some(Sender {
+                    name: "Alex".to_owned(),
+                    line: "From Alex. It has no buttons.".to_owned(),
+                }),
             },
         ]
     }
+}
+
+fn read_version(reader: &mut ByteReader<'_>) -> Result<u32, DecodeError> {
+    u32::try_from(reader.read_varint()?).map_err(|_| DecodeError::Invalid("a version is too large"))
 }
 
 /// Server to client: a form is over (closed by the plugin or dismissed), so the client stops showing it.
@@ -180,10 +233,12 @@ impl Message for UiClose {
     }
 }
 
-/// Client to server: what the player did with a form.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Client to server: what the player did with a screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiResponse {
     pub id: FormId,
+    /// The edition of the screen the player had when they did it.
+    pub version: u32,
     pub action: UiAction,
 }
 
@@ -195,10 +250,11 @@ impl Message for UiResponse {
     fn encode(&self) -> Vec<u8> {
         let mut writer = ByteWriter::new();
         writer.write_varint(self.id.get());
-        match self.action {
-            UiAction::Pressed(button) => {
+        writer.write_varint(u64::from(self.version));
+        match &self.action {
+            UiAction::Pressed(action) => {
                 writer.write_u8(0);
-                writer.write_varint(u64::from(button));
+                writer.write_string(action);
             }
             UiAction::Dismissed => writer.write_u8(1),
         }
@@ -208,116 +264,246 @@ impl Message for UiResponse {
     fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = ByteReader::new(payload);
         let id = FormId::new(reader.read_varint()?);
+        let version = read_version(&mut reader)?;
         let action = match reader.read_u8()? {
-            0 => UiAction::Pressed(
-                u32::try_from(reader.read_varint()?)
-                    .map_err(|_| DecodeError::Invalid("a button identifier is too large"))?,
-            ),
+            0 => {
+                let action = reader.read_string()?;
+                if !ui::is_name(action) {
+                    return Err(DecodeError::Invalid("an action is not a name"));
+                }
+                UiAction::Pressed(action.to_owned())
+            }
             1 => UiAction::Dismissed,
             _ => return Err(DecodeError::Invalid("an action is not one that is known")),
         };
         reader.finish()?;
-        Ok(Self { id, action })
+        Ok(Self {
+            id,
+            version,
+            action,
+        })
     }
 
     fn samples() -> Vec<Self> {
         vec![
             Self {
                 id: FormId::new(1),
-                action: UiAction::Pressed(2),
+                version: 1,
+                action: UiAction::Pressed("keep".to_owned()),
             },
             Self {
                 id: FormId::new(70_000),
-                action: UiAction::Pressed(1 << 20),
+                version: 1 << 20,
+                action: UiAction::Pressed("a_longer_name_2".to_owned()),
             },
             Self {
                 id: FormId::new(3),
+                version: 2,
                 action: UiAction::Dismissed,
             },
         ]
     }
 }
 
-/// What the engine remembers of a form that is open.
-#[derive(Debug)]
-struct Open {
-    modal: bool,
-    buttons: Vec<u32>,
+/// Whose a screen is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FormOwner {
+    /// A plugin of the game.
+    Game,
+    /// A script, of this player or of the console.
+    Script(Owner),
 }
 
-/// The forms that are open, and the numbering of them.
+/// What the engine remembers of a screen that is open.
+#[derive(Debug)]
+pub(crate) struct Open {
+    pub(crate) owner: FormOwner,
+    pub(crate) screen: Screen,
+    pub(crate) from: Option<Sender>,
+    pub(crate) version: u32,
+    /// For each button, the edition since which what the player sees of it has been the same.
+    since: BTreeMap<String, u32>,
+}
+
+/// The screens that are open, and the numbering of them.
 #[derive(Debug, Default)]
 pub(crate) struct Forms {
     last: u64,
     open: BTreeMap<(ClientId, FormId), Open>,
+    /// When each player last pressed a button of a script's screen, by the time of the world.
+    pressed: BTreeMap<ClientId, u64>,
 }
 
 impl Forms {
-    fn remember(ui: &Ui) -> Open {
-        Open {
-            modal: ui.modal,
-            buttons: ui.button_ids(),
-        }
-    }
-
-    /// How many forms a client has open.
-    fn count(&self, client: ClientId) -> usize {
+    fn of(&self, client: ClientId) -> impl Iterator<Item = &Open> {
         self.open
             .range((client, FormId(0))..=(client, FormId(u64::MAX)))
-            .count()
+            .map(|(_, open)| open)
     }
 
-    /// Records a form shown to `client` and numbers it, if the client may have another.
-    pub(crate) fn show(&mut self, client: ClientId, ui: &Ui) -> Result<FormId, FormError> {
-        check(ui)?;
-        if self.count(client) >= MAXIMUM_FORMS_PER_PLAYER {
-            return Err(FormError::TooManyForms);
+    /// Whether `client`, who is `viewer`, may have one more screen of `owner`'s.
+    fn room_for(&self, client: ClientId, viewer: Owner, owner: FormOwner) -> Result<(), FormError> {
+        let count = |matches: &dyn Fn(FormOwner) -> bool| {
+            self.of(client).filter(|open| matches(open.owner)).count()
+        };
+        match owner {
+            FormOwner::Game => {
+                if count(&|other| other == FormOwner::Game) >= MAXIMUM_FORMS_PER_PLAYER {
+                    return Err(FormError::TooManyForms);
+                }
+            }
+            FormOwner::Script(script) if script == viewer => {
+                if count(&|other| other == owner) >= MAXIMUM_OWN_SCREENS {
+                    return Err(FormError::TooManyOwnScreens);
+                }
+            }
+            FormOwner::Script(_) => {
+                let of_others =
+                    count(&|other| matches!(other, FormOwner::Script(other) if other != viewer));
+                if of_others >= MAXIMUM_SCREENS_OF_OTHERS
+                    || count(&|other| other == owner) >= MAXIMUM_SCREENS_OF_ONE_OTHER
+                {
+                    return Err(FormError::TooManyScreensOfOthers);
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// Records a screen shown to `client` and numbers it, if the client may have another. The screen must be filled.
+    pub(crate) fn show(
+        &mut self,
+        (client, viewer): (ClientId, Owner),
+        owner: FormOwner,
+        screen: Screen,
+        from: Option<Sender>,
+    ) -> Result<FormId, FormError> {
+        screen.check()?;
+        screen.filled(&BTreeMap::new())?;
+        self.room_for(client, viewer, owner)?;
         self.last += 1;
         let id = FormId::new(self.last);
-        self.open.insert((client, id), Self::remember(ui));
+        let since = screen
+            .actions()
+            .into_iter()
+            .map(|action| (action.to_owned(), 1))
+            .collect();
+        self.open.insert(
+            (client, id),
+            Open {
+                owner,
+                screen,
+                from,
+                version: 1,
+                since,
+            },
+        );
         Ok(id)
     }
 
-    /// Replaces an open form's contents.
+    /// Replaces an open screen's contents.
     pub(crate) fn update(
         &mut self,
         client: ClientId,
         id: FormId,
-        ui: &Ui,
+        screen: Screen,
+        from: Option<Sender>,
     ) -> Result<(), FormError> {
-        check(ui)?;
+        screen.check()?;
+        screen.filled(&BTreeMap::new())?;
         let open = self.open.get_mut(&(client, id)).ok_or(FormError::NotOpen)?;
-        *open = Self::remember(ui);
+        let version = open.version.saturating_add(1);
+        let same_line = open.from == from;
+        let since = screen
+            .actions()
+            .into_iter()
+            .map(|action| {
+                let unchanged =
+                    same_line && open.screen.button_text(action) == screen.button_text(action);
+                let since = open
+                    .since
+                    .get(action)
+                    .copied()
+                    .filter(|_| unchanged)
+                    .unwrap_or(version);
+                (action.to_owned(), since)
+            })
+            .collect();
+        open.screen = screen;
+        open.from = from;
+        open.version = version;
+        open.since = since;
         Ok(())
     }
 
-    /// Whether a response is one the player may make: to a form that is open for them, pressing a button it has, or putting
-    /// away a modal one. A form that is put away is no longer open; one with a button pressed stays.
-    pub(crate) fn respond(&mut self, client: ClientId, id: FormId, action: UiAction) -> bool {
-        let Some(open) = self.open.get(&(client, id)) else {
+    pub(crate) fn get(&self, client: ClientId, id: FormId) -> Option<&Open> {
+        self.open.get(&(client, id))
+    }
+
+    /// Whether a response is one the player may make: to a screen that is open for them, pressing a button it has that
+    /// looks as it did in the edition they pressed, or putting away one that takes input. A screen that is put away is no
+    /// longer open; one with a button pressed stays. `now` is the time of the world.
+    pub(crate) fn respond(&mut self, client: ClientId, response: &UiResponse, now: u64) -> bool {
+        let Some(open) = self.open.get(&(client, response.id)) else {
             return false;
         };
-        match action {
-            UiAction::Pressed(button) => open.buttons.contains(&button),
-            UiAction::Dismissed => {
-                let modal = open.modal;
-                if modal {
-                    self.open.remove(&(client, id));
+        match &response.action {
+            UiAction::Pressed(action) => {
+                let seen = open
+                    .since
+                    .get(action)
+                    .is_some_and(|since| (*since..=open.version).contains(&response.version));
+                if !seen {
+                    return false;
                 }
-                modal
+                if open.owner != FormOwner::Game {
+                    let too_soon = self
+                        .pressed
+                        .get(&client)
+                        .is_some_and(|last| now.saturating_sub(*last) < TICKS_BETWEEN_PRESSES);
+                    if too_soon {
+                        return false;
+                    }
+                    self.pressed.insert(client, now);
+                }
+                true
+            }
+            UiAction::Dismissed => {
+                let takes_input = open.screen.wants_input();
+                if takes_input {
+                    self.open.remove(&(client, response.id));
+                }
+                takes_input
             }
         }
     }
 
-    /// Closes a form: whether it was open.
+    /// Closes a screen: whether it was open.
     pub(crate) fn close(&mut self, client: ClientId, id: FormId) -> bool {
         self.open.remove(&(client, id)).is_some()
     }
 
-    /// Closes every form of a client, who has gone.
+    /// Closes the screens that `wanted` picks, and says which they were.
+    pub(crate) fn close_all(
+        &mut self,
+        wanted: impl Fn(ClientId, FormId, &Open) -> bool,
+    ) -> Vec<(ClientId, FormId)> {
+        let closed: Vec<(ClientId, FormId)> = self
+            .open
+            .iter()
+            .filter(|((client, id), open)| wanted(*client, *id, open))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in &closed {
+            self.open.remove(key);
+        }
+        closed
+    }
+
+    /// Closes every screen of a client, who has gone.
     pub(crate) fn forget(&mut self, client: ClientId) {
         self.open.retain(|(owner, _), _| *owner != client);
+        self.pressed.remove(&client);
     }
 
     #[cfg(test)]
@@ -329,32 +515,70 @@ impl Forms {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ui::{Anchor, Color, Direction, Node, Panel};
+    use protocol::PlayerKey;
+    use ui::{PartKind, Section, Text};
 
-    fn modal(buttons: &[u32]) -> Ui {
-        Ui {
-            modal: true,
-            anchor: Anchor::Center,
-            root: Panel {
-                title: None,
-                color: Color::BLACK,
-                direction: Direction::Column,
+    fn with_buttons(actions: &[&str]) -> Screen {
+        labelled(
+            &actions
+                .iter()
+                .map(|action| (*action, "b"))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn labelled(buttons: &[(&str, &str)]) -> Screen {
+        Screen {
+            root: Section {
                 children: buttons
                     .iter()
-                    .map(|id| Node::Button {
-                        id: *id,
-                        text: "b".to_owned(),
+                    .map(|(action, text)| {
+                        PartKind::Button {
+                            text: Text::plain(*text),
+                            action: (*action).to_owned(),
+                        }
+                        .into()
                     })
                     .collect(),
+                ..Section::default()
             },
+            ..Screen::default()
         }
     }
 
-    fn panel() -> Ui {
-        Ui {
-            modal: false,
-            ..modal(&[])
-        }
+    fn panel() -> Screen {
+        Screen::default()
+    }
+
+    fn player(byte: u8) -> Owner {
+        Owner::Player(PlayerKey::new([byte; 32]))
+    }
+
+    fn show(forms: &mut Forms, client: u32, screen: Screen) -> Result<FormId, FormError> {
+        forms.show(
+            (ClientId::new(client), player(client as u8)),
+            FormOwner::Game,
+            screen,
+            None,
+        )
+    }
+
+    fn press(forms: &mut Forms, client: u32, id: FormId, version: u32, action: &str) -> bool {
+        let response = UiResponse {
+            id,
+            version,
+            action: UiAction::Pressed(action.to_owned()),
+        };
+        forms.respond(ClientId::new(client), &response, 100)
+    }
+
+    fn dismiss(forms: &mut Forms, client: u32, id: FormId) -> bool {
+        let response = UiResponse {
+            id,
+            version: 1,
+            action: UiAction::Dismissed,
+        };
+        forms.respond(ClientId::new(client), &response, 100)
     }
 
     #[test]
@@ -389,152 +613,198 @@ mod tests {
         refuses_damaged::<UiShow>();
         refuses_damaged::<UiClose>();
         refuses_damaged::<UiResponse>();
-        // An action number nobody has.
+        // An action number nobody has, and an action that is no name.
         let mut writer = ByteWriter::new();
+        writer.write_varint(1);
         writer.write_varint(1);
         writer.write_u8(9);
         assert!(UiResponse::decode(&writer.into_bytes()).is_err());
-    }
-
-    #[test]
-    fn a_form_that_could_not_be_shown_does_not_decode_either() {
-        // A panel with a button the player cannot reach.
-        let unreachable = Ui {
-            modal: false,
-            ..modal(&[1])
-        };
-        let message = UiShow {
+        let odd = UiResponse {
             id: FormId::new(1),
-            ui: unreachable,
+            version: 1,
+            action: UiAction::Pressed("a b".to_owned()),
         };
-        assert!(UiShow::decode(&message.encode()).is_err());
-        assert!(
-            UiShow::decode(
-                &UiShow {
-                    id: FormId::new(1),
-                    ui: modal(&[1, 2])
-                }
-                .encode()
-            )
-            .is_ok()
-        );
+        assert!(UiResponse::decode(&odd.encode()).is_err());
     }
 
     #[test]
     fn forms_are_numbered_from_1_never_reused_and_at_most_eight_are_open_for_a_player() {
         let mut forms = Forms::default();
         let client = ClientId::new(1);
-        let first = forms.show(client, &panel()).unwrap();
+        let first = show(&mut forms, 1, panel()).unwrap();
         assert_eq!(first, FormId::new(1));
         assert!(forms.close(client, first));
         assert_eq!(
-            forms.show(client, &panel()).unwrap(),
+            show(&mut forms, 1, panel()).unwrap(),
             FormId::new(2),
             "not 1 again"
         );
         for _ in 0..MAXIMUM_FORMS_PER_PLAYER - 1 {
-            forms.show(client, &panel()).unwrap();
+            show(&mut forms, 1, panel()).unwrap();
         }
-        assert_eq!(forms.show(client, &panel()), Err(FormError::TooManyForms));
+        assert_eq!(show(&mut forms, 1, panel()), Err(FormError::TooManyForms));
         // Another player has their own eight.
-        assert!(forms.show(ClientId::new(2), &panel()).is_ok());
+        assert!(show(&mut forms, 2, panel()).is_ok());
         // Closing one makes room.
         assert!(forms.close(client, FormId::new(2)));
-        assert!(forms.show(client, &panel()).is_ok());
+        assert!(show(&mut forms, 1, panel()).is_ok());
     }
 
     #[test]
-    fn only_a_button_the_form_has_can_be_pressed_by_the_player_it_was_shown_to_and_the_form_stays()
-    {
+    fn screens_of_scripts_are_counted_apart_from_the_games_own_and_from_each_other() {
         let mut forms = Forms::default();
-        let (client, other) = (ClientId::new(1), ClientId::new(2));
-        let id = forms.show(client, &modal(&[1, 2])).unwrap();
-        assert!(forms.respond(client, id, UiAction::Pressed(2)));
+        let viewer = (ClientId::new(1), player(1));
+        let script = |forms: &mut Forms, owner: u8| {
+            forms.show(viewer, FormOwner::Script(player(owner)), panel(), None)
+        };
+        for owner in [2, 2, 3, 3] {
+            script(&mut forms, owner).unwrap();
+        }
+        for owner in [2, 4] {
+            assert_eq!(
+                script(&mut forms, owner),
+                Err(FormError::TooManyScreensOfOthers),
+                "{owner}"
+            );
+        }
+        // one's own are not crowded out by others'
+        for _ in 0..MAXIMUM_OWN_SCREENS {
+            script(&mut forms, 1).unwrap();
+        }
+        assert_eq!(script(&mut forms, 1), Err(FormError::TooManyOwnScreens));
+        // nor is the game's
+        for _ in 0..MAXIMUM_FORMS_PER_PLAYER {
+            show(&mut forms, 1, panel()).unwrap();
+        }
+        // and one other player alone has two
+        let mut forms = Forms::default();
+        for _ in 0..MAXIMUM_SCREENS_OF_ONE_OTHER {
+            script(&mut forms, 2).unwrap();
+        }
+        assert_eq!(
+            script(&mut forms, 2),
+            Err(FormError::TooManyScreensOfOthers)
+        );
+    }
+
+    #[test]
+    fn only_a_button_the_screen_has_can_be_pressed_by_the_player_it_was_shown_to_and_it_stays() {
+        let mut forms = Forms::default();
+        let id = show(&mut forms, 1, with_buttons(&["a", "b"])).unwrap();
+        assert!(press(&mut forms, 1, id, 1, "b"));
         assert!(
-            forms.respond(client, id, UiAction::Pressed(2)),
+            press(&mut forms, 1, id, 1, "b"),
             "it stays open and can be pressed again"
         );
+        assert!(!press(&mut forms, 1, id, 1, "c"), "a button it has not");
+        assert!(!press(&mut forms, 2, id, 1, "a"), "another player's");
         assert!(
-            !forms.respond(client, id, UiAction::Pressed(3)),
-            "a button it has not"
+            !press(&mut forms, 1, FormId::new(77), 1, "a"),
+            "no such screen"
         );
         assert!(
-            !forms.respond(other, id, UiAction::Pressed(1)),
-            "another player's"
-        );
-        assert!(
-            !forms.respond(client, FormId::new(77), UiAction::Pressed(1)),
-            "no such form"
+            !press(&mut forms, 1, id, 2, "a"),
+            "an edition there is not yet"
         );
         assert_eq!(forms.len(), 1);
     }
 
     #[test]
-    fn a_modal_form_can_be_dismissed_once_and_a_panel_cannot() {
+    fn a_press_counts_only_if_the_button_looks_as_it_did_when_it_was_pressed() {
         let mut forms = Forms::default();
         let client = ClientId::new(1);
-        let modal_form = forms.show(client, &modal(&[1])).unwrap();
-        let panel_form = forms.show(client, &panel()).unwrap();
-        assert!(!forms.respond(client, panel_form, UiAction::Dismissed));
-        assert!(forms.respond(client, modal_form, UiAction::Dismissed));
+        let id = show(&mut forms, 1, labelled(&[("a", "one"), ("b", "two")])).unwrap();
+        // b is relabelled, a is not
+        forms
+            .update(client, id, labelled(&[("a", "one"), ("b", "other")]), None)
+            .unwrap();
+        assert!(press(&mut forms, 1, id, 1, "a"), "a is as it was");
         assert!(
-            !forms.respond(client, modal_form, UiAction::Dismissed),
-            "it is gone"
+            !press(&mut forms, 1, id, 1, "b"),
+            "b said something else then"
         );
-        assert!(!forms.respond(client, modal_form, UiAction::Pressed(1)));
+        assert!(press(&mut forms, 1, id, 2, "b"));
+        // another line under the screen is another screen to them
+        let line = Sender {
+            name: "x".to_owned(),
+            line: "y".to_owned(),
+        };
+        forms
+            .update(client, id, labelled(&[("a", "one")]), Some(line))
+            .unwrap();
+        assert!(!press(&mut forms, 1, id, 2, "a"));
+        assert!(press(&mut forms, 1, id, 3, "a"));
+        assert!(!press(&mut forms, 1, id, 3, "b"), "the old button is gone");
+        assert_eq!(
+            forms.update(client, FormId::new(9), panel(), None),
+            Err(FormError::NotOpen)
+        );
+        assert_eq!(
+            forms.update(ClientId::new(2), id, panel(), None),
+            Err(FormError::NotOpen)
+        );
+    }
+
+    #[test]
+    fn presses_on_screens_of_scripts_are_a_few_ticks_apart() {
+        let mut forms = Forms::default();
+        let client = ClientId::new(1);
+        let id = forms
+            .show(
+                (client, player(1)),
+                FormOwner::Script(player(1)),
+                with_buttons(&["a"]),
+                None,
+            )
+            .unwrap();
+        let response = UiResponse {
+            id,
+            version: 1,
+            action: UiAction::Pressed("a".to_owned()),
+        };
+        assert!(forms.respond(client, &response, 10));
+        assert!(!forms.respond(client, &response, 14));
+        assert!(forms.respond(client, &response, 15));
+    }
+
+    #[test]
+    fn a_screen_that_takes_input_can_be_dismissed_once_and_a_panel_cannot() {
+        let mut forms = Forms::default();
+        let modal = show(&mut forms, 1, with_buttons(&["a"])).unwrap();
+        let panel_form = show(&mut forms, 1, panel()).unwrap();
+        assert!(!dismiss(&mut forms, 1, panel_form));
+        assert!(dismiss(&mut forms, 1, modal));
+        assert!(!dismiss(&mut forms, 1, modal), "it is gone");
+        assert!(!press(&mut forms, 1, modal, 1, "a"));
         assert_eq!(forms.len(), 1);
     }
 
     #[test]
-    fn updating_replaces_the_buttons_and_only_of_a_form_that_is_open() {
+    fn a_screen_beyond_the_limits_or_not_filled_is_refused() {
         let mut forms = Forms::default();
-        let client = ClientId::new(1);
-        let id = forms.show(client, &modal(&[1])).unwrap();
-        forms.update(client, id, &modal(&[5])).unwrap();
-        assert!(
-            !forms.respond(client, id, UiAction::Pressed(1)),
-            "the old button is gone"
-        );
-        assert!(forms.respond(client, id, UiAction::Pressed(5)));
-        assert_eq!(
-            forms.update(client, FormId::new(9), &modal(&[])),
-            Err(FormError::NotOpen)
-        );
-        assert_eq!(
-            forms.update(ClientId::new(2), id, &modal(&[])),
-            Err(FormError::NotOpen)
-        );
-        // A form cannot be updated into one that is not allowed.
-        assert_eq!(
-            forms.update(
-                client,
-                id,
-                &Ui {
-                    modal: false,
-                    ..modal(&[1])
-                }
-            ),
-            Err(FormError::ButtonsNeedAModal)
-        );
-    }
-
-    #[test]
-    fn a_form_beyond_the_limits_of_an_interface_is_refused() {
-        let mut forms = Forms::default();
-        let mut too_long = modal(&[]);
-        too_long.root.title = Some("x".repeat(ui::MAXIMUM_TEXT_CHARACTERS + 1));
-        assert_eq!(
-            forms.show(ClientId::new(1), &too_long),
-            Err(FormError::Refused(UiError::TextTooLong))
-        );
+        let mut too_long = panel();
+        too_long.root.title = Some(Text::plain("x".repeat(ui::MAXIMUM_TEXT_CHARACTERS + 1)));
+        let unfilled = Screen {
+            root: Section {
+                title: Some(Text::Value("who".to_owned())),
+                ..Section::default()
+            },
+            ..Screen::default()
+        };
+        for screen in [too_long, unfilled] {
+            assert!(matches!(
+                show(&mut forms, 1, screen),
+                Err(FormError::Refused(_))
+            ));
+        }
         assert_eq!(forms.len(), 0, "nothing was recorded");
     }
 
     #[test]
     fn forgetting_a_client_closes_its_forms_and_nobody_elses() {
         let mut forms = Forms::default();
-        forms.show(ClientId::new(1), &panel()).unwrap();
-        forms.show(ClientId::new(2), &panel()).unwrap();
+        show(&mut forms, 1, panel()).unwrap();
+        show(&mut forms, 2, panel()).unwrap();
         forms.forget(ClientId::new(1));
         assert_eq!(forms.len(), 1);
     }

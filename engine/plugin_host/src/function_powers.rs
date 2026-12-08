@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use protocol::PlayerKey;
 
-use crate::command::Asked;
+use crate::command::{Asked, OTHERS};
 use crate::rules::{Effect, Target};
 use crate::scripts::Owner;
 use crate::shared_store::Verb;
@@ -62,10 +62,15 @@ impl Powers {
 
     /// Whether the mark lets the function ask for this.
     pub(crate) fn covers(&self, asked: &Asked) -> bool {
-        self.ceiling
-            .iter()
-            .flatten()
-            .any(|target| target.covers(&asked.id, asked.class, Effect::Allow))
+        // doing a command to another player is only in a mark that says so by name, never in everything below something
+        let to_another = asked.id.path().last().is_some_and(|last| last == OTHERS);
+        self.ceiling.iter().flatten().any(|target| {
+            if to_another {
+                matches!(target, Target::Command(id) if *id == asked.id)
+            } else {
+                target.covers(&asked.id, asked.class, Effect::Allow)
+            }
+        })
     }
 
     /// What the mark covers, as it is said to a player: `test:level, test:ship.*`.

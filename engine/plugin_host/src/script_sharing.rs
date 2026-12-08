@@ -59,17 +59,27 @@ pub(crate) struct Lent<'a> {
     pub loans: &'a BTreeSet<Loan>,
 }
 
+/// The refusal of what a button's function was not lent.
+fn only_what_was_lent() -> ScriptError {
+    ScriptError::new(
+        ErrorKind::Permission,
+        "a function run by a button reaches only the shared variables it was lent",
+    )
+}
+
 /// Who a read or a write of a variable is done as: the one who runs the script, or, where they may not and the function
-/// they are in was lent it, the function's owner. A refusal is thus always said of the one who runs the script.
+/// they are in was lent it, the function's owner. A refusal is thus always said of the one who runs the script. With
+/// `only_lent` (a function run by a button) it is the owner by a loan, or nobody.
 fn doing_as<'a>(
     store: &SharedVariables,
     asker: &'a Asker,
     lent: Option<&'a Lent<'_>>,
     (name, serial, verb): (&str, u64, Verb),
+    only_lent: bool,
     now: u64,
-) -> &'a Asker {
-    if store.may(asker, name, serial, verb, now) {
-        return asker;
+) -> Result<&'a Asker, ScriptError> {
+    if !only_lent && store.may(asker, name, serial, verb, now) {
+        return Ok(asker);
     }
     let of_this = |loan: &Loan| loan.variable == name && loan.serial == serial && loan.verb == verb;
     match lent {
@@ -77,9 +87,10 @@ fn doing_as<'a>(
             if lent.loans.iter().any(of_this)
                 && store.may_pass_on(&lent.lender, name, serial, verb, now) =>
         {
-            &lent.lender
+            Ok(&lent.lender)
         }
-        _ => asker,
+        _ if only_lent => Err(only_what_was_lent()),
+        _ => Ok(asker),
     }
 }
 
@@ -88,7 +99,7 @@ fn doing_as<'a>(
 /// that an owner is, as the script holds them.
 pub(crate) fn answer(
     store: &mut SharedVariables,
-    (asker, lent): (&Asker, Option<&Lent<'_>>),
+    (asker, lent, only_lent): (&Asker, Option<&Lent<'_>>, bool),
     call: &ScriptCall,
     now: u64,
     may_create: impl FnOnce() -> Result<(), ScriptError>,
@@ -120,6 +131,9 @@ pub(crate) fn answer(
         KeptValue::Integer(serial) => u64::try_from(*serial).map_err(|_| wrong()),
         _ => Err(wrong()),
     };
+    if only_lent && !matches!(call.function.as_str(), FIND | GET | SET) {
+        return Err(only_what_was_lent());
+    }
     match (call.function.as_str(), data.as_slice()) {
         (ALL, []) => Ok(ScriptValue::List(
             store
@@ -142,7 +156,8 @@ pub(crate) fn answer(
         }
         (GET, [wanted, number]) => {
             let (wanted, serial) = (name(wanted)?, serial(number)?);
-            let as_whom = doing_as(store, asker, lent, (&wanted, serial, Verb::Read), now);
+            let variable = (wanted.as_str(), serial, Verb::Read);
+            let as_whom = doing_as(store, asker, lent, variable, only_lent, now)?;
             store
                 .read(as_whom, &wanted, serial, now)
                 .map(|value| ScriptValue::Data(value.clone()))
@@ -150,7 +165,8 @@ pub(crate) fn answer(
         }
         (SET, [wanted, number, value]) => {
             let (wanted, serial) = (name(wanted)?, serial(number)?);
-            let as_whom = doing_as(store, asker, lent, (&wanted, serial, Verb::Write), now);
+            let variable = (wanted.as_str(), serial, Verb::Write);
+            let as_whom = doing_as(store, asker, lent, variable, only_lent, now)?;
             store
                 .write(as_whom, &wanted, serial, (*value).clone(), now)
                 .map(|()| ScriptValue::None)

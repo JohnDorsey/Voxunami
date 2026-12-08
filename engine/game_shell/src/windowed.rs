@@ -529,11 +529,11 @@ impl<G: GameDefinition> Viewer<G> {
     fn click_on_the_screen(&mut self) {
         let screen = self.screen();
         let size = self.size();
-        let laid = ui::layout(
-            &screen.uis,
+        let laid = screen.layout(
             (size.0 as i32, size.1 as i32),
             ui::scale_for_height(size.1),
             None,
+            &[],
         );
         if let Some(action) = screen.click(&laid, self.cursor.0 as i32, self.cursor.1 as i32) {
             self.session.apply_screen_action(action);
@@ -947,7 +947,11 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                                 viewer.set_mouse_captured(false);
                                 viewer.keys.insert(code);
                             } else {
-                                if !viewer.keys.contains(&code) {
+                                // (a screen of another player's that waits has the key before the game does)
+                                if !viewer.keys.contains(&code)
+                                    && !(code == KeyCode::KeyO
+                                        && viewer.session.open_waiting_screen())
+                                {
                                     viewer.session.key_pressed(code);
                                 }
                                 viewer.keys.insert(code);

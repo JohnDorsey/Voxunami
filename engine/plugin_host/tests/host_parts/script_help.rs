@@ -122,6 +122,7 @@ fn help_of_the_server_and_of_its_collections() {
             "  levels: the levels: help(server.levels)",
             "  shared_variables: variables the server keeps for scripts to share: help(server.shared_variables)",
             "  shared_functions: functions the server keeps for scripts to share: help(server.shared_functions)",
+            "  screens: screens a script shows a player: help(server.screens)",
             "  ticks: the world's clock, in ticks",
         ]
     );

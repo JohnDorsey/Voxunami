@@ -41,8 +41,10 @@ fn a_loan_is_of_the_variable_that_has_its_serial_and_no_other_of_the_name() {
             &caller,
             Some(&lent),
             ("score", second, Verb::Read),
+            false,
             0,
-        );
+        )
+        .unwrap();
         assert_eq!(as_whom.owner == owner.owner, as_the_owner, "{lent_serial}");
     }
 }

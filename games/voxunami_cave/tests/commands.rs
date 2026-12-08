@@ -182,7 +182,61 @@ fn help_of_a_command_with_subcommands_says_a_line_for_each() {
     assert_eq!(
         reply_to(&mut rig, &mut player, "/help tp"),
         [
-            "/tp, /tp X Y Z, /tp PLACE [LATITUDE LONGITUDE | X Y Z]: goes to a place or to coordinates; /tp alone lists the places"
+            "/tp, /tp X Y Z, /tp PLACE [LATITUDE LONGITUDE | X Y Z]: goes to a place or to coordinates; /tp alone lists the places",
+            "add player=NAME to /tp to do it to another player (permission tp.others)"
         ]
+    );
+}
+
+#[test]
+fn the_commands_that_move_a_player_can_name_one() {
+    let mut rig = Rig::new();
+    let mut first = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
+    let mut second = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
+    rig.settle(&mut [&mut first, &mut second]);
+    first.take_command_replies();
+    second.take_command_replies();
+    for (command, heard) in [
+        (
+            "/tp 20.5 120 -3.25 player=player_2",
+            "teleported to 20.5 120 -3.25",
+        ),
+        ("/fly player=player_2", "you are walking"),
+        ("/thrusters player=player_2", "your thrusters are on"),
+    ] {
+        assert_eq!(
+            reply_to(&mut rig, &mut first, command),
+            [format!("player_2: {heard}")],
+            "{command}"
+        );
+        let name = command.split(' ').next().unwrap();
+        rig.settle(&mut [&mut second]);
+        assert_eq!(
+            second.take_command_replies(),
+            [heard.to_owned(), format!("that was player, with {name}")],
+            "{command}"
+        );
+    }
+    // it was the other who went, and the one who typed stayed
+    assert_eq!(
+        reply_to(
+            &mut rig,
+            &mut first,
+            ">[(p.position_in_level.x, p.position_in_level.z) for p in server.players.get_all()]"
+        ),
+        ["[(16.5, 16.5), (20.5, -3.25)]"]
+    );
+}
+
+#[test]
+fn tp_takes_numbers_from_code() {
+    let mut rig = Rig::new();
+    let mut player = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
+    rig.settle(&mut [&mut player]);
+    player.take_command_replies();
+    // (the first word was a text only, so this was refused as bad arguments, silently where the result was not read)
+    assert_eq!(
+        reply_to(&mut rig, &mut player, ">r = commands.tp(20.5, 120, -3.25)"),
+        ["teleported to 20.5 120 -3.25"]
     );
 }

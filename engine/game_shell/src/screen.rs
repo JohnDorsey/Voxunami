@@ -9,7 +9,10 @@
 //! The topmost modal interface (the last one in the list that is modal) takes the player's input: the world hears
 //! nothing while there is one.
 
-use plugin_host::{FormId, Prompt, PromptId, UiAction};
+use std::collections::BTreeMap;
+
+use namespaced_id::NamespacedId;
+use plugin_host::{FormId, Prompt, PromptId, Sender, UiAction, UiShow};
 use ui::{Anchor, Color, Direction, Layout, MAXIMUM_TEXT_CHARACTERS, Node, Panel, Ui, next_button};
 
 const STATUS_COLOR: Color = Color([20, 20, 30]);
@@ -18,6 +21,81 @@ const QUESTION_COLOR: Color = Color([30, 30, 70]);
 /// Text that is not for the player to read closely: where they are and how the game feels.
 const DIM_TEXT: Color = Color([210, 210, 210]);
 const REPLY_TEXT: Color = Color([255, 230, 150]);
+/// Around another player's screen and the line that says whose it is.
+const SENDER_COLOR: Color = Color([45, 35, 10]);
+/// The key that opens another player's screen, as it is said to the player.
+pub const OPEN_WAITING_SCREEN: &str = "O";
+
+/// A screen the server has shown and not closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownForm {
+    pub id: FormId,
+    /// Which edition of it this is, which a press says.
+    pub version: u32,
+    /// Whose it is, when it is another player's.
+    pub from: Option<Sender>,
+    /// What is laid out.
+    pub ui: Ui,
+    /// What each button of `ui` asks for, by its identifier. An action keeps its identifier through every edition, so
+    /// that the keyboard's place stays on it.
+    pub actions: BTreeMap<u32, String>,
+    /// Whether the player has opened it: another player's screen that takes input is not drawn until they have.
+    pub opened: bool,
+    next_button: u32,
+}
+
+impl ShownForm {
+    /// A screen seen for the first time. `block_color` says what colour a block is drawn in.
+    pub fn new(show: UiShow, block_color: &dyn Fn(&NamespacedId) -> Color) -> Self {
+        let mut form = Self {
+            id: show.id,
+            version: 0,
+            from: None,
+            ui: Ui {
+                modal: false,
+                anchor: Anchor::Center,
+                root: Panel {
+                    title: None,
+                    color: Color::BLACK,
+                    direction: Direction::Column,
+                    children: Vec::new(),
+                },
+            },
+            actions: BTreeMap::new(),
+            opened: false,
+            next_button: 0,
+        };
+        form.replace(show, block_color);
+        form
+    }
+
+    /// A new edition of it.
+    pub fn replace(&mut self, show: UiShow, block_color: &dyn Fn(&NamespacedId) -> Color) {
+        let before = std::mem::take(&mut self.actions);
+        let (actions, next_button) = (&mut self.actions, &mut self.next_button);
+        self.ui = show.screen.drawn(block_color, &mut |action| {
+            let kept = before
+                .iter()
+                .find(|(_, other)| *other == action)
+                .map(|(id, _)| *id);
+            let id = kept.unwrap_or_else(|| {
+                *next_button = next_button.wrapping_add(1);
+                *next_button
+            });
+            actions.insert(id, action.to_owned());
+            id
+        });
+        self.version = show.version;
+        self.from = show.from;
+        // one that stops taking input has to be opened again if it takes it up again
+        self.opened &= self.ui.modal;
+    }
+
+    /// Whether it waits for the player to open it.
+    pub fn waits(&self) -> bool {
+        self.from.is_some() && self.ui.modal && !self.opened
+    }
+}
 
 /// The text the window supplies for what it knows and the session does not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,12 +121,16 @@ pub enum Source {
 }
 
 /// What the player's input did to the screen, for the session to tell the server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenAction {
     /// Chose option `choice` (counted from 0) of the question.
     Answer { question: PromptId, choice: u32 },
-    /// Did something with a form.
-    Form { form: FormId, action: UiAction },
+    /// Did something with a form, of the edition they saw.
+    Form {
+        form: FormId,
+        version: u32,
+        action: UiAction,
+    },
 }
 
 /// The interfaces to draw, in order (later over earlier), and where each came from.
@@ -56,6 +138,11 @@ pub enum ScreenAction {
 pub struct Screen {
     pub uis: Vec<Ui>,
     pub sources: Vec<Source>,
+    /// What is said about other players' screens: whose each one that is drawn is, and that one waits. It is at the top of
+    /// the window and drawn over everything in `uis`, so that no screen can cover it, move it off or pass for it.
+    pub banner: Vec<Ui>,
+    /// For each form drawn, its edition and what its buttons ask for.
+    forms: BTreeMap<FormId, (u32, BTreeMap<u32, String>)>,
 }
 
 /// The most letters a line of the window's own text (its status, the command typed, the reply to the last one) may have. The layout breaks it into lines that fit the screen
@@ -132,11 +219,16 @@ fn question_ui(question: &Prompt, waiting: usize) -> Ui {
 /// then modal forms), the command line and its reply at the bottom, and the question over everything.
 pub fn build(
     questions: &[Prompt],
-    forms: &[(FormId, Ui)],
+    forms: &[ShownForm],
     overlays: &[Ui],
     text: &ScreenText,
 ) -> Screen {
     let mut screen = Screen::default();
+    for form in forms.iter().filter(|form| !form.waits()) {
+        screen
+            .forms
+            .insert(form.id, (form.version, form.actions.clone()));
+    }
     let mut add = |source: Source, ui: Ui| {
         screen.sources.push(source);
         screen.uis.push(ui);
@@ -149,6 +241,13 @@ pub fn build(
     }
     for (index, overlay) in overlays.iter().enumerate() {
         add(Source::Overlay(index), overlay.clone());
+    }
+    // (another player's screen that takes no input is under what the player types and is told)
+    for form in forms
+        .iter()
+        .filter(|form| form.from.is_some() && !form.ui.modal)
+    {
+        add(Source::Form(form.id), form.ui.clone());
     }
     // The command line sits closest to the bottom edge and the reply stacks above it.
     if let Some(typing) = &text.typing {
@@ -174,8 +273,10 @@ pub fn build(
         );
     }
     for modal in [false, true] {
-        for (id, ui) in forms.iter().filter(|(_, ui)| ui.modal == modal) {
-            add(Source::Form(*id), ui.clone());
+        for form in forms.iter().filter(|form| {
+            form.ui.modal == modal && !form.waits() && (form.from.is_none() || modal)
+        }) {
+            add(Source::Form(form.id), form.ui.clone());
         }
     }
     if let Some(oldest) = questions.first() {
@@ -183,6 +284,28 @@ pub fn build(
             Source::Question(PromptId::new(oldest.id.get())),
             question_ui(oldest, questions.len()),
         );
+    }
+    let mut said: Vec<String> = forms
+        .iter()
+        .filter(|form| !form.waits())
+        .filter_map(|form| form.from.as_ref())
+        .map(|sender| sender.line.clone())
+        .collect();
+    let mut waiting = forms.iter().filter(|form| form.waits());
+    if let Some(sender) = waiting.next().and_then(|first| first.from.as_ref()) {
+        let more = match waiting.count() {
+            0 => String::new(),
+            count => format!(" ({count} more)"),
+        };
+        said.push(format!(
+            "{} has a screen for you: press {OPEN_WAITING_SCREEN}{more}",
+            sender.name
+        ));
+    }
+    if !said.is_empty() {
+        screen
+            .banner
+            .push(lines(Anchor::Top, SENDER_COLOR, REPLY_TEXT, &said));
     }
     screen
 }
@@ -200,12 +323,72 @@ impl Screen {
                 question: *question,
                 choice: button,
             }),
-            Source::Form(form) => Some(ScreenAction::Form {
-                form: *form,
-                action: UiAction::Pressed(button),
-            }),
+            Source::Form(form) => {
+                let (version, actions) = self.forms.get(form)?;
+                Some(ScreenAction::Form {
+                    form: *form,
+                    version: *version,
+                    action: UiAction::Pressed(actions.get(&button)?.clone()),
+                })
+            }
             _ => None,
         }
+    }
+
+    /// Lays the screen out for a window of `size` pixels, with the banner on top of everything and a button it hides not
+    /// there to be clicked. `taken` is what else is on the window already (the script box).
+    pub fn layout(
+        &self,
+        size: (i32, i32),
+        scale: i32,
+        focus: Option<u32>,
+        taken: &[(Anchor, ui::Rect)],
+    ) -> Layout {
+        let banner = ui::layout(&self.banner, size, scale, None);
+        let areas: Vec<ui::Rect> = banner
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                ui::Draw::Rect { area, .. } => Some(*area),
+                ui::Draw::Text { .. } => None,
+            })
+            .collect();
+        let mut taken = taken.to_vec();
+        if let Some(bottom) = areas.iter().map(|area| area.y + area.height).max() {
+            let area = ui::Rect {
+                x: 0,
+                y: 0,
+                width: size.0,
+                height: bottom,
+            };
+            taken.extend(
+                [Anchor::TopLeft, Anchor::Top, Anchor::TopRight].map(|anchor| (anchor, area)),
+            );
+        }
+        let mut laid = ui::layout_beside(&self.uis, size, scale, focus, &taken);
+        laid.buttons.retain(|button| {
+            let button = button.area;
+            !areas.iter().any(|area| {
+                button.x < area.x + area.width
+                    && area.x < button.x + button.width
+                    && button.y < area.y + area.height
+                    && area.y < button.y + button.height
+            })
+        });
+        laid.draws.extend(banner.draws);
+        laid
+    }
+
+    /// Leaves out the interfaces whose source `keep` does not want.
+    pub fn retain(&mut self, keep: impl Fn(&Source) -> bool) {
+        let mut kept = self
+            .sources
+            .iter()
+            .map(&keep)
+            .collect::<Vec<_>>()
+            .into_iter();
+        self.uis.retain(|_| kept.next().unwrap_or(false));
+        self.sources.retain(keep);
     }
 
     /// What a click at a pixel does: presses the button there, if it is one of the interface that has the input.
@@ -253,6 +436,7 @@ impl Screen {
             ScreenKey::Dismiss => match self.sources[modal] {
                 Source::Form(form) => Some(ScreenAction::Form {
                     form,
+                    version: self.forms.get(&form)?.0,
                     action: UiAction::Dismissed,
                 }),
                 _ => None,
@@ -273,7 +457,25 @@ mod tests {
         forms: &[(FormId, Ui)],
         text: &ScreenText,
     ) -> Screen {
-        build(questions, forms, &[], text)
+        let forms: Vec<ShownForm> = forms.iter().map(|(id, ui)| shown(*id, ui)).collect();
+        build(questions, &forms, &[], text)
+    }
+
+    /// A screen of the game's own, drawn as `ui`; its button `n` asks for `bn`.
+    fn shown(id: FormId, ui: &Ui) -> ShownForm {
+        ShownForm {
+            id,
+            version: 1,
+            from: None,
+            actions: ui
+                .button_ids()
+                .into_iter()
+                .map(|button| (button, format!("b{button}")))
+                .collect(),
+            ui: ui.clone(),
+            opened: false,
+            next_button: 0,
+        }
     }
 
     fn question(id: u64, title: &str, options: &[&str]) -> Prompt {
@@ -301,6 +503,11 @@ mod tests {
                     .collect(),
             },
         }
+    }
+
+    /// The press of the button `n` of a screen made by [`shown`].
+    fn pressed(button: u32) -> UiAction {
+        UiAction::Pressed(format!("b{button}"))
     }
 
     fn text(status: &[&str], typing: Option<&str>, reply: Option<&str>) -> ScreenText {
@@ -518,7 +725,8 @@ mod tests {
             screen.click(&laid, second.area.x, second.area.y),
             Some(ScreenAction::Form {
                 form: FormId::new(3),
-                action: UiAction::Pressed(11)
+                version: 1,
+                action: pressed(11)
             })
         );
         // Nothing modal: a click presses nothing, whatever is under it.
@@ -543,6 +751,7 @@ mod tests {
         let form = |action| {
             Some(ScreenAction::Form {
                 form: FormId::new(3),
+                version: 1,
                 action,
             })
         };
@@ -561,12 +770,12 @@ mod tests {
         assert_eq!(focus, Some(12));
         assert_eq!(
             screen.key(&mut focus, ScreenKey::Activate),
-            form(UiAction::Pressed(12))
+            form(pressed(12))
         );
         // A number presses the button in that place and gives it the focus.
         assert_eq!(
             screen.key(&mut focus, ScreenKey::Number(2)),
-            form(UiAction::Pressed(11))
+            form(pressed(11))
         );
         assert_eq!(focus, Some(11));
         assert_eq!(screen.key(&mut focus, ScreenKey::Number(0)), None);
@@ -688,5 +897,217 @@ mod tests {
         );
         let mut focus = None;
         assert_eq!(screen.key(&mut focus, ScreenKey::Number(1)), None);
+    }
+
+    /// The message that shows buttons asking for these, as another player's when `from` names one.
+    fn show(id: u64, version: u32, actions: &[&str], from: Option<&str>) -> UiShow {
+        UiShow {
+            id: FormId::new(id),
+            version,
+            screen: ui::Screen {
+                root: ui::Section {
+                    children: actions
+                        .iter()
+                        .map(|action| {
+                            ui::PartKind::Button {
+                                text: ui::Text::plain(*action),
+                                action: (*action).to_owned(),
+                            }
+                            .into()
+                        })
+                        .collect(),
+                    ..ui::Section::default()
+                },
+                ..ui::Screen::default()
+            },
+            from: from.map(|name| Sender {
+                name: name.to_owned(),
+                line: format!("From {name}. Its buttons may use: nothing"),
+            }),
+        }
+    }
+
+    fn banner_lines(screen: &Screen) -> Vec<String> {
+        screen
+            .banner
+            .iter()
+            .flat_map(|ui| &ui.root.children)
+            .map(|node| match node {
+                Node::Label { text, .. } => text.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn black(_: &NamespacedId) -> Color {
+        Color::BLACK
+    }
+
+    #[test]
+    fn another_players_screen_waits_behind_a_line_until_it_is_opened() {
+        let mut form = ShownForm::new(show(1, 1, &["go"], Some("Alex")), &black);
+        assert!(form.waits());
+        let screen = build(
+            &[],
+            std::slice::from_ref(&form),
+            &[],
+            &ScreenText::default(),
+        );
+        assert_eq!(screen.sources, []);
+        assert_eq!(screen.modal(), None, "it takes no key and no click");
+        assert_eq!(
+            banner_lines(&screen),
+            ["Alex has a screen for you: press O"]
+        );
+        assert_eq!(screen.key(&mut None, ScreenKey::Number(1)), None);
+        let two = [
+            form.clone(),
+            ShownForm::new(show(2, 1, &["x"], Some("Sam")), &black),
+        ];
+        let screen = build(&[], &two, &[], &ScreenText::default());
+        assert_eq!(
+            banner_lines(&screen),
+            ["Alex has a screen for you: press O (1 more)"]
+        );
+        form.opened = true;
+        let screen = build(
+            &[],
+            std::slice::from_ref(&form),
+            &[],
+            &ScreenText::default(),
+        );
+        assert_eq!(screen.sources, [Source::Form(FormId::new(1))]);
+        assert_eq!(screen.modal(), Some(0));
+        // the screen as it is, and whose it is outside it
+        assert_eq!(screen.uis[0], form.ui);
+        assert_eq!(
+            banner_lines(&screen),
+            ["From Alex. Its buttons may use: nothing"]
+        );
+        assert_eq!(
+            screen.key(&mut None, ScreenKey::Number(1)),
+            Some(ScreenAction::Form {
+                form: FormId::new(1),
+                version: 1,
+                action: UiAction::Pressed("go".to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn a_screen_with_nothing_to_press_and_ones_own_do_not_wait() {
+        let quiet = ShownForm::new(show(1, 1, &[], Some("Alex")), &black);
+        assert!(!quiet.waits());
+        let own = ShownForm::new(show(2, 1, &["go"], None), &black);
+        assert!(!own.waits());
+        // one that grows a button waits then, though it was on the screen before
+        let mut grown = quiet.clone();
+        grown.replace(show(1, 2, &["go"], Some("Alex")), &black);
+        assert!(grown.waits());
+        // and one that was opened stays open while it takes input, and is not once it has stopped
+        grown.opened = true;
+        grown.replace(show(1, 3, &["go", "stop"], Some("Alex")), &black);
+        assert!(!grown.waits());
+        grown.replace(show(1, 4, &[], Some("Alex")), &black);
+        grown.replace(show(1, 5, &["go"], Some("Alex")), &black);
+        assert!(grown.waits());
+    }
+
+    #[test]
+    fn the_keyboards_place_stays_on_what_a_button_asks_for_through_a_new_edition() {
+        let mut form = ShownForm::new(show(1, 1, &["a", "b"], None), &black);
+        let mut focus = None;
+        let screen = build(
+            &[],
+            std::slice::from_ref(&form),
+            &[],
+            &ScreenText::default(),
+        );
+        screen.key(&mut focus, ScreenKey::Next);
+        screen.key(&mut focus, ScreenKey::Next);
+        // a button comes before the two, and the one with the focus keeps it
+        form.replace(show(1, 2, &["new", "a", "b"], None), &black);
+        let screen = build(
+            &[],
+            std::slice::from_ref(&form),
+            &[],
+            &ScreenText::default(),
+        );
+        assert_eq!(
+            screen.key(&mut focus, ScreenKey::Activate),
+            Some(ScreenAction::Form {
+                form: FormId::new(1),
+                version: 2,
+                action: UiAction::Pressed("b".to_owned())
+            })
+        );
+        // a button that has gone takes the focus with it, and no other inherits it
+        form.replace(show(1, 3, &["new", "a"], None), &black);
+        let screen = build(
+            &[],
+            std::slice::from_ref(&form),
+            &[],
+            &ScreenText::default(),
+        );
+        assert_eq!(screen.key(&mut focus, ScreenKey::Activate), None);
+    }
+
+    #[test]
+    fn however_tall_another_players_screen_is_whose_it_is_stays_in_sight_over_it() {
+        let mut message = show(1, 1, &["go"], Some("Alex"));
+        for _ in 0..40 {
+            message
+                .screen
+                .root
+                .children
+                .push(ui::PartKind::Space(64).into());
+        }
+        for place in ui::Place::ALL {
+            message.screen.place = place;
+            let mut form = ShownForm::new(message.clone(), &black);
+            form.opened = true;
+            let screen = build(
+                &[],
+                std::slice::from_ref(&form),
+                &[],
+                &ScreenText::default(),
+            );
+            let laid = screen.layout((320, 180), 1, None, &[]);
+            let line = laid
+                .draws
+                .iter()
+                .rposition(
+                    |draw| matches!(draw, Draw::Text { text, .. } if text.starts_with("From")),
+                )
+                .expect("the line is drawn");
+            let Draw::Text { x, y, .. } = &laid.draws[line] else {
+                unreachable!()
+            };
+            assert!(
+                (0..320).contains(x) && (0..180).contains(y),
+                "{place:?} {x} {y}"
+            );
+            assert!(
+                laid.draws[line..]
+                    .iter()
+                    .all(|draw| !matches!(draw, Draw::Text { text, .. } if text == "go")),
+                "{place:?}: nothing of the screen is drawn after the line"
+            );
+        }
+    }
+
+    #[test]
+    fn another_players_readout_is_under_what_the_player_types() {
+        let readout = ShownForm::new(show(1, 1, &[], Some("Alex")), &black);
+        let screen = build(
+            &[],
+            std::slice::from_ref(&readout),
+            &[],
+            &text(&[], Some("/screen dismiss"), None),
+        );
+        assert_eq!(
+            screen.sources,
+            [Source::Form(FormId::new(1)), Source::Typing]
+        );
     }
 }

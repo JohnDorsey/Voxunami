@@ -49,6 +49,9 @@ pub struct Item {
     pub whole: Option<CommandValue>,
     /// The first hole in the word, for a message that has to say which hole gave a value that does not fit.
     pub first_hole: Option<HoleName>,
+    /// How many bytes at the start of the text were typed, before anything a hole gave: all of it for a word with no hole.
+    /// For a word that means something by how it begins (`player=`), so that nothing a hole gave can make it.
+    pub typed_start: usize,
 }
 
 /// A command and its words, ready to run.
@@ -146,6 +149,7 @@ pub(crate) struct Window<'line> {
 struct ItemBuilder {
     text: String,
     typed_text: bool,
+    typed_start: usize,
     holes: usize,
     first_value: Option<CommandValue>,
     first_hole: Option<HoleName>,
@@ -161,6 +165,7 @@ impl ItemBuilder {
                 None
             },
             first_hole: self.first_hole,
+            typed_start: self.typed_start,
             text: self.text,
         }
     }
@@ -289,6 +294,9 @@ impl<'runner> Evaluation<'runner> {
                             let builder = open.get_or_insert_with(ItemBuilder::default);
                             builder.text.push(character);
                             builder.typed_text = true;
+                            if builder.holes == 0 {
+                                builder.typed_start += character.len_utf8();
+                            }
                             length += character.len_utf8();
                         }
                     }
