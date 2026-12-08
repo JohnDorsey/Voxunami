@@ -196,7 +196,7 @@ The existing editor becomes a screen part. **Players can write books, notes and 
 
 ## Six questions for you
 
-*Answered in part on 2026-12-08: the owner accepted the recommendations on questions 2 to 6. Question 1 is still being discussed.*
+*Answered on 2026-12-08. The owner accepted the recommendations on questions 2 to 6, and on question 1 chose one format for both: JSON in pack files, Python dictionaries and lists (not JSON strings) in scripts. The design that follows is `docs/specs/screens-spec.md`.*
 
 **1. Should screens be files in packs, things scripts build, or both?** I recommend both, as one kind of tree, filled in by the server. Files alone would leave players' scripts without screens; code alone would leave non-programmers unable to change anything.
 
