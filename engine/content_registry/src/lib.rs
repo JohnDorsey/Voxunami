@@ -151,6 +151,17 @@ impl<T> Registry<T> {
         }
     }
 
+    /// Puts other content under the name of an entry, which keeps its number and its name. `false`, and nothing changes, for an id of no entry.
+    pub fn replace(&mut self, runtime_id: RuntimeId<T>, content: T) -> bool {
+        match self.entries.get_mut(runtime_id.raw as usize) {
+            Some(entry) => {
+                entry.content = Some(content);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

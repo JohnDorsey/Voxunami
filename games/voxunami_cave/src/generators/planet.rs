@@ -23,6 +23,7 @@ use voxel_space::{
     VoxelBox, VoxelCoordinate,
 };
 
+use crate::generators::deposits::{Deposit, MATERIAL_SLOTS};
 use terrain::Interval;
 use terrain::{DensityField, ShellCaves};
 use terrain::{Dimensionality, FractalNoise, mix};
@@ -389,6 +390,16 @@ pub struct PlanetGenerator {
     caves: ShellCaves,
     material_channel: ChannelIndex,
     materials: SurfaceLayers,
+    /// For a planet with materials of its own (`voxunami_cave:planet_v2`): where they lie, and which blocks they are once it has been told.
+    deposits: Option<Deposits>,
+}
+
+/// The materials of a planet that has them (see `deposits.rs`).
+#[derive(Clone, Copy, Debug)]
+struct Deposits {
+    seed: u64,
+    /// The block of each slot; until there is one, the planet places none.
+    blocks: Option<[u32; MATERIAL_SLOTS]>,
 }
 
 /// The planet of `settings`: its generator.
@@ -414,12 +425,31 @@ pub fn planet(
         caves,
         material_channel,
         materials,
+        deposits: None,
     }
 }
 
 impl PlanetGenerator {
     pub fn ground(&self) -> &PlanetGround {
         &self.ground
+    }
+
+    /// The same planet with slots for materials of its own, which lie where the seed of `settings` says: it places none until it is told which blocks they are
+    /// ([`TerrainGenerator::with_materials`]).
+    pub(crate) fn with_material_slots(mut self, settings: &PlanetSettings) -> Self {
+        self.deposits = Some(Deposits {
+            seed: settings.seed,
+            blocks: None,
+        });
+        self
+    }
+
+    /// The deposit of a brick and the block it is of, if the planet places materials there.
+    fn deposit_of(&self, coordinate: BrickCoordinate) -> Option<(Deposit, u32)> {
+        let deposits = self.deposits.as_ref()?;
+        let blocks = deposits.blocks?;
+        let deposit = Deposit::of(deposits.seed, coordinate)?;
+        Some((deposit, blocks[deposit.slot]))
     }
 
     /// The material of a voxel that is `depth` voxels under the surface (the value of the ground), when it is ground.
@@ -450,7 +480,8 @@ impl TerrainGenerator for PlanetGenerator {
         }
         let caves = self.caves.bounds(&region, detail);
         let below_the_layers = ground.lower() > SURFACE_LAYER_DEPTH as f64;
-        if below_the_layers && caves.lower() > 0.0 {
+        let deposit = self.deposit_of(coordinate);
+        if below_the_layers && caves.lower() > 0.0 && deposit.is_none() {
             uniform(&mut brick, self.materials.deep);
             return brick;
         }
@@ -477,6 +508,15 @@ impl TerrainGenerator for PlanetGenerator {
                     if depth > 0.0 {
                         materials[local.index()] = self.layer(depth);
                     }
+                }
+            }
+        }
+        // A deposit takes the place of ground, whatever ground it is, and of nothing else.
+        if let Some((deposit, block)) = deposit {
+            for local in deposit.voxels() {
+                let material = &mut materials[local.index()];
+                if *material != self.materials.air {
+                    *material = block;
                 }
             }
         }
@@ -508,6 +548,22 @@ impl TerrainGenerator for PlanetGenerator {
             centre: [0.0; 3],
             radius,
         })
+    }
+
+    fn material_slots(&self) -> u32 {
+        self.deposits.map_or(0, |_| MATERIAL_SLOTS as u32)
+    }
+
+    fn with_materials(&self, blocks: &[u32]) -> Option<Arc<dyn TerrainGenerator>> {
+        let deposits = self.deposits?;
+        let blocks: [u32; MATERIAL_SLOTS] = blocks.try_into().ok()?;
+        Some(Arc::new(Self {
+            deposits: Some(Deposits {
+                blocks: Some(blocks),
+                ..deposits
+            }),
+            ..self.clone()
+        }))
     }
 }
 

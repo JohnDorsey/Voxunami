@@ -865,10 +865,13 @@ mod tests {
         assert!(mesh.quads.iter().all(|quad| quad.light == FULL_LIGHT));
     }
 
+    /// Where the palette's entries that are not a block's own colour begin, in a table of these tests.
+    const FIRST_EXTRA: u32 = block_models::BLOCK_COLOR_ROOM as u32;
+
     #[test]
     fn a_block_with_state_colours_merges_by_the_colour_of_its_state() {
-        // The palette is the seven blocks, then the three colours of the numbered block, so its
-        // states 1 and 4 are material 8 (both the second colour), and state 2 is material 9.
+        // The three colours of the numbered block are the first entries past the room for blocks, so its
+        // states 1 and 4 are drawn as the second of them (both), and state 2 as the third.
         let blocks = brick_from(|_, y, _| if y == 0 { NUMBERED } else { AIR });
         let states = brick_from(|x, _, _| match x {
             0..10 => 1,
@@ -885,8 +888,9 @@ mod tests {
             .collect();
         assert_eq!(tops.len(), 2, "{tops:?}");
         // Y faces span z (width) then x (height).
-        assert!(tops.contains(&quad([0, 0, 0], 32, 20, FaceDirection::PositiveY, 8)));
-        assert!(tops.contains(&quad([20, 0, 0], 32, 12, FaceDirection::PositiveY, 9)));
+        let (second, third) = (FIRST_EXTRA + 1, FIRST_EXTRA + 2);
+        assert!(tops.contains(&quad([0, 0, 0], 32, 20, FaceDirection::PositiveY, second)));
+        assert!(tops.contains(&quad([20, 0, 0], 32, 12, FaceDirection::PositiveY, third)));
     }
 
     #[test]
@@ -896,15 +900,24 @@ mod tests {
             .into_iter()
             .filter(|quad| quad.face == FaceDirection::PositiveY)
             .collect();
-        assert_eq!(tops, [quad([0, 0, 0], 32, 32, FaceDirection::PositiveY, 7)]);
+        assert_eq!(
+            tops,
+            [quad(
+                [0, 0, 0],
+                32,
+                32,
+                FaceDirection::PositiveY,
+                FIRST_EXTRA
+            )]
+        );
     }
 
     // ----- Coloured faces -----
 
     const PORT: u32 = 2;
     const SLAB_PORT: u32 = 3;
-    /// The first material after the blocks': the yellow of the coloured faces.
-    const YELLOW: u32 = 4;
+    /// The first material past the room for blocks: the yellow of the coloured faces.
+    const YELLOW: u32 = FIRST_EXTRA;
 
     /// The number of the turn that carries the face `from` to the face `to` (the first, if there are several).
     fn orientation_carrying(from: FaceDirection, to: FaceDirection) -> u32 {

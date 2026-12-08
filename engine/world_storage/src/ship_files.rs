@@ -16,6 +16,7 @@ use voxel_space::GridId;
 
 use crate::far_nodes::{DirectoryFarFiles, FarFiles, MemoryFarFiles};
 use crate::file::write_atomically;
+use crate::private_world::{PrivateFile, private_file_beside};
 
 /// What a ship file is called: the ship's number, a dash and the number of the write, then `.voxship` (`4294967296-12.voxship`). The writes
 /// of a world are numbered from a counter that is saved with it, so no file of a world is given a name that an earlier one had, in this run
@@ -86,6 +87,10 @@ pub trait ShipFiles: fmt::Debug + Send {
     /// Writes a file, all or nothing: if it fails, a file of that name is as it was.
     fn write(&mut self, name: &ShipFileName, bytes: &[u8]) -> io::Result<()>;
 
+    /// Writes the world's private file (the secrets of its materials and the records of those taken), which goes beside the world file and **not** where ship
+    /// files do. Called before a ship file that holds a material is written.
+    fn write_private(&mut self, file: &PrivateFile) -> io::Result<()>;
+
     /// Removes a file. A file that is not there is not an error.
     fn remove(&mut self, name: &ShipFileName) -> io::Result<()>;
 
@@ -101,6 +106,8 @@ pub trait ShipFiles: fmt::Debug + Send {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectoryShipFiles {
     directory: PathBuf,
+    /// Where the private file of the world goes, for files beside a world file.
+    private: Option<PathBuf>,
     /// The far nodes files, in the same folder (the extensions differ, and neither listing sees the other's files).
     far: DirectoryFarFiles,
 }
@@ -111,6 +118,7 @@ impl DirectoryShipFiles {
         Self {
             far: DirectoryFarFiles::new(&directory),
             directory,
+            private: None,
         }
     }
 
@@ -120,7 +128,10 @@ impl DirectoryShipFiles {
     pub fn beside(world: &Path) -> Self {
         let mut name = world.file_name().unwrap_or_default().to_os_string();
         name.push(".ships");
-        Self::new(world.with_file_name(name))
+        Self {
+            private: Some(private_file_beside(world)),
+            ..Self::new(world.with_file_name(name))
+        }
     }
 
     pub fn directory(&self) -> &Path {
@@ -140,6 +151,15 @@ impl ShipFiles for DirectoryShipFiles {
     fn write(&mut self, name: &ShipFileName, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.directory)?;
         write_atomically(&self.path(name), bytes)
+    }
+
+    fn write_private(&mut self, file: &PrivateFile) -> io::Result<()> {
+        match &self.private {
+            Some(path) => file.write(path),
+            None => Err(io::Error::other(
+                "these ship files are beside no world file, so there is no place for its private file",
+            )),
+        }
     }
 
     fn remove(&mut self, name: &ShipFileName) -> io::Result<()> {
@@ -177,6 +197,8 @@ impl ShipFiles for DirectoryShipFiles {
 #[derive(Clone, Debug, Default)]
 pub struct MemoryShipFiles {
     files: Arc<Mutex<BTreeMap<ShipFileName, Vec<u8>>>>,
+    /// The private file that was written last.
+    private: Arc<Mutex<Option<Vec<u8>>>>,
     far: MemoryFarFiles,
 }
 
@@ -196,8 +218,17 @@ impl MemoryShipFiles {
     pub fn duplicate(&self) -> Self {
         Self {
             files: Arc::new(Mutex::new(self.files().clone())),
+            private: Arc::new(Mutex::new(self.private_file())),
             far: self.far.duplicate(),
         }
+    }
+
+    /// The bytes of the private file as it was written last, if it ever was.
+    pub fn private_file(&self) -> Option<Vec<u8>> {
+        self.private
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// How many files there are.
@@ -220,6 +251,14 @@ impl ShipFiles for MemoryShipFiles {
 
     fn write(&mut self, name: &ShipFileName, bytes: &[u8]) -> io::Result<()> {
         self.files().insert(*name, bytes.to_vec());
+        Ok(())
+    }
+
+    fn write_private(&mut self, file: &PrivateFile) -> io::Result<()> {
+        *self
+            .private
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(file.bytes().to_vec());
         Ok(())
     }
 

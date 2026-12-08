@@ -66,6 +66,18 @@ impl GridMesher {
         self.occupancy.statistics()
     }
 
+    /// The table this mesher makes its meshes with.
+    pub fn block_table(&self) -> &Arc<BlockTable> {
+        &self.table
+    }
+
+    /// Makes the meshes from now on with `table`, and keeps those there are. So `table` must be one that would make them as they are
+    /// ([`BlockTable::keeps_the_meshes_of`]), as one with blocks appended is; with any other table, make a new mesher.
+    pub fn set_block_table(&mut self, table: Arc<BlockTable>) {
+        debug_assert!(table.keeps_the_meshes_of(&self.table));
+        self.table = table;
+    }
+
     /// Bricks waiting to be meshed.
     pub fn pending(&self) -> usize {
         self.dirty.len()
@@ -177,6 +189,7 @@ impl GridMesher {
 
 #[cfg(test)]
 mod tests {
+    use block_models::{BlockDefinition, FacePictures, TileRef};
     use voxel_grid::test_support::StandardTestLayout;
     use voxel_meshing::PackedBrickMesh;
     use voxel_space::VoxelCoordinate;
@@ -239,6 +252,46 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A table with a block more, as a server that makes one while it runs gives a client, meshes nothing again; what is meshed afterwards is meshed with it.
+    #[test]
+    fn a_table_with_a_block_appended_meshes_nothing_again_and_is_what_a_brick_that_changes_is_meshed_with()
+     {
+        let mut fixture = fixture();
+        fixture.set([1, 2, 3], 1);
+        assert_eq!(uploaded(&fixture.update(100)).len(), 1);
+        let tile = TileRef::new(0, 0).expect("a place among the pictures");
+        let pictured = BlockDefinition::cube([0.2; 3])
+            .with_texture("test:picture".parse().expect("an identifier"))
+            .with_pictures(FacePictures {
+                top: tile,
+                side: tile,
+                bottom: tile,
+            });
+        let (cube, air) = (BlockDefinition::cube([0.5; 3]), BlockDefinition::air());
+        let mut blocks = vec![Some(&cube); 8];
+        blocks[0] = Some(&air);
+        blocks.push(Some(&pictured));
+        let with = Arc::new(BlockTable::from_definitions(&blocks));
+
+        fixture.mesher.set_block_table(Arc::clone(&with));
+        assert!(Arc::ptr_eq(fixture.mesher.block_table(), &with));
+        assert_eq!(fixture.mesher.pending(), 0);
+        assert!(fixture.update(100).is_empty());
+
+        fixture.set([3, 2, 3], 8);
+        let updates = fixture.update(100);
+        let MeshUpdate::UploadGridBrick { mesh, .. } = &updates[0] else {
+            panic!("{updates:?}");
+        };
+        let words = with.palette_pictures();
+        let pictured_faces = mesh
+            .quads
+            .iter()
+            .filter(|quad| words[quad.unpack().material as usize] != 0)
+            .count();
+        assert_eq!(pictured_faces, 6);
     }
 
     #[test]

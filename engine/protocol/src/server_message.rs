@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use namespaced_id::NamespacedId;
+use pack_archive::Hash;
 use region_octree::BrickCube;
 use voxel_grid::Brick;
 use voxel_space::{
@@ -9,6 +10,9 @@ use voxel_space::{
 };
 
 use crate::error::ProtocolError;
+use crate::packs::{
+    MAXIMUM_PACK_CHUNK, PackListing, maximum_pack_bytes, read_listings, write_listings,
+};
 use crate::types::{ClientId, EntityId, Nickname, PlayerKey, Tick};
 use crate::wire::{
     read_brick_box, read_brick_coordinate, read_entity_pose, read_free_regions, read_grid,
@@ -32,7 +36,15 @@ const KIND_CHALLENGE: u8 = 12;
 const KIND_GRIDS_SPAWNED: u8 = 13;
 const KIND_GRIDS_CHANGED: u8 = 14;
 const KIND_GRIDS_DESPAWNED: u8 = 15;
-const KIND_CHAT: u8 = 16;
+const KIND_PACKAGE_REPLACED: u8 = 16;
+const KIND_PACKS: u8 = 17;
+const KIND_PACK_CHUNK: u8 = 18;
+const KIND_PLANET_MATERIALS: u8 = 19;
+const KIND_MATERIALS_MET: u8 = 20;
+const KIND_CHAT: u8 = 21;
+
+/// The most slots a planet's set of materials may have: a message with more is malformed.
+pub const MAXIMUM_MATERIAL_SLOTS: usize = 256;
 
 /// What follows the pose of a ship that is told of: its bricks (all of them follow), a generator and an extent, or the box of a far ship.
 const CONTENT_BRICKS: u8 = 0;
@@ -149,6 +161,23 @@ pub struct GridChange {
     pub pose: GridPose,
 }
 
+/// The entries a server appended to one registry: the registry's kind (such as a game's block registry) and the identifiers that now follow its last entry, in order. A
+/// registry only grows, so the client gives each the next number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryAdditions {
+    pub registry: NamespacedId,
+    pub identifiers: Vec<NamespacedId>,
+}
+
+/// One material as a client is told of it: of a planet's set, or met somewhere else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownMaterial {
+    /// The material's identifier, which is the name of its block.
+    pub material: NamespacedId,
+    /// Its visible traits and their values, in order of their names, none twice. (What the names and values mean is the generator's of materials.)
+    pub traits: Vec<(NamespacedId, i64)>,
+}
+
 /// Sent from the server to a client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerMessage {
@@ -216,6 +245,52 @@ pub enum ServerMessage {
     GridsChanged(Vec<GridChange>),
     /// Ships the client knew that left the region it watches or no longer exist, in order of id. The client forgets their bricks.
     GridsDespawned(Vec<GridId>),
+    /// The package the client holds is replaced by this one, from this tick on, and the registries have the entries appended that are listed (registries in order of
+    /// their kinds, none empty, no entry twice). The first message of a tick, so that what follows it in the tick is read with the new tables. A server swaps its own
+    /// content at the start of the same tick (`docs/specs/package-replacement-spec.md`). (Protocol version 12.)
+    PackageReplaced {
+        appended: Vec<RegistryAdditions>,
+        /// The package data as `Welcome::package` has it.
+        package: Vec<u8>,
+    },
+    /// The packs this server has that a client keeps as files (the ones whose manifest does not say `"replicate": false`), in load order: **the whole list, which
+    /// replaces the client's earlier one**. Sent right after the welcome if there are any, and at the start of the tick in which a replaced package changed the
+    /// list. A client that lacks a pack asks for it with `RequestPacks` and is sent `PackChunk`s. (Protocol version 13.)
+    ///
+    /// `whole` says whether the list is **every pack the server runs**: when it is, the client can load the packs with its own copy of the loader and check that it
+    /// makes the package the server sent; when it is not (a pack that says `"replicate": false`, or one the server was given in memory), the packs the client has are
+    /// not all there is behind the server's package and there is nothing to check. A server that has no packs and runs only the game's own does not send the message
+    /// at all, which a client reads as an empty list that is whole. (`whole` since protocol version 14.)
+    Packs {
+        listings: Vec<PackListing>,
+        whole: bool,
+    },
+    /// A piece of the canonical archive of the pack whose root hash is `root`, that a client asked for: the bytes from `offset` on, at most
+    /// [`MAXIMUM_PACK_CHUNK`] of them, in order. When the pieces add up to the size the list says, the client checks the archive against the pack's index and its
+    /// root. (Protocol version 13.)
+    PackChunk {
+        root: Hash,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    /// The materials of a planet, told to a client whose body has come near it (how near is the server's to say, not what the client watches), once: the planet by its
+    /// name in the world, which is its terrain generator's in the table; the generator of materials it was given and that generator's version, by which a client draws
+    /// their looks; and the material of each slot in order (at least one, at most [`MAXIMUM_MATERIAL_SLOTS`]). The client's own copy of the planet's generator is then
+    /// to put these blocks in its slots. Their definitions are in the package already. (Protocol version 17.)
+    PlanetMaterials {
+        planet: NamespacedId,
+        generator: NamespacedId,
+        version: [u32; 3],
+        slots: Vec<ShownMaterial>,
+    },
+    /// Materials a client is shown away from what would have told it of them (a block of one in a brick, a dropped one, a distant picture), told the first time: the
+    /// generator of materials that made them and its version, by which a client draws their looks, and each material with its visible traits (at least one, at most
+    /// [`MAXIMUM_MATERIAL_SLOTS`]). **No planet is named**: holding a block of a material must not lead to where it came from. (Protocol version 18.)
+    MaterialsMet {
+        generator: NamespacedId,
+        version: [u32; 3],
+        materials: Vec<ShownMaterial>,
+    },
 }
 
 /// Whether `frame` is a `TickCompleted` message. Recorders use it to know when a tick ends without
@@ -386,6 +461,51 @@ impl ServerMessage {
                 for id in ids {
                     write_grid(&mut writer, *id);
                 }
+            }
+            Self::PackageReplaced { appended, package } => {
+                writer.write_u8(KIND_PACKAGE_REPLACED);
+                writer.write_varint(appended.len() as u64);
+                for additions in appended {
+                    writer.write_identifier(&additions.registry);
+                    writer.write_varint(additions.identifiers.len() as u64);
+                    for identifier in &additions.identifiers {
+                        writer.write_identifier(identifier);
+                    }
+                }
+                writer.write_bytes(package);
+            }
+            Self::Packs { listings, whole } => {
+                writer.write_u8(KIND_PACKS);
+                writer.write_u8(u8::from(*whole));
+                write_listings(&mut writer, listings);
+            }
+            Self::PackChunk {
+                root,
+                offset,
+                bytes,
+            } => {
+                writer.write_u8(KIND_PACK_CHUNK);
+                writer.write_raw(root.as_bytes());
+                writer.write_varint(*offset);
+                writer.write_bytes(bytes);
+            }
+            Self::PlanetMaterials {
+                planet,
+                generator,
+                version,
+                slots,
+            } => {
+                writer.write_u8(KIND_PLANET_MATERIALS);
+                writer.write_identifier(planet);
+                write_shown_materials(&mut writer, generator, *version, slots);
+            }
+            Self::MaterialsMet {
+                generator,
+                version,
+                materials,
+            } => {
+                writer.write_u8(KIND_MATERIALS_MET);
+                write_shown_materials(&mut writer, generator, *version, materials);
             }
         }
         writer.into_bytes()
@@ -620,11 +740,172 @@ impl ServerMessage {
                 }
                 Self::GridsDespawned(ids)
             }
+            KIND_PACKAGE_REPLACED => {
+                // A registry's kind (an identifier is at least four bytes) and a count.
+                let count = reader.read_count(5)?;
+                let mut appended: Vec<RegistryAdditions> = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let registry = reader.read_identifier()?;
+                    if appended
+                        .last()
+                        .is_some_and(|last| last.registry >= registry)
+                    {
+                        return Err(DecodeError::Invalid(
+                            "registries are out of order or repeated",
+                        )
+                        .into());
+                    }
+                    let entries = reader.read_count(4)?;
+                    if entries == 0 {
+                        return Err(DecodeError::Invalid(
+                            "a registry with nothing appended is not listed",
+                        )
+                        .into());
+                    }
+                    let mut identifiers: Vec<NamespacedId> = Vec::with_capacity(entries);
+                    for _ in 0..entries {
+                        let identifier = reader.read_identifier()?;
+                        if identifiers.contains(&identifier) {
+                            return Err(DecodeError::Invalid(
+                                "an entry is appended to a registry twice",
+                            )
+                            .into());
+                        }
+                        identifiers.push(identifier);
+                    }
+                    appended.push(RegistryAdditions {
+                        registry,
+                        identifiers,
+                    });
+                }
+                Self::PackageReplaced {
+                    appended,
+                    package: reader.read_bytes()?.to_vec(),
+                }
+            }
+            KIND_PACKS => {
+                let whole = match reader.read_u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        return Err(DecodeError::Invalid(
+                            "a list of packs is whole or not, 0 or 1",
+                        )
+                        .into());
+                    }
+                };
+                Self::Packs {
+                    listings: read_listings(&mut reader)?,
+                    whole,
+                }
+            }
+            KIND_PACK_CHUNK => {
+                let root_bytes: [u8; 32] =
+                    reader.read_raw(32)?.try_into().expect("32 bytes were read");
+                let offset = reader.read_varint()?;
+                let bytes = reader.read_bytes()?;
+                if bytes.is_empty() || bytes.len() > MAXIMUM_PACK_CHUNK {
+                    return Err(DecodeError::Invalid(
+                        "a piece of a pack has no bytes or more than a piece may",
+                    )
+                    .into());
+                }
+                if offset
+                    .checked_add(bytes.len() as u64)
+                    .is_none_or(|end| end > maximum_pack_bytes())
+                {
+                    return Err(DecodeError::Invalid(
+                        "a piece of a pack ends beyond the largest archive a client holds",
+                    )
+                    .into());
+                }
+                Self::PackChunk {
+                    root: Hash::from_bytes(root_bytes),
+                    offset,
+                    bytes: bytes.to_vec(),
+                }
+            }
+            KIND_PLANET_MATERIALS => {
+                let planet = reader.read_identifier()?;
+                let (generator, version, slots) = read_shown_materials(&mut reader)?;
+                Self::PlanetMaterials {
+                    planet,
+                    generator,
+                    version,
+                    slots,
+                }
+            }
+            KIND_MATERIALS_MET => {
+                let (generator, version, materials) = read_shown_materials(&mut reader)?;
+                Self::MaterialsMet {
+                    generator,
+                    version,
+                    materials,
+                }
+            }
             unknown => return Err(ProtocolError::UnknownMessageKind(unknown)),
         };
         reader.finish()?;
         Ok(message)
     }
+}
+
+/// What `PlanetMaterials` and `MaterialsMet` say of materials: the generator that made them, its version, and each with its visible traits.
+fn write_shown_materials(
+    writer: &mut ByteWriter,
+    generator: &NamespacedId,
+    version: [u32; 3],
+    materials: &[ShownMaterial],
+) {
+    writer.write_identifier(generator);
+    for number in version {
+        writer.write_varint(u64::from(number));
+    }
+    writer.write_varint(materials.len() as u64);
+    for shown in materials {
+        writer.write_identifier(&shown.material);
+        writer.write_varint(shown.traits.len() as u64);
+        for (name, value) in &shown.traits {
+            writer.write_identifier(name);
+            writer.write_signed_varint(*value);
+        }
+    }
+}
+
+type ShownMaterials = (NamespacedId, [u32; 3], Vec<ShownMaterial>);
+
+fn read_shown_materials(reader: &mut ByteReader<'_>) -> Result<ShownMaterials, DecodeError> {
+    let generator = reader.read_identifier()?;
+    let mut version = [0; 3];
+    for number in &mut version {
+        *number = u32::try_from(reader.read_varint()?)
+            .map_err(|_| DecodeError::Invalid("a version number is too large"))?;
+    }
+    // An identifier is at least four bytes, and the count of traits one.
+    let count = reader.read_count(5)?;
+    if count == 0 || count > MAXIMUM_MATERIAL_SLOTS {
+        return Err(DecodeError::Invalid(
+            "no material is shown, or more than may be at once",
+        ));
+    }
+    let mut materials = Vec::with_capacity(count);
+    for _ in 0..count {
+        let material = reader.read_identifier()?;
+        // An identifier and a number.
+        let trait_count = reader.read_count(5)?;
+        let mut traits: Vec<(NamespacedId, i64)> = Vec::with_capacity(trait_count);
+        for _ in 0..trait_count {
+            let name = reader.read_identifier()?;
+            if traits.last().is_some_and(|(last, _)| *last >= name) {
+                return Err(DecodeError::Invalid(
+                    "visible traits are out of order or repeated",
+                ));
+            }
+            traits.push((name, reader.read_signed_varint()?));
+        }
+        materials.push(ShownMaterial { material, traits });
+    }
+    Ok((generator, version, materials))
 }
 
 /// The id of a ship: a root grid is a level, which a client knows from the world description and is never told of.
@@ -852,11 +1133,90 @@ mod tests {
                 },
             ]),
             ServerMessage::GridsSpawned(Vec::new()),
+            ServerMessage::Packs {
+                listings: vec![
+                    crate::packs::sample_listing(
+                        "my_pack",
+                        &[
+                            ("pack.json", b"{}"),
+                            ("blocks/a.json", b"A"),
+                            ("code/rules.py", b"withheld"),
+                        ],
+                    ),
+                    crate::packs::sample_listing("other", &[("pack.json", b"{\"id\":\"other\"}")]),
+                ],
+                whole: true,
+            },
+            ServerMessage::Packs {
+                listings: vec![crate::packs::sample_listing(
+                    "private_beside",
+                    &[("pack.json", b"{}")],
+                )],
+                whole: false,
+            },
+            ServerMessage::Packs {
+                listings: Vec::new(),
+                whole: false,
+            },
+            ServerMessage::Packs {
+                listings: Vec::new(),
+                whole: true,
+            },
+            ServerMessage::PackChunk {
+                root: Hash::of(b"a pack"),
+                offset: 0,
+                bytes: vec![80, 75, 3, 4],
+            },
+            ServerMessage::PackChunk {
+                root: Hash::from_bytes([255; 32]),
+                offset: 65_536 * 3,
+                bytes: vec![9; MAXIMUM_PACK_CHUNK],
+            },
             ServerMessage::GridsChanged(vec![GridChange {
                 id: ship(),
                 pose: sample_grid_pose(0),
             }]),
             ServerMessage::GridsDespawned(vec![ship(), GridId::new(GridId::FIRST_ALLOCATED + 300)]),
+            ServerMessage::PackageReplaced {
+                appended: vec![
+                    RegistryAdditions {
+                        registry: id("a:block"),
+                        identifiers: vec![id("a:marble"), id("b:glass")],
+                    },
+                    RegistryAdditions {
+                        registry: id("a:item"),
+                        identifiers: vec![id("a:wand")],
+                    },
+                ],
+                package: vec![1, 2, 3],
+            },
+            ServerMessage::PackageReplaced {
+                appended: Vec::new(),
+                package: Vec::new(),
+            },
+            ServerMessage::PlanetMaterials {
+                planet: id("a:planet"),
+                generator: id("a:rocks"),
+                version: [0, 1, 200],
+                slots: vec![
+                    ShownMaterial {
+                        material: id("a:m1"),
+                        traits: Vec::new(),
+                    },
+                    ShownMaterial {
+                        material: id("a:m2"),
+                        traits: vec![(id("a:color"), -3), (id("a:shine"), 70_000)],
+                    },
+                ],
+            },
+            ServerMessage::MaterialsMet {
+                generator: id("a:rocks"),
+                version: [3, 0, 1],
+                materials: vec![ShownMaterial {
+                    material: id("a:m3"),
+                    traits: vec![(id("a:color"), 255)],
+                }],
+            },
         ]
     }
 
@@ -919,6 +1279,234 @@ mod tests {
     }
 
     #[test]
+    fn materials_met_have_this_layout_with_no_planet_and_none_or_too_many_are_refused() {
+        let shown = |number: usize| ShownMaterial {
+            material: id(&format!("a:m{number}")),
+            traits: vec![(id("a:t"), 5)],
+        };
+        let met = |materials: Vec<ShownMaterial>| ServerMessage::MaterialsMet {
+            generator: id("a:g"),
+            version: [1, 2, 3],
+            materials,
+        };
+        // The kind, the generator, the three numbers of the version, the count, then for each the material, the count of traits and each name and zigzag value.
+        let mut expected = vec![20, 3];
+        expected.extend_from_slice(b"a:g");
+        expected.extend_from_slice(&[1, 2, 3, 1, 4]);
+        expected.extend_from_slice(b"a:m0");
+        expected.extend_from_slice(&[1, 3]);
+        expected.extend_from_slice(b"a:t");
+        expected.push(10);
+        assert_eq!(met(vec![shown(0)]).encode(), expected);
+
+        let accepted = |materials| ServerMessage::decode(&met(materials).encode()).is_ok();
+        assert!(!accepted(Vec::new()));
+        assert!(accepted((0..MAXIMUM_MATERIAL_SLOTS).map(shown).collect()));
+        assert!(!accepted(
+            (0..MAXIMUM_MATERIAL_SLOTS + 1).map(shown).collect()
+        ));
+    }
+
+    #[test]
+    fn a_planets_materials_have_this_layout_and_none_too_many_or_traits_out_of_order_are_refused() {
+        let message = ServerMessage::PlanetMaterials {
+            planet: id("a:p"),
+            generator: id("a:g"),
+            version: [1, 2, 3],
+            slots: vec![ShownMaterial {
+                material: id("a:m"),
+                traits: vec![(id("a:t"), -2)],
+            }],
+        };
+        // The kind, the planet and the generator (each a length and its text), the three numbers of the version, the count of slots, then for each the material,
+        // the count of traits and each trait's name and zigzag value.
+        let mut expected = vec![19, 3];
+        expected.extend_from_slice(b"a:p");
+        expected.push(3);
+        expected.extend_from_slice(b"a:g");
+        expected.extend_from_slice(&[1, 2, 3, 1, 3]);
+        expected.extend_from_slice(b"a:m");
+        expected.extend_from_slice(&[1, 3]);
+        expected.extend_from_slice(b"a:t");
+        expected.push(3);
+        assert_eq!(message.encode(), expected);
+
+        let refused = |slots: Vec<ShownMaterial>| {
+            matches!(
+                ServerMessage::decode(
+                    &ServerMessage::PlanetMaterials {
+                        planet: id("a:p"),
+                        generator: id("a:g"),
+                        version: [0; 3],
+                        slots,
+                    }
+                    .encode()
+                ),
+                Err(ProtocolError::Malformed(DecodeError::Invalid(_)))
+            )
+        };
+        let plain = |number: usize| ShownMaterial {
+            material: id(&format!("a:m{number}")),
+            traits: Vec::new(),
+        };
+        assert!(refused(Vec::new()));
+        assert!(refused(
+            (0..MAXIMUM_MATERIAL_SLOTS + 1).map(plain).collect()
+        ));
+        assert!(!refused((0..MAXIMUM_MATERIAL_SLOTS).map(plain).collect()));
+        for traits in [
+            vec![(id("a:b"), 0), (id("a:a"), 0)],
+            vec![(id("a:a"), 0), (id("a:a"), 1)],
+        ] {
+            assert!(refused(vec![ShownMaterial {
+                material: id("a:m"),
+                traits,
+            }]));
+        }
+    }
+
+    #[test]
+    fn a_replaced_package_is_the_appended_entries_of_each_registry_and_then_the_package() {
+        // The kind, the count of registries, then for each the registry (an identifier: a length and its text), the count and the entries, and last the package as bytes.
+        assert_eq!(
+            ServerMessage::PackageReplaced {
+                appended: vec![
+                    RegistryAdditions {
+                        registry: id("a:b"),
+                        identifiers: vec![id("a:c"), id("a:d")],
+                    },
+                    RegistryAdditions {
+                        registry: id("a:i"),
+                        identifiers: vec![id("a:w")],
+                    },
+                ],
+                package: vec![0xAD, 0xAE],
+            }
+            .encode(),
+            [
+                16, // the kind
+                2,  // two registries
+                3, b'a', b':', b'b', 2, 3, b'a', b':', b'c', 3, b'a', b':', b'd', // the first
+                3, b'a', b':', b'i', 1, 3, b'a', b':', b'w', // the second
+                2, 0xAD, 0xAE, // the package
+            ]
+        );
+        assert_eq!(
+            ServerMessage::PackageReplaced {
+                appended: Vec::new(),
+                package: vec![7],
+            }
+            .encode(),
+            [16, 0, 1, 7]
+        );
+    }
+
+    #[test]
+    fn a_replaced_package_has_one_spelling_registries_in_order_none_empty_no_entry_twice() {
+        let encoded = |registries: &[(&str, &[&str])]| {
+            let mut bytes = vec![16, registries.len() as u8];
+            for (registry, identifiers) in registries {
+                bytes.push(registry.len() as u8);
+                bytes.extend(registry.bytes());
+                bytes.push(identifiers.len() as u8);
+                for identifier in *identifiers {
+                    bytes.push(identifier.len() as u8);
+                    bytes.extend(identifier.bytes());
+                }
+            }
+            bytes.extend([1, 9]);
+            bytes
+        };
+        assert!(ServerMessage::decode(&encoded(&[("a:b", &["a:c"]), ("a:i", &["a:w"])])).is_ok());
+        for (what, bytes) in [
+            (
+                "registries out of order",
+                encoded(&[("a:i", &["a:w"]), ("a:b", &["a:c"])]),
+            ),
+            (
+                "one registry twice",
+                encoded(&[("a:b", &["a:c"]), ("a:b", &["a:d"])]),
+            ),
+            ("a registry with nothing appended", encoded(&[("a:b", &[])])),
+            (
+                "an entry twice in a registry",
+                encoded(&[("a:b", &["a:c", "a:c"])]),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    ServerMessage::decode(&bytes),
+                    Err(ProtocolError::Malformed(DecodeError::Invalid(_)))
+                ),
+                "{what} is refused as invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn the_messages_about_packs_have_the_layout_pinned_and_refuse_what_the_encoder_would_not_write()
+    {
+        // A piece: kind, the root, the offset, the bytes with their length.
+        let mut chunk = vec![18];
+        chunk.extend([7; 32]);
+        chunk.extend([0xAC, 0x02, 3, 1, 2, 3]);
+        assert_eq!(
+            ServerMessage::PackChunk {
+                root: Hash::from_bytes([7; 32]),
+                offset: 300,
+                bytes: vec![1, 2, 3],
+            }
+            .encode(),
+            chunk
+        );
+        // The list: kind, whether it is the whole of what the server runs, then the count.
+        let list = |whole: bool| ServerMessage::Packs {
+            listings: Vec::new(),
+            whole,
+        };
+        assert_eq!(list(true).encode(), [17, 1, 0]);
+        assert_eq!(list(false).encode(), [17, 0, 0]);
+        assert!(matches!(
+            ServerMessage::decode(&[17, 2, 0]),
+            Err(ProtocolError::Malformed(DecodeError::Invalid(_)))
+        ));
+        let piece = |offset: u64, bytes: &[u8]| {
+            ServerMessage::PackChunk {
+                root: Hash::from_bytes([1; 32]),
+                offset,
+                bytes: bytes.to_vec(),
+            }
+            .encode()
+        };
+        // no bytes, too many bytes, and an end beyond the largest archive
+        for (what, frame) in [
+            ("a piece with nothing in it", piece(0, &[])),
+            (
+                "a piece larger than a piece may be",
+                piece(0, &vec![0; MAXIMUM_PACK_CHUNK + 1]),
+            ),
+            (
+                "a piece that ends too far on",
+                piece(maximum_pack_bytes(), &[1]),
+            ),
+            ("an offset that overflows", piece(u64::MAX, &[1])),
+        ] {
+            assert!(
+                matches!(
+                    ServerMessage::decode(&frame),
+                    Err(ProtocolError::Malformed(DecodeError::Invalid(_)))
+                ),
+                "{what} is refused as invalid"
+            );
+        }
+        assert!(ServerMessage::decode(&piece(maximum_pack_bytes() - 1, &[1])).is_ok());
+        // a short root
+        let mut short = vec![18];
+        short.extend([7; 31]);
+        assert!(ServerMessage::decode(&short).is_err());
+    }
+
+    #[test]
     fn the_wire_layout_is_pinned() {
         // Changing a layout needs a new protocol version.
         assert_eq!(
@@ -956,9 +1544,9 @@ mod tests {
                 text: "ok".to_owned()
             }
             .encode(),
-            [16, 0, 2, b'o', b'k']
+            [21, 0, 2, b'o', b'k']
         );
-        let mut spoken = vec![16, 1];
+        let mut spoken = vec![21, 1];
         spoken.extend([8; 32]);
         spoken.extend([2, b'A', b'l', 2, b'h', b'i']);
         assert_eq!(
@@ -1344,8 +1932,8 @@ mod chat_tests {
     #[test]
     fn a_speaker_that_is_neither_a_player_nor_the_server_and_a_nickname_that_is_not_valid_are_damage()
      {
-        assert!(ServerMessage::decode(&[16, 2, 0]).is_err());
-        let mut invalid = vec![16, 1];
+        assert!(ServerMessage::decode(&[21, 2, 0]).is_err());
+        let mut invalid = vec![21, 1];
         invalid.extend([8; 32]);
         invalid.extend([3, b'a', b' ', b'b', 0]);
         assert!(ServerMessage::decode(&invalid).is_err());

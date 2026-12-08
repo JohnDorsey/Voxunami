@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use block_models::BlockTable;
+use block_models::{BlockDefinition, BlockTable, Shape, SharedBlockTable};
 use coarse_cells::{CoarseCell, CoarseNode};
 use coarse_streaming::{
     Brightness, CoarseConfig, CoarseHandle, CoarseNodeUpdate, CoarseNodes, CoarseServerPlugin,
@@ -1168,7 +1168,7 @@ fn rig_with_a_ship() -> (Rig, GridId) {
     let rig = rig_over(&game, world, |config, _| {
         let mut opaque = vec![true; 16];
         opaque[AIR as usize] = false;
-        config.table = BlockTable::of_cubes(&opaque);
+        config.table = SharedBlockTable::new(BlockTable::of_cubes(&opaque));
     });
     (rig, ship)
 }
@@ -1224,6 +1224,98 @@ fn a_ship_made_while_the_server_runs_has_nodes_too() {
             "level {level}"
         );
     }
+}
+
+// ---------------------------------------------------------------- a block table replaced while the server runs
+
+/// A table of these blocks, from their definitions, so that two of them declare the same properties and one can replace the other.
+fn table_of(definitions: &[BlockDefinition]) -> BlockTable {
+    BlockTable::from_definitions(&definitions.iter().map(Some).collect::<Vec<_>>())
+}
+
+fn stone_cube() -> BlockDefinition {
+    BlockDefinition::cube([0.5; 3])
+}
+
+/// A block that is not air and fills nothing, which a table that has no definition for its number takes for a whole cube.
+fn mist() -> BlockDefinition {
+    BlockDefinition::cube([0.5; 3]).with_shapes(vec![Shape::empty()])
+}
+
+/// A rig over the flat ground whose plugin reads `table`, as it is and as it becomes.
+fn rig_reading(table: &SharedBlockTable) -> Rig {
+    let table = table.clone();
+    rig_configured(move |config, _| config.table = table)
+}
+
+/// Puts a cube of eight voxels of `block` above the ground, at `x` of the brick at the origin.
+fn place_above_the_ground(rig: &mut Rig, x: i128, block: u32) {
+    rig.place([x, 20, 0], [x + 8, 28, 8], block);
+    rig.settle();
+}
+
+fn node_over_the_origin(rig: &Rig) -> CoarseNode {
+    rig.override_at_origin(1).expect("the brick was edited").0
+}
+
+/// The node over the origin of a server that had `table` from its start, after the same edits.
+fn node_of_a_server_started_with(table: BlockTable, edits: &[(i128, u32)]) -> CoarseNode {
+    let mut rig = rig_reading(&SharedBlockTable::new(table));
+    for &(x, block) in edits {
+        place_above_the_ground(&mut rig, x, block);
+    }
+    node_over_the_origin(&rig)
+}
+
+#[test]
+fn a_block_appended_while_the_server_runs_makes_nothing_again_and_is_what_later_nodes_are_made_with()
+ {
+    let short = [BlockDefinition::air(), stone_cube()];
+    let long = [BlockDefinition::air(), stone_cube(), mist()];
+    let table = SharedBlockTable::new(table_of(&short));
+    let mut rig = rig_reading(&table);
+    place_above_the_ground(&mut rig, 0, STONE);
+    let made = rig.handle.versions_made();
+
+    table.replace(table_of(&long)).unwrap();
+    rig.step(3);
+    rig.settle();
+    assert_eq!(
+        rig.handle.versions_made(),
+        made,
+        "no node there was can hold a block that did not exist"
+    );
+
+    place_above_the_ground(&mut rig, 16, 2);
+    let edits = [(0, STONE), (16, 2)];
+    assert_eq!(
+        node_over_the_origin(&rig),
+        node_of_a_server_started_with(table_of(&long), &edits)
+    );
+    assert_ne!(
+        node_over_the_origin(&rig),
+        node_of_a_server_started_with(table_of(&short), &edits),
+        "the appended block fills nothing, and a table without it takes it for a cube"
+    );
+}
+
+#[test]
+fn nodes_are_made_again_when_a_block_they_may_hold_behaves_otherwise_after_a_replacement() {
+    let solid = [BlockDefinition::air(), stone_cube()];
+    let hollow = [BlockDefinition::air(), mist()];
+    let table = SharedBlockTable::new(table_of(&solid));
+    let mut rig = rig_reading(&table);
+    place_above_the_ground(&mut rig, 0, STONE);
+    let before = node_over_the_origin(&rig);
+
+    table.replace(table_of(&hollow)).unwrap();
+    rig.step(3);
+    rig.settle();
+    assert_ne!(node_over_the_origin(&rig), before);
+    assert_eq!(
+        node_over_the_origin(&rig),
+        node_of_a_server_started_with(table_of(&hollow), &[(0, STONE)])
+    );
 }
 
 // ---------------------------------------------------------------- the far nodes of ships that are put away
@@ -1384,7 +1476,7 @@ fn restarted(rig: &mut Rig, change: impl FnOnce(&mut MemoryShipFiles)) -> Rig {
     rig_over_files(&again, reloaded, files, |config, _| {
         let mut opaque = vec![true; 16];
         opaque[AIR as usize] = false;
-        config.table = BlockTable::of_cubes(&opaque);
+        config.table = SharedBlockTable::new(BlockTable::of_cubes(&opaque));
     })
 }
 
@@ -1476,7 +1568,7 @@ fn rig_with_a_far_ship() -> (Rig, GridId) {
         |config, _| {
             let mut opaque = vec![true; 16];
             opaque[AIR as usize] = false;
-            config.table = BlockTable::of_cubes(&opaque);
+            config.table = SharedBlockTable::new(BlockTable::of_cubes(&opaque));
         },
     );
     (rig, ship)
@@ -1875,7 +1967,7 @@ fn what_a_save_writes_of_the_nodes_of_a_ship_is_what_it_says_of_the_file_it_made
     let mut rig = rig_over_files(&game, world, MemoryShipFiles::new(), |config, _| {
         let mut opaque = vec![true; 16];
         opaque[AIR as usize] = false;
-        config.table = BlockTable::of_cubes(&opaque);
+        config.table = SharedBlockTable::new(BlockTable::of_cubes(&opaque));
     });
     rig.settle();
     let save = rig.server.save(&game.registries()).unwrap();
@@ -1916,7 +2008,7 @@ fn a_ship_with_no_bricks_has_no_far_file_written_at_a_save() {
     let mut rig = rig_over_files(&game, world, MemoryShipFiles::new(), |config, _| {
         let mut opaque = vec![true; 16];
         opaque[AIR as usize] = false;
-        config.table = BlockTable::of_cubes(&opaque);
+        config.table = SharedBlockTable::new(BlockTable::of_cubes(&opaque));
     });
     rig.settle();
     let save = rig.server.save(&game.registries()).unwrap();

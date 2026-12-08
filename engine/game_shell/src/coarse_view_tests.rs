@@ -839,13 +839,19 @@ fn nothing_is_aimed_at_from_the_map_and_the_player_is_not_walked_by_it() {
     let mut screen = Screen::default();
     rig.settle(&mut player, &mut screen);
     assert!(player.target().is_some(), "the player looks at the ground");
+    assert!(player.target_surface().is_some(), "and at a place on it");
     player.show_map();
     assert!(
         player.target().is_none(),
         "nothing is aimed at from the map"
     );
+    assert!(
+        player.target_surface().is_none(),
+        "no surface to paint on either"
+    );
     player.show_body();
     assert!(player.target().is_some());
+    assert!(player.target_surface().is_some());
 }
 
 #[test]

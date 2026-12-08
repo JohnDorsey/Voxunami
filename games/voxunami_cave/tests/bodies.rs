@@ -11,7 +11,9 @@ use voxunami_cave::aboard::in_voxels;
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
 use voxunami_cave::generators::PlanetSettings;
-use voxunami_cave::generators::{planet_family_identifier, small_planet_generator_identifier};
+use voxunami_cave::generators::{
+    planet_with_materials_family_identifier, small_planet_generator_identifier,
+};
 use world_storage::GeneratorRecipe;
 
 fn id(text: &str) -> NamespacedId {
@@ -32,12 +34,13 @@ fn the_planet_of_a_new_world_is_a_body_of_the_games_own_data_and_makes_the_small
     assert_eq!(content.body_names(), [id("voxunami_cave:planet")]);
     let world = content.new_world(SEED);
 
-    // A recipe of the planet family with the settings of the small planet, made for the seed of the world.
+    // A recipe of the family of planets with materials of their own, with the settings of the small planet, made for the seed of the world. (Its ground is the small
+    // planet's until it is told which blocks its materials are, which a world made as this one is has not been.)
     assert_eq!(
         world.generator_recipes(),
         &[GeneratorRecipe {
             instance: id("voxunami_cave:planet"),
-            family: planet_family_identifier(),
+            family: planet_with_materials_family_identifier(),
             parameters: PlanetSettings::one_percent_of_earth(SEED).to_bytes(),
         }]
     );
@@ -533,7 +536,7 @@ fn pack_schema_writes_the_schema_of_bodies_with_cave_s_families_and_levels() {
     let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         schema["$defs"]["family"]["enum"],
-        serde_json::json!(["voxunami_cave:planet_v1"])
+        serde_json::json!(["voxunami_cave:planet_v1", "voxunami_cave:planet_v2"])
     );
     assert_eq!(
         schema["$defs"]["level"]["enum"],

@@ -166,7 +166,7 @@ because `face_colors` says so, not because they average to it.)
 
 ### 5.2 Palette
 
-Each distinct flat colour takes one palette entry, as the marked faces do today (`BlockTable` appends them after the state colours). The 1,048,576 limit
+Each distinct flat colour takes one palette entry, as the marked faces do today (`BlockTable` puts them past the room for blocks, each block's after its state colours: `package-replacement-spec.md`, "Appended blocks keep the meshes"). The 1,048,576 limit
 and the check "a client refuses a package it cannot draw" are unchanged.
 
 ### 5.3 The default `color`

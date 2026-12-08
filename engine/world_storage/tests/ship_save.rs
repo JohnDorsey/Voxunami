@@ -727,6 +727,10 @@ impl Flaky {
 }
 
 impl ShipFiles for Flaky {
+    fn write_private(&mut self, file: &world_storage::PrivateFile) -> std::io::Result<()> {
+        self.inner.write_private(file)
+    }
+
     fn read(&self, file: &ShipFileName) -> io::Result<Vec<u8>> {
         self.call()?;
         self.inner.read(file)

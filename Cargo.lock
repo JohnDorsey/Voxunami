@@ -204,6 +204,7 @@ dependencies = [
  "content_registry",
  "data_packs",
  "namespaced_id",
+ "pack_archive",
  "voxel_grid",
  "voxel_space",
 ]
@@ -288,6 +289,19 @@ dependencies = [
  "radium",
  "tap",
  "wyz",
+]
+
+[[package]]
+name = "blake3"
+version = "1.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64c0e36294adc8db531500e3f2b8ec75c4af9177271e9c6d33f93609d56e57cd"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures 0.3.1",
 ]
 
 [[package]]
@@ -511,6 +525,7 @@ dependencies = [
  "entities",
  "identity",
  "namespaced_id",
+ "pack_archive",
  "protocol",
  "region_octree",
  "server",
@@ -620,6 +635,15 @@ name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "content_registry"
@@ -793,10 +817,12 @@ dependencies = [
  "jsonschema",
  "libm",
  "namespaced_id",
+ "pack_archive",
  "png",
  "proptest",
  "serde_json",
  "voxel_space",
+ "zip",
 ]
 
 [[package]]
@@ -960,6 +986,7 @@ dependencies = [
  "entities",
  "identity",
  "namespaced_id",
+ "pack_archive",
  "proptest",
  "protocol",
  "replay",
@@ -1188,6 +1215,7 @@ dependencies = [
  "libm",
  "line_language",
  "namespaced_id",
+ "pack_archive",
  "player_presence",
  "plugin_host",
  "png",
@@ -1197,6 +1225,7 @@ dependencies = [
  "renderer",
  "replay",
  "script_host",
+ "secret_derivation",
  "serde_json",
  "server",
  "terrain",
@@ -2784,6 +2813,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack_archive"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "crc32fast",
+ "proptest",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3203,6 +3243,7 @@ version = "0.0.0"
 dependencies = [
  "binary_codec",
  "namespaced_id",
+ "pack_archive",
  "proptest",
  "region_octree",
  "thiserror 2.0.21",
@@ -3574,6 +3615,7 @@ dependencies = [
  "proptest",
  "region_octree",
  "rustc-hash 2.1.3",
+ "serde_json",
  "thiserror 2.0.21",
  "voxel_grid",
  "voxel_meshing",
@@ -3874,6 +3916,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "secret_derivation"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "namespaced_id",
+ "rand_core 0.6.4",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3942,6 +3993,7 @@ dependencies = [
  "identity",
  "libm",
  "namespaced_id",
+ "pack_archive",
  "protocol",
  "region_octree",
  "server",
@@ -4454,6 +4506,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "typed-path"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4624,6 +4682,7 @@ version = "0.0.0"
 dependencies = [
  "base_blocks",
  "binary_codec",
+ "blake3",
  "block_models",
  "client",
  "coarse_cells",
@@ -4638,6 +4697,7 @@ dependencies = [
  "lattice",
  "libm",
  "namespaced_id",
+ "pack_archive",
  "physics",
  "player_presence",
  "plugin_host",
@@ -4647,12 +4707,14 @@ dependencies = [
  "region_octree",
  "renderer",
  "replay",
+ "secret_derivation",
  "serde_json",
  "server",
  "terrain",
  "transport",
  "ui",
  "voxel_grid",
+ "voxel_meshing",
  "voxel_space",
  "wgpu",
  "wide_float",
@@ -5408,6 +5470,7 @@ dependencies = [
  "proptest",
  "protocol",
  "region_octree",
+ "secret_derivation",
  "terrain",
  "thiserror 2.0.21",
  "voxel_grid",
@@ -5613,6 +5676,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "zip"
+version = "8.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "indexmap",
+ "memchr",
+ "typed-path",
 ]
 
 [[package]]

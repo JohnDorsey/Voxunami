@@ -42,10 +42,11 @@ fn cave_numbers_its_blocks_as_it_always_did() {
     );
 }
 
-/// Dirt's bumps (2026-11-12) and the placeholder specular pictures of the lamp and the leaves (2026-11-13): the package a client is sent, as the client reads it, has exactly three
-/// companion pictures, each of the size of Cave's pictures (16 pixels across): one normal picture (`dirt_n.png`) and two specular ones (`lamp_s.png`, `leaves_s.png`).
+/// Dirt's bumps (2026-11-12), the placeholder specular pictures of the lamp and the leaves (2026-11-13) and the owner's companions painted with VirtualAtlas (2026-11-18): the package a client
+/// is sent, as the client reads it, has exactly eight companion pictures, each of the size of Cave's pictures (16 pixels across): four normal ones (`dirt_n`, `grass_n`, `stone_n`, `leaves_n`)
+/// and four specular ones (`lamp_s`, `leaves_s`, `dirt_s`, `stone_s`).
 #[test]
-fn the_package_cave_sends_carries_dirts_normal_picture_and_the_lamps_and_leaves_specular_ones_and_no_other_companion()
+fn the_package_cave_sends_carries_the_normal_and_specular_pictures_that_are_painted_and_no_other_companion()
  {
     let sent = CaveContent::new().package_data().encode();
     let received = game_shell::PackageData::decode(&sent).expect("the package reads back");
@@ -60,11 +61,11 @@ fn the_package_cave_sends_carries_dirts_normal_picture_and_the_lamps_and_leaves_
     };
     assert_eq!(
         companions(data_packs::Tile::normal),
-        [(16, Some(16 * 16 * 4))]
+        [(16, Some(16 * 16 * 4)); 4]
     );
     assert_eq!(
         companions(data_packs::Tile::specular),
-        [(16, Some(16 * 16 * 4)), (16, Some(16 * 16 * 4))]
+        [(16, Some(16 * 16 * 4)); 4]
     );
 }
 
@@ -110,7 +111,18 @@ fn what_the_block_table_says_of_each_cave_block_is_pinned() {
 /// face is three more: 31 to 34 for the stone's); so the old blocks' lines have other digests, and the palette is 346 colours where it was 343.
 /// The dev axle joint (2026-11-25): Cave has one block more, and the property `engine:hinge_face` became `engine:joint_line_face` with a new doc line, as it serves axles too. The package is 19,619 bytes before and 19,845 now
 /// (+226: 24 for the property, as 2048's and Eels' show, and 202 for the block with its entry). Face numbers moved again by the new block's colour and its purple end.
-const PINNED_PACKAGE: (usize, u64) = (19845, 16_493_622_417_729_124_580);
+/// The leaves' specular picture painted again (owner, 2026-11-18, with VirtualAtlas: 31 pixels have a reflectance of 30 now, the green byte): the same length, 19,169, and the hash moved to
+/// 4_612_593_762_799_626_470. Checked: with the owner's other pictures and the old `leaves_s.png` the old hash came back, so that file alone moved it (the new `_n` and `_s` files of the
+/// owner's are not in the package: the plugin lists the pictures it carries).
+/// The owner's five companions are in the package (2026-11-18: `grass_n`, `stone_n`, `leaves_n`, `dirt_s`, `stone_s`): 5 pictures of 16 by 16 of four bytes, so exactly 5,120 bytes longer (predicted
+/// before the run, and seen), 19,169 to 24,289; the table is the same, and the hash moved to 8_706_316_493_947_038_325.
+/// `main` merged into the materials branch (2026-11-30): the lengths add, 19,169 + 5,120 (the owner's pictures) + 676 (the hinge and axle joints) = 24,965 (predicted before the run, and seen). In the table the lines of blocks 0 to 13 are the branch's to the byte; the hinge's and the axle's
+/// colours of their ends and lines are at 4,425 and on, as the branch numbers them, in the pattern `main` had them in (the palette is 3 more, 4,425 to 4,428).
+/// Blocks that grip differently (2026-12-04): the engine declares `engine:friction`, so the package is 114 bytes longer, 24,965 to 25,079, and so is the stream of
+/// `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the
+/// three games was the old one again.
+/// Bounce (2026-12-06): the engine declares `engine:restitution`, so the package is 153 bytes longer, 25,079 to 25,232, and so is the stream of `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the three games was the old one again.
+const PINNED_PACKAGE: (usize, u64) = (25232, 13_017_392_144_522_962_934);
 
 /// What moved on 2026-11-09 (the dev ball joint, `docs/decisions/joints-and-cars.md`, step 2), and what did not. Every line has `joint none` or `joint PositiveY` after the docking face (the
 /// word `joint` is new, so every line is longer), and the new block is line 13. **Behaviour digests and face numbers moved for the old blocks, and the control says why:** with the new block
@@ -118,22 +130,27 @@ const PINNED_PACKAGE: (usize, u64) = (19845, 16_493_622_417_729_124_580);
 /// colours); so what changed is the word, and the numbers of materials: the new block has a colour of its own, which takes a place after the 13 blocks' (every number after them is 1 more,
 /// the colours of the states of the fire among them: 13 to 14), and its blue end is a colour of a face (every number after the faces' own colours is 1 more again, the pictures' among them:
 /// 29 to 31 for the stone's, 221 to 223 for the port's). The seat's brown (27 to 28) and the engine's red (28 to 29) are one more only, as they come before the blue.
+///
+/// **Material numbers moved on 2026-11-30, and nothing a block is or looks like** (`docs/specs/package-replacement-spec.md`, "Appended blocks keep the meshes"): what a block draws besides its
+/// own colour begins at 4,096 (`BLOCK_COLOR_ROOM`), block after block, and no longer right after the last block, so that appending a block moves no number. The face numbers, the behaviour
+/// digests (they are of text that has the numbers) and the palette line moved (343 to 4425 entries, of which the room for blocks is the difference). Checked before re-pinning: for every block,
+/// state, orientation and face, the colour and the picture drawn, the shape, the flags and the number of a shape that stops the sun were identical to what they were.
 const PINNED_TABLE: &[&str] = &[
     " 0 base_blocks:air: colour #000000, 1 states, state 0 faces [0 0 0 0 0 0], front none, axis none, docking none, joint none, placement Fixed, behaviour 67ba0384e7f1d7a0",
-    " 1 base_blocks:stone: colour #606060, 7 states, state 0 faces [36 37 38 39 40 41], front none, axis none, docking none, joint none, placement Fixed, behaviour 9ec485ab932549ea",
-    " 2 base_blocks:dirt: colour #81703b, 7 states, state 0 faces [60 61 62 63 64 65], front none, axis none, docking none, joint none, placement Fixed, behaviour 463a70b309e67463",
-    " 3 base_blocks:grass: colour #1e8929, 7 states, state 0 faces [84 85 86 87 88 89], front none, axis none, docking none, joint none, placement Fixed, behaviour b6bbdf29d0cf441c",
-    " 4 base_blocks:lamp: colour #ffeba6, 1 states, state 0 faces [108 109 110 111 112 113], front none, axis none, docking none, joint none, placement Fixed, behaviour 9436b63ab9d4ffd4",
-    " 5 base_blocks:wood: colour #887433, 7 states, state 0 faces [132 133 134 135 136 137], front none, axis PositiveY, docking none, joint none, placement AlongPlacedFace(PositiveY), behaviour d874ba8927725d78",
-    " 6 base_blocks:fire: colour #f2801a, 1 states, state 0 faces [16 16 16 16 16 16], front none, axis none, docking none, joint none, placement Fixed, behaviour 07de7d108c53ce59",
-    " 7 base_blocks:great_river_water: colour #283de8, 1 states, state 0 faces [180 181 182 183 184 185], front none, axis none, docking none, joint none, placement Fixed, behaviour 542c975821b6070f",
-    " 8 base_blocks:leaves: colour #1e862c, 1 states, state 0 faces [204 205 206 207 208 209], front none, axis none, docking none, joint none, placement Fixed, behaviour f7eb10c38ab0c906",
-    " 9 base_blocks:glass: colour #e1f3ff, 1 states, state 0 faces [228 229 230 231 232 233], front none, axis none, docking none, joint none, placement Fixed, behaviour ad1bb9bab5251b11",
-    "10 voxunami_cave:dev_docking_port: colour #797658, 1 states, state 0 faces [252 253 254 255 256 257], front PositiveX, axis PositiveY, docking PositiveX, joint none, placement AlongPlacedFaceFacingPlayer { axis: PositiveY, front: PositiveX }, behaviour 154b09e6ef89c3a0",
-    "11 voxunami_cave:dev_command_seat: colour #2b3638, 1 states, state 0 faces [11 30 30 11 11 11], front PositiveX, axis none, docking none, joint none, placement FrontToPlayer(PositiveX), behaviour 90ce1a983a31bff7",
-    "12 voxunami_cave:dev_rocket_engine: colour #2b3638, 1 states, state 0 faces [12 12 12 31 12 12], front none, axis PositiveY, docking none, joint none, placement AlongPlacedFace(PositiveY), behaviour 4fb28115a145d55d",
-    "13 voxunami_cave:dev_ball_joint: colour #2b3638, 1 states, state 0 faces [13 13 13 32 13 13], front none, axis PositiveY, docking none, joint PositiveY, placement AlongPlacedFace(PositiveY), behaviour 4eaa9df8828cd9da",
-    "14 voxunami_cave:dev_hinge_joint: colour #363026, 1 states, state 0 faces [33 33 14 34 14 14], front PositiveX, axis PositiveY, docking none, joint PositiveY, line PositiveX, placement AlongPlacedFaceFacingPlayer { axis: PositiveY, front: PositiveX }, behaviour 2dc4f4451c59c21a",
-    "15 voxunami_cave:dev_axle_joint: colour #262e3d, 1 states, state 0 faces [15 15 15 35 15 15], front none, axis PositiveY, docking none, joint PositiveY, line PositiveY, placement AlongPlacedFace(PositiveY), behaviour 88eb58a6ce77c272",
-    "palette: 348 colours, digest 39a084ed4c411ba2, pictures 312 on it, digest f4042ec769eb5e85",
+    " 1 base_blocks:stone: colour #606060, 7 states, state 0 faces [4096 4097 4098 4099 4100 4101], front none, axis none, docking none, joint none, placement Fixed, behaviour 06c90d0aab6c028a",
+    " 2 base_blocks:dirt: colour #81703b, 7 states, state 0 faces [4120 4121 4122 4123 4124 4125], front none, axis none, docking none, joint none, placement Fixed, behaviour 1e4c5cc50d721b63",
+    " 3 base_blocks:grass: colour #1e8929, 7 states, state 0 faces [4144 4145 4146 4147 4148 4149], front none, axis none, docking none, joint none, placement Fixed, behaviour 37e56bf5a1bcf604",
+    " 4 base_blocks:lamp: colour #ffeba6, 1 states, state 0 faces [4168 4169 4170 4171 4172 4173], front none, axis none, docking none, joint none, placement Fixed, behaviour 886b1eb34caa624c",
+    " 5 base_blocks:wood: colour #887433, 7 states, state 0 faces [4193 4194 4195 4196 4197 4198], front none, axis PositiveY, docking none, joint none, placement AlongPlacedFace(PositiveY), behaviour 9dcf251e879bbbfc",
+    " 6 base_blocks:fire: colour #f2801a, 1 states, state 0 faces [4241 4241 4241 4241 4241 4241], front none, axis none, docking none, joint none, placement Fixed, behaviour 68f1af847d159f83",
+    " 7 base_blocks:great_river_water: colour #283de8, 1 states, state 0 faces [4253 4254 4255 4256 4257 4258], front none, axis none, docking none, joint none, placement Fixed, behaviour 08b657a32f33ae61",
+    " 8 base_blocks:leaves: colour #1e862c, 1 states, state 0 faces [4277 4278 4279 4280 4281 4282], front none, axis none, docking none, joint none, placement Fixed, behaviour e9c111ef43eaec2c",
+    " 9 base_blocks:glass: colour #e1f3ff, 1 states, state 0 faces [4301 4302 4303 4304 4305 4306], front none, axis none, docking none, joint none, placement Fixed, behaviour 170e9f001b00c3f1",
+    "10 voxunami_cave:dev_docking_port: colour #797658, 1 states, state 0 faces [4326 4327 4328 4329 4330 4331], front PositiveX, axis PositiveY, docking PositiveX, joint none, placement AlongPlacedFaceFacingPlayer { axis: PositiveY, front: PositiveX }, behaviour 666e6cc6a1e121c8",
+    "11 voxunami_cave:dev_command_seat: colour #2b3638, 1 states, state 0 faces [11 4422 4422 11 11 11], front PositiveX, axis none, docking none, joint none, placement FrontToPlayer(PositiveX), behaviour 9fe251e11f6151af",
+    "12 voxunami_cave:dev_rocket_engine: colour #2b3638, 1 states, state 0 faces [12 12 12 4423 12 12], front none, axis PositiveY, docking none, joint none, placement AlongPlacedFace(PositiveY), behaviour d1dbafe285c44933",
+    "13 voxunami_cave:dev_ball_joint: colour #2b3638, 1 states, state 0 faces [13 13 13 4424 13 13], front none, axis PositiveY, docking none, joint PositiveY, placement AlongPlacedFace(PositiveY), behaviour 3efd07314ddee494",
+    "14 voxunami_cave:dev_hinge_joint: colour #363026, 1 states, state 0 faces [4425 4425 14 4426 14 14], front PositiveX, axis PositiveY, docking none, joint PositiveY, line PositiveX, placement AlongPlacedFaceFacingPlayer { axis: PositiveY, front: PositiveX }, behaviour d393ea4dd6479f6c",
+    "15 voxunami_cave:dev_axle_joint: colour #262e3d, 1 states, state 0 faces [15 15 15 4427 15 15], front none, axis PositiveY, docking none, joint PositiveY, line PositiveY, placement AlongPlacedFace(PositiveY), behaviour 51a5ece32abf6cf8",
+    "palette: 4428 colours, digest 170cd56186ccf3a6, pictures 312 on it, digest bdc04800b4735545",
 ];

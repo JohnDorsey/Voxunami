@@ -255,6 +255,7 @@ mod tests {
             light_channel: None,
             ambient_light: 0,
             tile_classes: Vec::new(),
+            server_only: Default::default(),
         }
     }
 

@@ -20,6 +20,8 @@ use crate::engine_sections::{
     Header, LevelRecord, LevelToWrite, RegistryTable,
 };
 use crate::moving_grids::{GridStore, MovingGrid, ParkedGrid};
+use crate::planet_materials::PlacedMaterials;
+use crate::private_world::{Fingerprint, PrivateFile, Secrets, private_file_beside};
 use crate::rail::{Centre, RailMemo, RailTime};
 use crate::ship_file::{ShipFileError, ShipFormat};
 use crate::ship_files::{ShipFileName, ShipFiles};
@@ -58,6 +60,10 @@ pub struct WorldData {
     clock: u64,
     /// The terrain generators that are data, in the order they were added (see `engine:generator_recipes`). Each is in the table of generators of every level.
     recipes: Vec<GeneratorRecipe>,
+    /// What the world has of the secrets of its materials (see `private_world`).
+    pub(crate) secrets: Secrets,
+    /// The materials its planets place while it runs (see `planet_materials`). Not saved.
+    pub(crate) placed: PlacedMaterials,
     /// What makes far files of the ships a save writes the files of: a server puts what its plugins have here, so that a save of the world makes the files of the nodes too
     /// whether the server is running or has ended. Not saved.
     far_file_maker: HeldFarFileMaker,
@@ -100,6 +106,10 @@ pub enum SaveError {
         "{0} ships are in memory, and a world file does not hold their voxels: save the world with the files of its ships"
     )]
     ShipsInMemory(usize),
+    #[error(
+        "the world has materials, whose secrets go in a private file: save the world with the files of its ships"
+    )]
+    PrivateFileNeeded,
     #[error("{grid} cannot be made into a file: {source}")]
     Ship { grid: GridId, source: ShipFileError },
 }
@@ -157,6 +167,8 @@ pub struct WorldSave {
     pub new_ship_files: Vec<(ShipFileName, Vec<u8>)>,
     /// Every ship file the world file names: those, and those of the ships that were parked.
     pub named_ship_files: BTreeSet<ShipFileName>,
+    /// For a world that holds secrets, its private file, to write before anything else.
+    pub private_file: Option<PrivateFile>,
     /// The far nodes made from the new ship files (see [`crate::far_nodes`]), to write beside them: a program that keeps nodes of ships puts them here (they are of
     /// the state of the file and no other, which is why they are made when the save is: see [`WorldSave::new_ships`]). Empty when the world is saved. A far file that cannot be
     /// written costs the ship its far view and nothing else.
@@ -216,7 +228,22 @@ impl WorldSave {
     /// does not name (the files of earlier saves, and what saves that did not finish left). An error before the world file is in place
     /// leaves the previous set as it was, apart from files nobody names; the removals cannot fail the save, since the new set is
     /// complete when they are made, and are made again by the next one.
+    ///
+    /// For a world with no private file: a save that has one is refused, since this would leave it out ([`WorldSave::write`]).
     pub fn write_with(
+        &self,
+        files: &mut dyn ShipFiles,
+        write_world: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if self.private_file.is_some() {
+            return Err(io::Error::other(
+                "the save has a private file, which this way of writing would leave out",
+            ));
+        }
+        self.write_set(files, write_world)
+    }
+
+    fn write_set(
         &self,
         files: &mut dyn ShipFiles,
         write_world: impl FnOnce(&[u8]) -> io::Result<()>,
@@ -245,8 +272,13 @@ impl WorldSave {
     }
 
     /// Writes the set with the world file at `path` (replaced all or nothing) and the ship files in `files`.
+    ///
+    /// A private file goes beside the world file first, so that nothing on the disk names a material that is not recorded.
     pub fn write(&self, path: &std::path::Path, files: &mut dyn ShipFiles) -> io::Result<()> {
-        self.write_with(files, |bytes| crate::file::write_atomically(path, bytes))
+        if let Some(private) = &self.private_file {
+            private.write(&private_file_beside(path))?;
+        }
+        self.write_set(files, |bytes| crate::file::write_atomically(path, bytes))
     }
 }
 
@@ -394,6 +426,8 @@ impl WorldData {
             grids: GridStore::new(),
             clock: 0,
             recipes: Vec::new(),
+            secrets: Secrets::default(),
+            placed: PlacedMaterials::default(),
             far_file_maker: HeldFarFileMaker::default(),
         }
     }
@@ -675,6 +709,11 @@ impl WorldData {
             .map(|position| LevelIndex::new(position as u32))
     }
 
+    /// Every level, to change what is the same in all of them (the table of generators).
+    pub(crate) fn every_level_mut(&mut self) -> impl Iterator<Item = &mut LevelData> {
+        self.levels.iter_mut().map(|(_, level)| level)
+    }
+
     /// The level where players start.
     pub fn main(&self) -> &LevelData {
         &self.levels[0].1
@@ -771,6 +810,9 @@ impl WorldData {
         if !self.grids.is_empty() {
             return Err(SaveError::ShipsInMemory(self.grids.len()));
         }
+        if self.private_world().is_some() {
+            return Err(SaveError::PrivateFileNeeded);
+        }
         let records = self.grid_records(&[]);
         let mut all = self.engine_sections(registries, Some(&records))?;
         all.extend(self.opaque_sections.iter().cloned());
@@ -790,6 +832,8 @@ impl WorldData {
         &mut self,
         registries: &[(NamespacedId, &dyn IdentifierRegistry)],
     ) -> Result<WorldSave, SaveError> {
+        // What the save writes is taken: the materials in it are recorded first, so that the private file of this save has them.
+        self.record_materials_in_stored_bricks();
         let format = self.ship_format(registries)?;
         let mut new_ship_files = Vec::with_capacity(self.grids.len());
         let mut loaded = Vec::with_capacity(self.grids.len());
@@ -844,6 +888,7 @@ impl WorldData {
             world: write_container(&all),
             new_ship_files,
             named_ship_files,
+            private_file: self.private_world().map(PrivateFile::new),
             new_far_files: Vec::new(),
             new_planets,
         };
@@ -982,6 +1027,19 @@ impl WorldData {
         let bytes = format
             .encode(ship, level)
             .map_err(|source| ShipParkError::Encoding { grid: id, source })?;
+        // A ship's file is written outside a save: the materials it holds are recorded, and the private file written, before it is, so that nothing on the disk
+        // names a material that is not recorded.
+        let held = self.materials_in(&ship.voxels);
+        if !held.is_empty() {
+            for block in held {
+                self.record_material_block(block);
+            }
+            if let Some(private) = self.private_world() {
+                files
+                    .write_private(&PrivateFile::new(private))
+                    .map_err(|source| ShipParkError::Writing { grid: id, source })?;
+            }
+        }
         let file = ShipFileName::new(id, self.grids.take_serial());
         files
             .write(&file, &bytes)
@@ -1020,8 +1078,8 @@ impl WorldData {
     }
 
     /// The identifiers of the entries of each registry, in order of their numbers: those the registries give, and the tables the file had of
-    /// registries nobody supplied one for this time.
-    fn registry_tables(
+    /// registries nobody supplied one for this time. These are the tables a description tells a client of.
+    pub fn registry_tables(
         &self,
         registries: &[(NamespacedId, &dyn IdentifierRegistry)],
     ) -> BTreeMap<NamespacedId, Vec<NamespacedId>> {
@@ -1193,6 +1251,15 @@ impl WorldData {
             written.push(Self::section(
                 sections::clock_id(),
                 sections::encode_clock(self.clock),
+            ));
+        }
+        // The fingerprints of the world's secrets are contents (a client is told nothing of them), and a world that never had materials does
+        // not write the section.
+        let fingerprints = self.secrets.fingerprints();
+        if with_contents && !fingerprints.is_empty() {
+            written.push(Self::section(
+                sections::secret_fingerprints_id(),
+                sections::encode_secret_fingerprints(&fingerprints),
             ));
         }
         // Ships are contents as well, and a world that never had one does not write the section.
@@ -1367,6 +1434,7 @@ pub struct ParsedWorld {
     grids: Option<GridsRecord>,
     clock: u64,
     recipes: Vec<GeneratorRecipe>,
+    secret_fingerprints: Vec<Fingerprint>,
     opaque_sections: Vec<Section>,
 }
 
@@ -1383,6 +1451,7 @@ impl ParsedWorld {
         let mut grids = None;
         let mut clock = 0;
         let mut recipes = Vec::new();
+        let mut secret_fingerprints = Vec::new();
         let mut opaque_sections = Vec::new();
         for section in read_container(bytes)? {
             let known = [
@@ -1396,6 +1465,7 @@ impl ParsedWorld {
                 sections::grids_id(),
                 sections::clock_id(),
                 sections::generator_recipes_id(),
+                sections::secret_fingerprints_id(),
             ]
             .contains(&section.identifier);
             if !known {
@@ -1430,6 +1500,9 @@ impl ParsedWorld {
                 clock = sections::decode_clock(payload).map_err(wrap)?;
             } else if section.identifier == sections::generator_recipes_id() {
                 recipes = sections::decode_generator_recipes(payload).map_err(wrap)?;
+            } else if section.identifier == sections::secret_fingerprints_id() {
+                secret_fingerprints =
+                    sections::decode_secret_fingerprints(payload).map_err(wrap)?;
             } else if section.identifier == sections::generators_id() {
                 legacy_generators = Some(sections::decode_generators(payload).map_err(wrap)?);
             } else {
@@ -1458,6 +1531,7 @@ impl ParsedWorld {
             grids,
             clock,
             recipes,
+            secret_fingerprints,
             opaque_sections,
         })
     }
@@ -1713,14 +1787,10 @@ impl ParsedWorld {
             }
         }
         let layout = Arc::new(GridLayout::new(definitions)?);
-        let table_lengths: HashMap<&NamespacedId, usize> = file_tables
-            .iter()
-            .map(|(kind, entries)| (*kind, entries.len()))
-            .collect();
         let translator = SourceTranslator::new(
             Arc::clone(&layout),
             &self.channels,
-            &table_lengths,
+            &file_tables,
             mappings,
             generator_mapping,
         )?;
@@ -1829,6 +1899,9 @@ impl ParsedWorld {
             grids,
             clock: self.clock,
             recipes: self.recipes,
+            // (Until its private file is opened, a world with materials makes none.)
+            secrets: Secrets::from_world_file(self.secret_fingerprints),
+            placed: PlacedMaterials::default(),
             far_file_maker: HeldFarFileMaker::default(),
         };
         Ok((world, report, translator))

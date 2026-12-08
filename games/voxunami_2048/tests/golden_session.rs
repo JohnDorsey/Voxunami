@@ -316,7 +316,27 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// The declaration of `engine:hinge_face` (the dev hinge joint, 2026-11-25): the welcome carries the package, which is 210 bytes longer (`block_golden.rs`), so the stream is 210 longer, 58,969 to 59,179 (predicted as the
 /// package's growth before the run, and seen); the saved world's hash did not move. Windows only.
 /// `engine:joint_line_face` (2026-11-25): the package in the welcome is 24 bytes longer, so is the stream; the saved world did not move. Windows only.
-/// Both together (the merge of 2026-11-29, chat from this branch and the joints from main): the lengths add, main's plus chat's 7 = 59_210; the hash is measured.
-/// Protocol 15 (2026-12-07, code may be 8,192 bytes): the welcome says version 15, so the stream's hash moved; its length and the saved world's hash did not. **Control, run:** with the version set back to 14, this test passed with the old numbers. Windows only.
-/// Protocol 20 (2026-12-08, screens): the welcome says version 20, so the stream's hash moved to 813_684_368_443_622_258; its length and the saved world's hash did not. **Control, run:** with the version set back to 15, this test passed with the old numbers. Windows only.
-const PINNED: (u64, usize, u64) = (813_684_368_443_622_258, 59_210, 15_563_235_043_056_448_435);
+// Both together (the merge of 2026-11-29, chat from this branch and the joints from main): the lengths add, main's plus chat's 7 = 59_210; the hash is measured.
+// Protocol 15 (2026-12-07, code may be 8,192 bytes): the welcome says version 15, so the stream's hash moved; its length and the saved world's hash did not. **Control, run:** with the version set back to 14, this test passed with the old numbers. Windows only.
+// Protocol 20 (2026-12-08, screens): the welcome says version 20, so the stream's hash moved to 813_684_368_443_622_258; its length and the saved world's hash did not. **Control, run:** with the version set back to 15, this test passed with the old numbers. Windows only.
+// The same days on the graphics branch:
+// A replaced package (2026-11-16; protocol 12): the stream hash changed once, for the protocol version in the welcome (12, was 11); the length and the saved world did not,
+// and with the version put back to 11 the old hash, 1_716_639_404_753_635_118, came back.
+// Packs a client keeps as files (2026-11-22; protocol 13): the stream hash changed once, for the protocol version in the welcome (13, was 12); the length and the saved world did not,
+// and with the version put back to 12 the old hash, 1_716_639_404_753_635_118, came back (no pack is replicated here, so no list is sent).
+// Whether the packs are the whole (2026-11-23; protocol 14): the stream hash changed once, for the protocol version in the welcome (14, was 13); the length and the saved world did not,
+// and with the version put back to 13 the old hash, 10_928_414_660_542_349_572, came back.
+// Pack hashes are BLAKE3 (2026-11-26; protocol 15): the stream hash changed once, for the protocol version in the welcome (15, was 14); the length and the saved world did not,
+// and the old stream hash, 4_395_887_580_573_967_503, passed with the new hashes while the version was still 14.
+// `main` merged into the materials branch (2026-11-30; protocol 16): the length and the saved world are main's, and the stream's hash changed for the version in the welcome. Checked: with the version put back to 13, main's pins passed.
+// A planet's materials told to a client (2026-11-30; protocol 17): only the stream's hash changed, for the version in the welcome; with the version put back to 16 the
+// old values passed. This session has no planet, so it is told none.
+// Materials met away from their planet (2026-12-01; protocol 18): only the stream's hash changed, for the version in the welcome; with the version put back to 17 the
+// old values passed. This session has no materials, so it is told none.
+// 64 colour families (2026-12-02; protocol 19): only the stream's hash changed, for the version in the welcome; with the version put back to 18 the
+// old values passed. This session has no materials, so it is told none.
+// Moved on 2026-12-04 by the declaration of `engine:friction` in the package: 114 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
+// Moved again on 2026-12-06 by the declaration of `engine:restitution`: 153 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
+// The graphics branch merged into `main` (2026-12-08; protocol 21): the length predicted before the run as what each side had added to their common base,
+// 59,210 + 59,470 - 59,203 = 59,477; the stream's hash is measured.
+const PINNED: (u64, usize, u64) = (690_689_210_566_136_657, 59_477, 15_563_235_043_056_448_435);

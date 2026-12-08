@@ -221,6 +221,7 @@ impl BodyWorld {
             voxels,
             filled: body.filled.clone(),
             partial,
+            surfaces: body.surfaces.clone(),
         })
     }
 

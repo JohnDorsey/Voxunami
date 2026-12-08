@@ -95,6 +95,20 @@ impl WorldTerrain {
         self.generators.register(identifier, generator)
     }
 
+    /// Puts another generator in place of one in the table, under its name and number: for a generator that has been told something about this world (the blocks of
+    /// a planet's materials, see [`TerrainGenerator::with_materials`]). `false` if the table has no such entry. The [version](WorldTerrain::version) counts up.
+    pub fn replace_generator(
+        &mut self,
+        generator: GeneratorId,
+        replacement: Arc<dyn TerrainGenerator>,
+    ) -> bool {
+        let replaced = self.generators.replace(generator, replacement);
+        if replaced {
+            self.version += 1;
+        }
+        replaced
+    }
+
     pub fn default_generator(&self) -> GeneratorId {
         self.default_generator
     }

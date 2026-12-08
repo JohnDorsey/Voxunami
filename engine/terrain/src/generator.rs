@@ -64,6 +64,20 @@ pub trait TerrainGenerator: Debug + Send + Sync {
     fn solid_core(&self) -> Option<SolidBall> {
         None
     }
+
+    /// How many materials of its own the generator places in the ground, numbered from 0: its *slots*. None by default. Which blocks they are is not the
+    /// generator's to know: the world says ([`TerrainGenerator::with_materials`]).
+    fn material_slots(&self) -> u32 {
+        0
+    }
+
+    /// The same generator placing these blocks in its slots, one block for each in order; `None` for a generator with no slots, or one not given a block for
+    /// each. **Until it is given them a generator with slots places none, and makes the ground as if it had none.** What the one that is given them makes is as
+    /// much a part of its file format as the rest.
+    fn with_materials(&self, blocks: &[u32]) -> Option<Arc<dyn TerrainGenerator>> {
+        let _ = blocks;
+        None
+    }
 }
 
 /// Why a family cannot make a generator from the parameters it was given.

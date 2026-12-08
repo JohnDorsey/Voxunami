@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rapier3d::prelude::*;
 use voxel_space::{
@@ -11,17 +11,26 @@ use crate::sweep::{Reach, Sweep, SweptBricks, swept_bricks, visit_bricks_by_firs
 use crate::terrain::{BrickHint, Collision, CollisionSource, build_brick};
 use region_octree::BrickCube;
 
+mod bounce;
+mod buried_faces;
 mod couplings;
 mod first_touch;
 mod ghost_support;
 mod sleeping;
+mod surfaces;
+mod voxel_cast;
 
+use buried_faces::LevelTerrain;
 use couplings::Coupling;
 pub use couplings::{CouplingError, CouplingId, CouplingOptions, PivotPair, SolverDials};
 use ghost_support::Piece;
 pub use ghost_support::{Correction, StepPlan};
+use surfaces::{BrickSurfaces, ContactHooks};
 
 const EDGE: usize = BRICK_EDGE_LENGTH;
+
+/// The coefficient of friction of the colliders of a body: what a voxel of it rubs with that has no surface of its own (terrain's is Rapier's own, 0.5).
+const BODY_FRICTION: Real = 0.6;
 
 /// Which body: a number the caller chooses (for a ship, its grid's number).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -188,6 +197,8 @@ struct Body {
     filled: HashMap<BrickCoordinate, Rows>,
     /// The collider of the blocks that do not fill their cells, one for each brick that has any.
     partial: HashMap<BrickCoordinate, ColliderHandle>,
+    /// The surfaces of the bricks that have a voxel with a surface of its own.
+    surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
     /// Whether the caller asked that it never sleep ([`BodyWorld::set_can_sleep`]).
     kept_awake: bool,
     /// Whether Rapier is let put it to sleep now (see `sleeping.rs`): it is while the body touches something and is not kept awake.
@@ -213,6 +224,8 @@ pub struct BodyColliders {
     filled: HashMap<BrickCoordinate, Rows>,
     /// The compound of boxes of each brick that has one, in order of brick (the order they are given back in).
     partial: BTreeMap<BrickCoordinate, SharedShape>,
+    /// The surfaces of the bricks that have a voxel with a surface of its own.
+    surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
 }
 
 impl std::fmt::Debug for BodyColliders {
@@ -250,6 +263,10 @@ pub struct BodyWorld {
     by_id: BTreeMap<BodyId, Body>,
     /// The collider of each brick of terrain that has any.
     terrain: HashMap<BrickCoordinate, ColliderHandle>,
+    /// The surfaces of the bricks of terrain that have a voxel with a surface of its own.
+    terrain_surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
+    /// The bricks of terrain that ask about their contacts because something moves near them (`buried_faces.rs`).
+    asked_bricks: BTreeSet<BrickCoordinate>,
     /// The bodies held together at pivots, in order of number (see `couplings.rs`).
     couplings: BTreeMap<CouplingId, Coupling>,
     /// How many steps were cut where two bodies first touched (see `first_touch.rs`).
@@ -308,6 +325,8 @@ impl BodyWorld {
             ccd: CCDSolver::new(),
             by_id: BTreeMap::new(),
             terrain: HashMap::new(),
+            terrain_surfaces: HashMap::new(),
+            asked_bricks: BTreeSet::new(),
             couplings: BTreeMap::new(),
             cuts: 0,
             hit_time_left: 0.0,
@@ -387,6 +406,7 @@ impl BodyWorld {
                 voxels: None,
                 filled: HashMap::new(),
                 partial: HashMap::new(),
+                surfaces: HashMap::new(),
                 kept_awake: false,
                 may_sleep: true,
                 dials: SolverDials::default(),
@@ -557,42 +577,77 @@ impl BodyWorld {
                 return Ok(());
             }
         }
+        let surfaces = BrickSurfaces::read(source, brick);
+        // (What rubs with a body, or lies on it, is woken when what it rubs with changes: the shapes may be the same.)
+        let body = self.by_id.get(&id).ok_or(BodyError::UnknownBody(id))?;
+        if body.surfaces.get(&brick) != surfaces.as_ref() {
+            self.wake_what_touches(id);
+        }
         let mut wanted: Rows = Box::new([0; EDGE * EDGE]);
         let mut boxes: Vec<(Pose, SharedShape)> = Vec::new();
         if hint != BrickHint::Empty {
-            for z in 0..EDGE {
-                for y in 0..EDGE {
-                    for x in 0..EDGE {
-                        let voxel = VoxelCoordinate::new(
-                            first.x() + x as i128,
-                            first.y() + y as i128,
-                            first.z() + z as i128,
-                        );
-                        match if hint == BrickHint::Solid {
-                            Collision::Full
-                        } else {
-                            source.collision_at(voxel)
-                        } {
-                            Collision::Empty => {}
-                            Collision::Full => wanted[z * EDGE + y] |= 1 << x,
-                            Collision::Partial(parts) => {
-                                for part in parts.iter() {
-                                    let eighths = |value: u8| Real::from(value) / 8.0;
-                                    let min = part.min.map(eighths);
-                                    let max = part.max.map(eighths);
-                                    boxes.push((
-                                        Pose::from_translation(Vector::new(
-                                            x as Real + (min[0] + max[0]) / 2.0,
-                                            y as Real + (min[1] + max[1]) / 2.0,
-                                            z as Real + (min[2] + max[2]) / 2.0,
-                                        )),
-                                        SharedShape::cuboid(
-                                            (max[0] - min[0]) / 2.0,
-                                            (max[1] - min[1]) / 2.0,
-                                            (max[2] - min[2]) / 2.0,
-                                        ),
-                                    ));
-                                }
+            // A source that knows which voxels of the brick may collide is asked about those, in the order the loops go in (so that the boxes are made in the same order).
+            let listed = if hint == BrickHint::Unknown {
+                source.voxels_that_may_collide(brick)
+            } else {
+                None
+            };
+            let mut consider = |x: usize, y: usize, z: usize| {
+                let voxel = VoxelCoordinate::new(
+                    first.x() + x as i128,
+                    first.y() + y as i128,
+                    first.z() + z as i128,
+                );
+                match if hint == BrickHint::Solid {
+                    Collision::Full
+                } else {
+                    source.collision_at(voxel)
+                } {
+                    Collision::Empty => {}
+                    Collision::Full => wanted[z * EDGE + y] |= 1 << x,
+                    Collision::Partial(parts) => {
+                        for part in parts.iter() {
+                            let eighths = |value: u8| Real::from(value) / 8.0;
+                            let min = part.min.map(eighths);
+                            let max = part.max.map(eighths);
+                            boxes.push((
+                                Pose::from_translation(Vector::new(
+                                    x as Real + (min[0] + max[0]) / 2.0,
+                                    y as Real + (min[1] + max[1]) / 2.0,
+                                    z as Real + (min[2] + max[2]) / 2.0,
+                                )),
+                                SharedShape::cuboid(
+                                    (max[0] - min[0]) / 2.0,
+                                    (max[1] - min[1]) / 2.0,
+                                    (max[2] - min[2]) / 2.0,
+                                ),
+                            ));
+                        }
+                    }
+                }
+            };
+            match listed {
+                Some(listed) => {
+                    for voxel in listed {
+                        let place = |value: i128, origin: i128| {
+                            usize::try_from(value - origin)
+                                .ok()
+                                .filter(|&offset| offset < EDGE)
+                        };
+                        if let (Some(x), Some(y), Some(z)) = (
+                            place(voxel.x(), first.x()),
+                            place(voxel.y(), first.y()),
+                            place(voxel.z(), first.z()),
+                        ) {
+                            consider(x, y, z);
+                        }
+                    }
+                }
+                None => {
+                    for z in 0..EDGE {
+                        for y in 0..EDGE {
+                            for x in 0..EDGE {
+                                consider(x, y, z);
                             }
                         }
                     }
@@ -600,15 +655,23 @@ impl BodyWorld {
             }
         }
         let body = self.by_id.get_mut(&id).ok_or(BodyError::UnknownBody(id))?;
-        let before = body.filled.remove(&brick);
-        let changes = |x: usize, y: usize, z: usize| -> Option<bool> {
-            let bit = 1u32 << x;
-            let was = before
-                .as_ref()
-                .is_some_and(|rows| rows[z * EDGE + y] & bit != 0);
-            let is = wanted[z * EDGE + y] & bit != 0;
-            (was != is).then_some(is)
+        match surfaces {
+            Some(surfaces) => body.surfaces.insert(brick, surfaces),
+            None => body.surfaces.remove(&brick),
         };
+        let before = body.filled.remove(&brick);
+        // The voxels that are not what they were, in order of z, then y, then x, and whether each is now filled: a row of 32 is compared as one word, and only a row that
+        // differs is looked into.
+        let changes: Vec<(usize, usize, usize, bool)> = (0..EDGE * EDGE)
+            .flat_map(|row| {
+                let was = before.as_ref().map_or(0, |rows| rows[row]);
+                let is = wanted[row];
+                let differing = was ^ is;
+                (0..EDGE)
+                    .filter(move |x| differing & (1 << x) != 0)
+                    .map(move |x| (x, row % EDGE, row / EDGE, is & (1 << x) != 0))
+            })
+            .collect();
         // The voxel collider: edited in place if it exists, or made from the voxels of the first brick that has any.
         match body.voxels {
             Some(handle) => {
@@ -617,32 +680,23 @@ impl BodyWorld {
                     .get_mut(handle)
                     .and_then(|collider| collider.shape_mut().as_voxels_mut())
                 {
-                    for z in 0..EDGE {
-                        for y in 0..EDGE {
-                            for x in 0..EDGE {
-                                if let Some(filled) = changes(x, y, z) {
-                                    voxels.set_voxel(key(x, y, z)?, filled);
-                                }
-                            }
-                        }
+                    for &(x, y, z, filled) in &changes {
+                        voxels.set_voxel(key(x, y, z)?, filled);
                     }
                 }
             }
             None => {
                 let mut keys = Vec::new();
-                for z in 0..EDGE {
-                    for y in 0..EDGE {
-                        for x in 0..EDGE {
-                            if changes(x, y, z) == Some(true) {
-                                keys.push(key(x, y, z)?);
-                            }
-                        }
+                for &(x, y, z, filled) in &changes {
+                    if filled {
+                        keys.push(key(x, y, z)?);
                     }
                 }
                 if !keys.is_empty() {
                     let collider = ColliderBuilder::voxels(Vector::ONE, &keys)
                         .density(0.0)
-                        .friction(0.6);
+                        .friction(BODY_FRICTION)
+                        .user_data(surfaces::owner(id));
                     body.voxels = Some(self.colliders.insert_with_parent(
                         collider,
                         body.handle,
@@ -688,13 +742,16 @@ impl BodyWorld {
                     first.z() as Real,
                 ))
                 .density(0.0)
-                .friction(0.6);
+                .friction(BODY_FRICTION)
+                .user_data(surfaces::owner(id))
+                .active_hooks(surfaces::hooks_for(body.surfaces.contains_key(&brick)));
             body.partial.insert(
                 brick,
                 self.colliders
                     .insert_with_parent(collider, body.handle, &mut self.bodies),
             );
         }
+        surfaces::set_hooks(&mut self.colliders, body.voxels, !body.surfaces.is_empty());
         Ok(())
     }
 
@@ -711,6 +768,7 @@ impl BodyWorld {
         let (voxels, partial) = (body.voxels.take(), std::mem::take(&mut body.partial));
         let mut taken = BodyColliders {
             filled: std::mem::take(&mut body.filled),
+            surfaces: std::mem::take(&mut body.surfaces),
             ..BodyColliders::default()
         };
         taken.voxels = voxels.and_then(|handle| self.remove_collider(handle));
@@ -739,6 +797,7 @@ impl BodyWorld {
             voxels,
             filled,
             partial,
+            surfaces,
         } = colliders;
         let body = self.by_id.get_mut(&id).ok_or(BodyError::UnknownBody(id))?;
         let mut bricks: Vec<BrickCoordinate> =
@@ -751,7 +810,11 @@ impl BodyWorld {
             if filled.contains_key(&brick)
                 && let Some(shape) = voxels.take()
             {
-                let collider = ColliderBuilder::new(shape).density(0.0).friction(0.6);
+                let collider = ColliderBuilder::new(shape)
+                    .density(0.0)
+                    .friction(BODY_FRICTION)
+                    .user_data(surfaces::owner(id))
+                    .active_hooks(surfaces::hooks_for(!surfaces.is_empty()));
                 body.voxels = Some(self.colliders.insert_with_parent(
                     collider,
                     body.handle,
@@ -767,7 +830,9 @@ impl BodyWorld {
                         first.z() as Real,
                     ))
                     .density(0.0)
-                    .friction(0.6);
+                    .friction(BODY_FRICTION)
+                    .user_data(surfaces::owner(id))
+                    .active_hooks(surfaces::hooks_for(surfaces.contains_key(&brick)));
                 body.partial.insert(
                     brick,
                     self.colliders
@@ -776,6 +841,7 @@ impl BodyWorld {
             }
         }
         body.filled = filled;
+        body.surfaces = surfaces;
         Ok(())
     }
 
@@ -795,7 +861,11 @@ impl BodyWorld {
     /// Makes the collider of one brick of the terrain (in the frame's coordinates) from what `source` says of it, replacing the one it had.
     pub fn set_terrain_brick(&mut self, brick: BrickCoordinate, source: &mut impl CollisionSource) {
         self.remove_terrain_brick(brick);
-        if let Some(collider) = build_brick(source, brick, self.origin).terrain {
+        if let Some(mut collider) = build_brick(source, brick, self.origin).terrain {
+            if let Some(surfaces) = BrickSurfaces::read(source, brick) {
+                collider.set_active_hooks(surfaces::hooks_for(true));
+                self.terrain_surfaces.insert(brick, surfaces);
+            }
             let handle = self.colliders.insert(collider);
             self.terrain.insert(brick, handle);
         }
@@ -961,6 +1031,8 @@ impl BodyWorld {
     }
 
     pub fn remove_terrain_brick(&mut self, brick: BrickCoordinate) {
+        self.terrain_surfaces.remove(&brick);
+        self.asked_bricks.remove(&brick);
         if let Some(handle) = self.terrain.remove(&brick) {
             self.colliders.remove(
                 handle,
@@ -1071,6 +1143,17 @@ impl BodyWorld {
                 as_a_hit,
             });
         }
+        self.ask_about_terrain_near_what_moves(time);
+        // (Asked only of the pairs with a brick of terrain that something moves near, and those in which a collider has a voxel with a surface of its own.)
+        let level = LevelTerrain {
+            bricks: &self.terrain,
+            origin: self.origin,
+        };
+        let hooks = ContactHooks::new(&self.by_id, &self.terrain_surfaces, level);
+        // (Only a world that has a voxel that bounces keeps the speeds from before the piece.)
+        let before = self
+            .has_bouncy_voxels()
+            .then(|| self.speeds_before_a_piece());
         self.pipeline.step(
             vector(self.settings.gravity),
             &self.parameters,
@@ -1083,9 +1166,12 @@ impl BodyWorld {
             &mut self.multibody_joints,
             &mut self.soft_bodies,
             &mut self.ccd,
-            &(),
+            &hooks,
             &(),
         );
+        if let Some(before) = before {
+            self.bounce(&before);
+        }
         self.hit_time_left = (self.hit_time_left - time).max(0.0);
         if self.recorder.is_some() && self.contact_across_sides() {
             self.crossed = true;
@@ -2622,7 +2708,11 @@ mod tests {
             first.cuts_made() > 0,
             "no step was cut in the busy scene: the pin below is not about the cut"
         );
-        assert_eq!(first.state_hash(), 7_979_597_850_111_435_684);
+        // (Moved on purpose, 2026-12-08: 7_979_597_850_111_435_684 before, and in the two tests below 3_459_255_983_539_198_170 and 4_420_298_351_144_519_277. The terrain a body moves
+        // near asks about its contacts, to leave out those on buried faces (`bodies/buried_faces.rs`), and Rapier does not reuse the contacts of a pair that is asked about. Controls,
+        // ran: with no brick asking the three old values come back bit for bit; with bricks asking and nothing left out the three are the new ones, so no contact of this scene is
+        // on a buried face.)
+        assert_eq!(first.state_hash(), 4_826_837_498_423_192_267);
     }
 
     #[test]
@@ -2635,7 +2725,7 @@ mod tests {
         };
         assert_eq!(
             busy_scene_under(settings).state_hash(),
-            3_459_255_983_539_198_170
+            15_903_850_541_067_372_136
         );
     }
 
@@ -2649,7 +2739,7 @@ mod tests {
         };
         assert_eq!(
             busy_scene_under(settings).state_hash(),
-            4_420_298_351_144_519_277
+            4_985_089_979_288_730_800
         );
     }
 }

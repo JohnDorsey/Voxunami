@@ -9,6 +9,7 @@ description = "Voxunami Cave: the Minecraft-like game. For now: fly through cave
 [dependencies]
 base_blocks.workspace = true
 binary_codec.workspace = true
+blake3 = { version = "1", features = ["pure"] }
 block_models.workspace = true
 coarse_cells.workspace = true
 coarse_streaming.workspace = true
@@ -27,6 +28,7 @@ namespaced_id.workspace = true
 protocol.workspace = true
 region_octree.workspace = true
 serde_json.workspace = true
+secret_derivation.workspace = true
 server.workspace = true
 terrain.workspace = true
 transport.workspace = true
@@ -37,7 +39,11 @@ world_storage.workspace = true
 entities.workspace = true
 world_view.workspace = true
 
+[build-dependencies]
+pack_archive.workspace = true
+
 [dev-dependencies]
+pack_archive.workspace = true
 block_models = { workspace = true, features = ["test-support"] }
 server = { workspace = true, features = ["test-support"] }
 jsonschema.workspace = true
@@ -48,6 +54,7 @@ client.workspace = true
 png = "0.18.1"
 terrain = { workspace = true, features = ["test-support"] }
 voxel_grid = { workspace = true, features = ["test-support"] }
+voxel_meshing.workspace = true
 wide_float.workspace = true
 
 [lints]

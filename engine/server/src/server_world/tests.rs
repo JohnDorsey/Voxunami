@@ -1142,6 +1142,66 @@ fn what_stands_on_a_body_on_a_rail_does_not_feel_what_it_goes_round_since_it_fal
 }
 
 #[test]
+fn ships_too_light_to_pull_add_nothing_to_gravity_to_the_last_bit_whatever_their_number() {
+    use voxel_space::{MassPull, gravity_at};
+
+    let mut world = world_for_rails();
+    let settings = GravitySettings {
+        base: [0.0, -9.0, 0.0],
+        pull_strength: 6.674e-11,
+        pull_mass_threshold: Some(1.0e19),
+        softening: 1.0,
+    };
+    world.set_gravity_settings(settings);
+    let planet = world
+        .create_grid(LevelIndex::MAIN, GridPose::identity())
+        .unwrap();
+    world.data.grids_mut().get_mut(planet).unwrap().mass = 6.0e20;
+    let place = at(30_000.0, 7.0, -4_000.0);
+    let alone = world.gravity_at(LevelIndex::MAIN, place);
+    let expected = gravity_at(
+        &settings,
+        [MassPull {
+            position: at(0.0, 0.0, 0.0),
+            mass: 6.0e20,
+        }],
+        place,
+    );
+    assert_eq!(alone, expected, "the one that pulls");
+
+    // Two hundred ships that weigh what a ship does, and one that weighs nothing, all over the place.
+    for number in 0..200 {
+        let ship = world
+            .create_grid(
+                LevelIndex::MAIN,
+                GridPose::new(
+                    at(f64::from(number) * 3.0, 5.0, f64::from(number % 7)),
+                    Orientation::IDENTITY,
+                ),
+            )
+            .unwrap();
+        world.data.grids_mut().get_mut(ship).unwrap().mass = 27_000.0;
+    }
+    world
+        .create_grid(LevelIndex::MAIN, GridPose::identity())
+        .unwrap();
+    assert_eq!(
+        world.gravity_at(LevelIndex::MAIN, place),
+        alone,
+        "ships too light to pull change nothing, to the last bit"
+    );
+
+    // With nothing heavy enough to pull, the pull of the level is all there is.
+    world.data.grids_mut().get_mut(planet).unwrap().mass = 1.0;
+    assert_eq!(world.gravity_at(LevelIndex::MAIN, place), [0.0, -9.0, 0.0]);
+    world.set_gravity_settings(GravitySettings {
+        pull_mass_threshold: None,
+        ..settings
+    });
+    assert_eq!(world.gravity_at(LevelIndex::MAIN, place), [0.0, -9.0, 0.0]);
+}
+
+#[test]
 fn what_stands_on_a_moon_of_a_moon_feels_neither_of_the_bodies_it_goes_round_and_a_rail_in_a_loop_ends()
  {
     let mut world = world_for_rails();
@@ -3086,4 +3146,56 @@ fn a_brick_of_a_ship_holds_what_reading_its_voxels_gives_stored_made_or_neither(
         world.moving_brick(GridId::new(999), BrickCoordinate::ORIGIN),
         Err(AccessError::NoSuchGrid(_))
     ));
+}
+
+#[test]
+fn bricks_made_together_are_made_once_each_and_read_without_making_them_again() {
+    let (mut world, planet, block, calls) = world_with_a_planet();
+    let bricks: Vec<BrickCoordinate> = (-2..2).map(|x| BrickCoordinate::new(x, 0, 0)).collect();
+    // One is stored (built on), one is asked for twice and one is past the extent.
+    world
+        .grid(planet)
+        .unwrap()
+        .set(block, VoxelCoordinate::new(40, 20, 3), 1)
+        .unwrap();
+    let made_for_the_edit = calls.load(Ordering::Relaxed);
+    let mut asked = bricks.clone();
+    asked.push(bricks[0]);
+    asked.push(BrickCoordinate::new(50, 0, 0));
+    world.make_bricks_together(planet, &asked);
+    assert_eq!(
+        calls.load(Ordering::Relaxed) - made_for_the_edit,
+        3,
+        "all but the stored one, each once"
+    );
+    assert_eq!(
+        world.bricks_generated(),
+        calls.load(Ordering::Relaxed) as u64
+    );
+    // Read: nothing more is made, and the voxels are what a world that made them where it read them has.
+    let (mut plain, plain_planet, plain_block, _) = world_with_a_planet();
+    for x in [-60, -20, 5, 40] {
+        let at = VoxelCoordinate::new(x, 2, 3);
+        assert_eq!(
+            world.grid(planet).unwrap().get(block, at).unwrap(),
+            plain
+                .grid(plain_planet)
+                .unwrap()
+                .get(plain_block, at)
+                .unwrap(),
+            "{x}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed) - made_for_the_edit, 3);
+    // The same for the terrain of a level.
+    let before = calls.load(Ordering::Relaxed);
+    let level = GridId::root(LevelIndex::MAIN);
+    world.make_bricks_together(level, &bricks);
+    assert_eq!(calls.load(Ordering::Relaxed) - before, 4);
+    world.make_bricks_together(level, &bricks);
+    for x in [-60, -20, 5, 40] {
+        let at = VoxelCoordinate::new(x, 2, 3);
+        world.grid(level).unwrap().get(block, at).unwrap();
+    }
+    assert_eq!(calls.load(Ordering::Relaxed) - before, 4);
 }

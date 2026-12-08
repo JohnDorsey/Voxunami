@@ -244,6 +244,13 @@ fn the_scenario_exercises_every_kind_of_message() {
             ServerMessage::GridsSpawned(_)
             | ServerMessage::GridsChanged(_)
             | ServerMessage::GridsDespawned(_) => panic!("this scenario has no ships"),
+            ServerMessage::PackageReplaced { .. } => panic!("this scenario replaces no package"),
+            ServerMessage::Packs { .. } | ServerMessage::PackChunk { .. } => {
+                panic!("this scenario has no packs")
+            }
+            ServerMessage::PlanetMaterials { .. } | ServerMessage::MaterialsMet { .. } => {
+                panic!("this scenario has no materials")
+            }
         }
     }
     assert_eq!(challenges, 1, "the server challenged the recorded player");
@@ -378,7 +385,25 @@ const PINNED_RECORDING_LENGTH: usize = 84_932;
 // Control, run: with the version set back to 14, the old checksum passed.
 // Protocol 20 (2026-12-08, screens): the welcome says version 20, so the checksum moved to 17_531_940; the length did not.
 // Control, run: with the version set back to 15, the old checksum passed.
-const PINNED_RECORDING_CHECKSUM: u32 = 17_531_940;
+// The same days on the graphics branch:
+// A replaced package (2026-11-16; protocol 12): the checksum changed once, for the protocol version in the welcome (12, was 11); the length did not, and with the version put
+// back to 11 the old checksum, 4_054_084_584, came back (this scenario replaces no package).
+// Packs a client keeps as files (2026-11-22; protocol 13): the checksum changed once, for the protocol version in the welcome (13, was 12); the length did not, and with the
+// version put back to 12 the old checksum, 3_889_045_335, came back (this server has no packs, so it sends no list: a server without packs says nothing of them).
+// Whether the packs are the whole (2026-11-23; protocol 14): the checksum changed once, for the protocol version in the welcome (14, was 13); the length did not, and with the version
+// put back to 13 the old checksum, 2_776_487_109, came back.
+// Pack hashes are BLAKE3 (2026-11-26; protocol 15): the checksum changed once, for the protocol version in the welcome (15, was 14); the length did not,
+// and the old checksum, 1_655_277_683, passed with the new hashes while the version was still 14.
+// `main` merged into the materials branch (2026-11-30; protocol 16, because both had numbered changes of their own 12 and 13): the length is main's, 84,925 (the branch sends no new message in
+// this recording) and the checksum changed for the version in the welcome. Checked: with the version put back to 13, main's checksum, 74_998_034, came back.
+// A planet's materials told to a client (2026-11-30; protocol 17): only the checksum changed, for the version in the welcome; with the version put back to 16 the
+// old values passed. This session has no planet, so it is told none.
+// Materials met away from their planet (2026-12-01; protocol 18): only the checksum changed, for the version in the welcome; with the version put back to 17 the
+// old values passed. This session has no materials, so it is told none.
+// 64 colour families (2026-12-02; protocol 19): only the checksum changed, for the version in the welcome; with the version put back to 18 the
+// old values passed. This session has no materials, so it is told none.
+// The graphics branch merged into `main` (2026-12-08; protocol 21): the checksum is measured.
+const PINNED_RECORDING_CHECKSUM: u32 = 3_469_372_047;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

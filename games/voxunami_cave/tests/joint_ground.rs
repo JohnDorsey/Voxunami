@@ -533,6 +533,34 @@ fn two_joint_ends_that_face_each_other_on_the_ground_have_a_rigid_ball_before_an
 }
 
 #[test]
+fn ends_on_the_ground_whose_block_stopped_being_a_joint_lose_their_ball() {
+    let (mut scene, mut player, _planet, _report) = a_structure_on_the_ground();
+    let balls = |scene: &Scene| {
+        scene
+            .rig
+            .server
+            .world()
+            .entities()
+            .iter()
+            .filter(|entity| entity.kind == grid_bodies::joint_ball_kind())
+            .count()
+    };
+    tick_and_follow(&mut scene, &mut player, 3);
+    assert_eq!(balls(&scene), 1);
+
+    scene
+        .package
+        .replace(common::changed_package(|name, definition| {
+            if name == "voxunami_cave:dev_ball_joint" {
+                definition.remove_property_value(&"engine:joint_face".parse().unwrap(), None);
+            }
+        }))
+        .unwrap();
+    tick_and_follow(&mut scene, &mut player, 3);
+    assert_eq!(balls(&scene), 0);
+}
+
+#[test]
 fn two_hinge_ends_that_face_each_other_on_the_ground_have_a_rigid_cylinder_and_no_ball_and_the_car_cut_out_of_them_is_coupled_as_a_hinge()
  {
     let (mut scene, mut player, planet, report) = a_structure_joined_to_the_ground_by(

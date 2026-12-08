@@ -40,6 +40,8 @@ Everything else in the file refers to content by *file id*: an index into a regi
 | `engine:generator_recipes` | the terrain generators that are data: a count, then per recipe, in the order they were added to the world: the instance name (the name the generator has in the table of generators), the family (code that makes generators from parameters) and the parameters (length-prefixed bytes, whose form the family decides). Instance names are distinct. Written only when the world has any, and **also in a description** (a client makes the same generators from it); a world without any is the same bytes as before. A family the loading program lacks, or one that refuses the parameters, leaves a placeholder in the table (reported) and the recipe is kept and written back as it was read. A recipe that names a generator the program makes itself refuses the file. Phase 40b. |
 | `engine:clock` | the world's clock: whole ticks since the world was made (one varint; a tick is a twentieth of a second). Written after `engine:entities` only when the clock is not 0, so a world that has not ticked is the same bytes as before; not in a description (a client is told the time another way, when anything needs it). A file without it is at tick 0. Trailing bytes are refused. Phase 40a. |
 
+| `engine:secret_fingerprints` | the fingerprints of the secrets of the world's materials, in the order it came to use them: a count (at least 1), then 32 bytes each, no two the same. Written only for a world with materials (2026-11-29); not in a description. The secrets are in the private file, below. |
+
 The generator table is the registry kind `engine:terrain_generator`.
 
 **A ship file's `engine:grid_terrain`** (optional, version 3: the mass is an `f64`, 2026-11-02; Phase 39a): for a planet, the terrain generator version that makes the bricks the ship does not store, by name (an identifier, looked up in the reading world's generator table like the content of a
@@ -74,6 +76,28 @@ A section of another version, or one that does not read, is written back as it w
 ## `engine:shared_functions`
 
 Written by `plugin_host`: the functions scripts share (`docs/specs/scripting-functions-review.md`). Version 1: laid out as `engine:shared_variables`, with the source of the function (text; the definition as its owner's session saved it) where a variable has its value, and two more verbs: `3` call, `4` call as owner. A grant of a verb a function has not (`0` read) does not read. The marks and loans of the review (F12) are not here: they are in a file of the server's. Written once a function has been made, and from then on. Not in a description. A section that does not read is written back as it was, and no function is shared while the server holds it.
+## The private file
+
+A world with materials has a second file beside it, `<world file>.private` (`cave.vox.private`), which a copy of the world given away
+leaves behind (`specs/procedural-materials-spec.md`, section 5). Implemented by `engine/world_storage` (`private_world.rs`). It is the same
+container as a world file with exactly three sections, in this order, all version 1:
+
+| Section | Contents |
+|---|---|
+| `engine:secrets` | a count (at least 1), then the 32 bytes of each secret, oldest first, no two the same. The last makes new materials |
+| `engine:planet_materials` | the generator version each planet was first shown with: a count, then per planet in order of identifier: the planet, the generator, and its version as three varints |
+| `engine:material_records` | a count, then per record in order of the material's id: the id, the planet, the slot (varint), the generator, its version (three varints), the number of the secret that made it (varint), a count of terrain traits, then per trait in order of identifier: identifier and a signed varint |
+
+A file whose record has another id than its secret, generator, planet and slot give is refused, as is one with anything out of order, any other
+section or any damage. How an id is derived is the documentation of `engine/secret_derivation`.
+
+**Which private file goes with a world.** The world file's fingerprints are to be the beginning of those of the private file's secrets, so a file
+that knows more (a save that stopped between the two) is taken, and one that is missing, older or another world's is refused, unless the program is
+told `--without-private-file`. A world with no fingerprints takes no private file. A save writes the private file first, readable by its owner alone
+on Linux (on Windows it has its folder's permissions), and never over a file that holds a secret the world does not, or that cannot be read. A ship that is put into its file while the server runs and holds a
+planet's material has the private file written before its ship file (`ShipFiles::write_private`). A planet is known in these files by its name in the world,
+which is its terrain generator's in the world's table of generators.
+**Back the two up together.**
 
 ## Descriptions
 

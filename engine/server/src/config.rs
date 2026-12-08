@@ -2,6 +2,7 @@ use namespaced_id::NamespacedId;
 use voxel_space::GravitySettings;
 
 use crate::far_ship_settings::FarShipSettings;
+use crate::packs::ServedPack;
 use crate::rail_settings::RailSettings;
 use crate::ship_settings::ShipSettings;
 
@@ -24,6 +25,9 @@ pub struct ServerConfig {
     /// Whether, and how, ships that are not in the region a client watches are told of as far away (no bricks, only nodes of the game's plugins). `None`: they are
     /// not told of.
     pub far_ships: Option<FarShipSettings>,
+    /// How near a client's body has to be to a planet, in voxels above the ground that is solid all round, to be told the planet's materials (`ServerMessage::PlanetMaterials`).
+    /// The server's to say, whatever a client watches or draws; it should be farther than any client draws a planet's ground in bricks.
+    pub material_set_distance: f64,
     /// A client that has connected but not finished logging in (the hello, then the proof of its identity)
     /// within this many ticks is dropped.
     pub handshake_timeout_ticks: u32,
@@ -34,6 +38,14 @@ pub struct ServerConfig {
     /// What every client is sent in its welcome besides the world's description: the game's package data, which the
     /// server passes on without reading.
     pub package: Vec<u8>,
+    /// The packs clients keep as files, in load order: every client is told of them right after its welcome, and sent the archive of each it asks for.
+    pub packs: Vec<ServedPack>,
+    /// Whether `packs` is every pack the server runs besides the game's own: `false` if some pack says it is not replicated, or was given to the server in some other
+    /// way. Clients are told, because only when the list is whole can a client load the packs and check that they make the package the server sent.
+    pub packs_whole: bool,
+    /// The most bytes of pack archives one client is sent in a tick (a whole piece is sent at a time, so at least one if a client waits for any): a pack is sent
+    /// over several ticks and never makes one long.
+    pub pack_bytes_per_tick: usize,
     /// What gravity is: the level's pull and which bodies pull besides.
     pub gravity: GravitySettings,
     /// The pull of a level that is not `gravity.base`, by the level's identifier (none in a level in space, say): a level the world does not have is ignored.
@@ -62,9 +74,13 @@ impl ServerConfig {
             maximum_free_bricks: 2 * 33 * 33 * 33,
             maximum_ship_bricks: 16 * 1024,
             far_ships: None,
+            material_set_distance: 16_384.0,
             handshake_timeout_ticks: 200,
             challenge_seed: None,
             package: Vec::new(),
+            packs: Vec::new(),
+            packs_whole: true,
+            pack_bytes_per_tick: 256 * 1024,
             gravity: GravitySettings::default(),
             level_gravity: Vec::new(),
             ships: ShipSettings::default(),
@@ -84,6 +100,24 @@ impl ServerConfig {
     pub fn with_chat_limit(mut self, burst: u32, ticks_between_lines: u32) -> Self {
         self.chat_burst = burst.max(1);
         self.chat_ticks_between_lines = ticks_between_lines;
+        self
+    }
+
+    /// The same, telling clients of these packs and sending them on request.
+    pub fn with_packs(mut self, packs: Vec<ServedPack>) -> Self {
+        self.packs = packs;
+        self
+    }
+
+    /// The same, saying that the list of packs is not the whole of what the server runs (see [`ServerConfig::packs_whole`]).
+    pub fn with_packs_whole(mut self, whole: bool) -> Self {
+        self.packs_whole = whole;
+        self
+    }
+
+    /// The same, sending a client at most this many bytes of pack archives a tick.
+    pub fn with_pack_bytes_per_tick(mut self, bytes: usize) -> Self {
+        self.pack_bytes_per_tick = bytes;
         self
     }
 

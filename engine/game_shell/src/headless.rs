@@ -9,7 +9,9 @@ use renderer::{GraphicsContext, VoxelRenderer, describe};
 use transport::Connection;
 
 use crate::definition::GameDefinition;
-use crate::files::{open_recording, open_world, record_connection, recorded_game, save_world};
+use crate::files::{
+    PrivateFileUse, open_recording, open_world_with, record_connection, recorded_game, save_world,
+};
 use crate::host::{build_server_with_ship_files, connect_to};
 use crate::options::{MapStart, PlayOptions, ReplayOptions};
 use crate::screen::ScreenText;
@@ -17,6 +19,7 @@ use crate::session::{Mode, Session, ViewMode};
 use crate::view::{
     apply_occupancy, apply_shader_pack, apply_updates, camera_at, configure_renderer,
     light_the_scene, prepare_shader_packs, show_entity_boxes, show_other_players, show_screen,
+    start_with_engine_shaders, start_with_texture_pack,
 };
 use world_storage::{DirectoryShipFiles, MemoryShipFiles, ShipFiles};
 
@@ -38,7 +41,12 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     let connection: Box<dyn Connection> = match &options.join {
         Some(address) => Box::new(connect_to(address)?),
         None => {
-            let world = open_world(&mut content, options.world_file.as_deref(), options.seed)?;
+            let world = open_world_with(
+                &mut content,
+                options.world_file.as_deref(),
+                options.seed,
+                PrivateFileUse::from_flag(options.without_private_file),
+            )?;
             let ship_files: Box<dyn ShipFiles> = match &options.world_file {
                 Some(path) => Box::new(DirectoryShipFiles::beside(path)),
                 None => Box::new(MemoryShipFiles::new()),
@@ -61,7 +69,12 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
         None => connection,
     };
     let start = camera_at(options.camera, options.yaw_degrees, options.pitch_degrees);
-    let mut session = Session::<_, G>::connect(
+    // The packs of a server joined over the network are kept in the folder for that server; a server of this process sends its own and nothing is kept.
+    let packs: Box<dyn client::PackStore> = match &options.join {
+        Some(address) => crate::remote_world::pack_store_for_joining(&G::id(), address),
+        None => Box::new(client::NoPackStore),
+    };
+    let mut session = Session::<_, G>::connect_with_packs(
         connection,
         &identity,
         options.nickname(),
@@ -69,6 +82,7 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
         view.view_radius,
         start,
         &mut step_server,
+        packs,
     )
     .map_err(|error| error.to_string())?;
     session.enable_level_detail();
@@ -93,6 +107,8 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     // (What the player chose of the settings is read, so that a picture shows what they see; nothing is written from here.)
     let shader_packs = prepare_shader_packs(&options.view, &mut session)?;
     apply_shader_pack(&mut renderer, &shader_packs.packs, session.settings())?;
+    start_with_engine_shaders(&mut renderer, &options.view)?;
+    start_with_texture_pack(&mut renderer, session.package(), &options.view)?;
 
     // (A measurement for `docs/specs/contact-trace-spec.md`, phase 0: how many bricks of each kind the sun's ray is told of.)
     let reports_occupancy = std::env::var_os(REPORT_OCCUPANCY).is_some();
@@ -103,8 +119,12 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     let updates = session
         .settle(&mut step_server)
         .map_err(|error| error.to_string())?;
+    follow_the_package(&mut renderer, &mut session, &options.view)?;
     apply_updates(&mut renderer, updates);
     apply_occupancy(&mut renderer, &mut session);
+    if let Some(report) = session.take_pack_check_report() {
+        eprintln!("warning: {report}");
+    }
     println!(
         "loaded radius {} in {:.2} s: {} bricks held, {} meshes with {} quads",
         view.view_radius,
@@ -118,6 +138,7 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     }
     if let Some(map) = &options.view.map {
         start_the_map(&mut renderer, &mut session, map, &mut step_server)?;
+        follow_the_package(&mut renderer, &mut session, &options.view)?;
     }
 
     render_outputs(
@@ -206,15 +227,41 @@ pub fn replay<G: GameDefinition>(options: &ReplayOptions) -> Result<(), String> 
     apply_face_switch(&mut renderer);
     let shader_packs = prepare_shader_packs(view, &mut session)?;
     apply_shader_pack(&mut renderer, &shader_packs.packs, session.settings())?;
+    start_with_engine_shaders(&mut renderer, view)?;
+    start_with_texture_pack(&mut renderer, session.package(), view)?;
     session.set_viewport_height(view.height);
     session.set_viewport_width(view.width);
     let updates = session.settle(|| {}).map_err(|error| error.to_string())?;
+    follow_the_package(&mut renderer, &mut session, view)?;
     apply_updates(&mut renderer, updates);
+    if let Some(report) = session.take_pack_check_report() {
+        eprintln!("warning: {report}");
+    }
     apply_occupancy(&mut renderer, &mut session);
     if let Some(map) = &view.map {
         start_the_map(&mut renderer, &mut session, map, &mut || {})?;
+        follow_the_package(&mut renderer, &mut session, view)?;
     }
     render_outputs(&mut renderer, &mut session, view, false, &mut || {})
+}
+
+/// Gives the renderer the package again if the session has replaced it or drawn it again since it was last given it: blocks made while the world ran, a reload,
+/// or materials told how they look. (A window does this every frame.)
+fn follow_the_package<C: Connection, G: GameDefinition>(
+    renderer: &mut VoxelRenderer,
+    session: &mut Session<C, G>,
+    view: &crate::options::ViewOptions,
+) -> Result<(), String> {
+    if session.take_package_replaced() {
+        configure_renderer(
+            renderer,
+            session.block_table(),
+            session.package(),
+            session.fog_radius_bricks(),
+        );
+        start_with_texture_pack(renderer, session.package(), view)?;
+    }
+    Ok(())
 }
 
 /// Draws the map where the options say, and lets what it needs be made.
@@ -409,6 +456,7 @@ fn map_benchmark<C: Connection, G: GameDefinition>(
             step_server();
             session.advance().map_err(|error| error.to_string())?;
         }
+        follow_the_package(renderer, session, view)?;
         let updates = session.update_view();
         most_updates_in_a_frame = most_updates_in_a_frame.max(updates.len());
         apply_updates(renderer, updates);

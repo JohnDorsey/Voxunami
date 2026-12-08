@@ -13,7 +13,7 @@ use voxel_meshing::{FULL_LIGHT, PackedBrickMesh, Quad};
 use voxel_space::{BrickBox, BrickCoordinate, FaceDirection, VoxelCoordinate};
 use world_storage::test_support::{Game, Plugin, brick, id};
 use world_storage::{LevelData, WorldData};
-use world_view::MeshUpdate;
+use world_view::{MeshUpdate, ViewChannels, ViewSettings, WorldMesher};
 
 mod common;
 
@@ -552,6 +552,51 @@ fn the_view_is_meshed_again_when_the_hook_is_another_one_and_not_when_it_is_the_
     mesher.set_channels(scene.channels_lit_by(&brighter));
     apply(&mut live, mesher.settle(scene.world.main(), brick(0, 0, 0)));
     assert_eq!(light_of_origin(&live), Some(200));
+}
+
+/// A table with a block more, as a server that makes one while it runs gives a client, meshes nothing again; what is meshed afterwards is meshed with it.
+#[test]
+fn a_table_with_a_block_appended_meshes_nothing_again_and_is_what_a_brick_that_changes_is_meshed_with()
+ {
+    let mut scene = scene();
+    scene.assign_around(brick(0, 0, 0), 6);
+    let (without, with) = common::tables_without_and_with_a_pictured_block(scene.air);
+    let mut mesher = WorldMesher::new(
+        ViewSettings {
+            view_radius_bricks: 3,
+            worker_count: 3,
+        },
+        ViewChannels::new(scene.material, None, None),
+        without,
+    );
+    let mut live = HashMap::new();
+    apply(&mut live, mesher.settle(scene.world.main(), brick(0, 0, 0)));
+    assert_eq!(live.len(), 29);
+
+    mesher.set_block_table(Arc::clone(&with));
+    assert!(Arc::ptr_eq(mesher.block_table(), &with));
+    assert!(mesher.settle(scene.world.main(), brick(0, 0, 0)).is_empty());
+
+    // A voxel of the new block over the ground: every face of it but the one on the ground shows, and each is drawn with a picture of the new table.
+    let changed = scene.edit([5, 10, 5], "base_blocks:stone");
+    let (_, local) = VoxelCoordinate::new(5, 10, 5).split();
+    scene
+        .world
+        .main_mut()
+        .overrides
+        .brick_mut(changed)
+        .unwrap()
+        .set(scene.material, local, 16);
+    mesher.brick_changed(changed);
+    let updates = mesher.settle(scene.world.main(), brick(0, 0, 0));
+    apply(&mut live, updates);
+    let drawn = common::materials_of(&live[&changed]);
+    let pictured = |material: u32| with.palette_pictures()[material as usize] != 0;
+    assert_eq!(
+        drawn.iter().filter(|&&material| pictured(material)).count(),
+        5,
+        "{drawn:?}"
+    );
 }
 
 /// A window updates once a frame, so a thread that is handed only a few jobs is idle for most of it: what the mesher hands out follows what its threads finished since the

@@ -1,6 +1,6 @@
 # Screen files in packs: a specification
 
-**Status: a draft for the owner, 2026-12-08. Nothing is built.** It is phase 2 of the proposal in `docs/history/interface-survey.md` ("screens and looks become pack files") and follows `screens-spec.md`, whose format it extends.
+**Status: approved by the owner 2026-12-08, with all four recommendations of section 9.** It is phase 2 of the proposal in `docs/history/interface-survey.md` ("screens and looks become pack files") and follows `screens-spec.md`, whose format it extends.
 
 **What it gives:** with JSON files and no code, a pack author adds screens, restyles the game, replaces or adds to Cave's hotbar and inventory, and translates. A player may restyle their own game on any server.
 
@@ -115,7 +115,7 @@ It is safe to download one from a stranger: it holds no code, it sends nothing w
 Each step ends with its tests, clippy and rustfmt, and a commit. The riskiest claim, that our format can express Cave's own screens, is proved early.
 
 1. `each`, `if`, `unless` and field values in the `ui` crate; filling from plain data. Property tests: filling never exceeds the limits.
-2. Styles by name (the wire changes: protocol 21).
+2. Styles by name (the wire changes: protocol 22).
 3. Cave's hotbar and inventory become files with live values, **drawn to the same pixels as now** (pictures pinned first).
 4. Packs: the folders, replacing and adding, languages, the content package, `check-pack`, `pack-schema`, `draw-screen`.
 5. Opening: `key`, `.screen`, command buttons with the question; scripts showing pack screens.
@@ -125,11 +125,11 @@ Each step ends with its tests, clippy and rustfmt, and a commit. The riskiest cl
 
 Steps 1 to 5 are the core; 6 to 8 can follow in any order.
 
-**The other branch.** `graphics-world-painting` holds the machinery step 8 should use (watching files, replacing the package while the world runs, `/reload`), not a second one to be built here. It also changes the content package and pack loading. **Measured 2026-12-08:** a trial merge of it with `main` already conflicts in 30 files, among them the session, the window and the protocol, which this phase changes further. I would merge it first (question 4).
+**The other branch** (`graphics-world-painting`: watching files, replacing the package while the world runs, pack archives sent to clients) was merged into `main` before the build began (question 4), with protocol 21.
 
 **Not in this phase:** typing, scrolling, toggles, item grids, tabs, screens on blocks (phase 3); other alphabets (phase 4); importing Minecraft pictures; moving or resizing overlays; gamepad.
 
-## 9. Questions for the owner
+## 9. Questions for the owner (all four recommendations taken, 2026-12-08)
 
 1. **The names.** Folders: `screens`, `screen_additions`, `styles`, `languages`, `pictures`. Keys: `shown`, `key`, `each`/`list`/`as`/`empty`, `if`/`unless`, `command`/`open`/`close`, `to`/`into`/`optional`, `panel`/`text`/`border`. Commands: `.screen NAME`, `.screen inspect`, `.language`, `draw-screen`, `--interface`. The values of section 4.
 2. **Should a command button always ask first?** I recommend yes. The alternative you also approved earlier, running at once what is open to everyone, makes smoother menus and lets a button act on your own things unasked. A middle way is a short list of harmless commands that run at once, which somebody has to keep right.

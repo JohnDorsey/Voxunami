@@ -5,12 +5,13 @@
 //!
 //! The byte form is canonical (see `block_models`' codec): the same data is the same bytes.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use block_models::{
-    BlockDefinition, BlockTable, MOST_TILE_BYTES, MOST_TILE_SIZES, MOST_TILES_OF_A_SIZE,
-    PropertyError, PropertySchema,
+    BlockDefinition, BlockTable, FacePictures, MOST_TILE_BYTES, MOST_TILE_SIZES,
+    MOST_TILES_OF_A_SIZE, PropertyError, PropertySchema, TileRef,
 };
 use content_registry::IdentifierRegistry;
 use data_packs::{Tile, is_tile_size};
@@ -69,7 +70,13 @@ pub struct PackageData {
     /// The pictures of the blocks, by size, smallest first: each size's pictures in the order of their places (the pictures of a block name them by size number and
     /// place), the sizes all different, each picture as big as its size says. Raw pixels: a client never decodes an image it was sent.
     pub tile_classes: Vec<Vec<Tile>>,
+    /// Values of properties that blocks have **on the server alone** (such as what a generated material weighs): they are in the tables made of this package and **not
+    /// in its bytes** ([`PackageData::encode`]), so no client and no recording is given them. A decoded package has none.
+    pub server_only: ServerOnly,
 }
+
+/// By block, properties and the value each has in every state.
+pub type ServerOnly = BTreeMap<NamespacedId, Vec<(NamespacedId, i64)>>;
 
 impl PackageData {
     /// A package with one block and nothing else to say, for tests of what only needs one to exist.
@@ -86,7 +93,24 @@ impl PackageData {
             light_channel: None,
             ambient_light: 0,
             tile_classes: Vec::new(),
+            server_only: ServerOnly::new(),
         }
+    }
+
+    /// The definition of a block as the tables made of this package have it: its own, with the values that are kept on the server.
+    fn with_server_values<'a>(
+        &self,
+        identifier: &NamespacedId,
+        definition: &'a BlockDefinition,
+    ) -> Cow<'a, BlockDefinition> {
+        let Some(values) = self.server_only.get(identifier) else {
+            return Cow::Borrowed(definition);
+        };
+        let mut definition = definition.clone();
+        for (key, value) in values {
+            definition.set_property_value(key.clone(), None, *value);
+        }
+        Cow::Owned(definition)
     }
 
     /// The blocks whose definitions give a true value for the property `key` (a flag a game reads, such as which blocks a player
@@ -107,15 +131,73 @@ impl PackageData {
             .collect()
     }
 
+    /// The number of the block called `identifier`: its place among the blocks, which are in the order of their numbers. `None` for a block the package does not
+    /// list.
+    pub fn raw_of(&self, identifier: &NamespacedId) -> Option<u32> {
+        let place = self
+            .blocks
+            .iter()
+            .position(|(listed, _)| listed == identifier)?;
+        u32::try_from(place).ok()
+    }
+
+    /// Adds a picture to the package's and returns its place, keeping the sizes smallest first (what blocks say of the places of pictures of a
+    /// greater size moves with that size). `None`, with nothing changed, if there is no room: there are [`MOST_TILE_SIZES`] sizes already and
+    /// this is another, or [`MOST_TILES_OF_A_SIZE`] pictures of its size. This is for pictures a **client** draws itself: the limit on the
+    /// bytes a server may send is not theirs.
+    pub fn add_picture(&mut self, tile: Tile) -> Option<TileRef> {
+        let size = tile.size();
+        let class = self
+            .tile_classes
+            .iter()
+            .position(|class| class[0].size() >= size)
+            .unwrap_or(self.tile_classes.len());
+        if self
+            .tile_classes
+            .get(class)
+            .is_some_and(|class| class[0].size() == size)
+        {
+            let place = TileRef::new(class, self.tile_classes[class].len())?;
+            self.tile_classes[class].push(tile);
+            return Some(place);
+        }
+        if self.tile_classes.len() >= MOST_TILE_SIZES {
+            return None;
+        }
+        self.tile_classes.insert(class, vec![tile]);
+        // The sizes from here up have a number one greater than they had.
+        let moved = |place: TileRef| {
+            let number = place.class() + usize::from(place.class() >= class);
+            TileRef::new(number, place.layer()).expect("there was room for one more size")
+        };
+        for (_, definition) in &mut self.blocks {
+            let Some(definition) = definition else {
+                continue;
+            };
+            if let Some(pictures) = definition.pictures().copied() {
+                definition.set_pictures(Some(FacePictures {
+                    top: moved(pictures.top),
+                    side: moved(pictures.side),
+                    bottom: moved(pictures.bottom),
+                }));
+            }
+        }
+        TileRef::new(class, 0)
+    }
+
     /// What every block and state looks like and how it fills its cell, by block number. An error if
     /// a definition sets a property the schema lacks, a value it does not take, or a state its block
     /// does not have.
     pub fn block_table(&self) -> Result<BlockTable, PropertyError> {
-        let definitions: Vec<Option<&BlockDefinition>> = self
+        let definitions: Vec<Option<Cow<'_, BlockDefinition>>> = self
             .blocks
             .iter()
-            .map(|(_, definition)| definition.as_ref())
+            .map(|(identifier, definition)| {
+                Some(self.with_server_values(identifier, definition.as_ref()?))
+            })
             .collect();
+        let definitions: Vec<Option<&BlockDefinition>> =
+            definitions.iter().map(Option::as_deref).collect();
         BlockTable::try_from_definitions(&self.properties, &definitions)
     }
 
@@ -126,15 +208,18 @@ impl PackageData {
         &self,
         numbering: &dyn IdentifierRegistry,
     ) -> Result<BlockTable, PropertyError> {
-        let definitions: HashMap<&NamespacedId, &BlockDefinition> = self
+        let definitions: HashMap<&NamespacedId, Cow<'_, BlockDefinition>> = self
             .blocks
             .iter()
-            .filter_map(|(identifier, definition)| Some((identifier, definition.as_ref()?)))
+            .filter_map(|(identifier, definition)| {
+                let definition = self.with_server_values(identifier, definition.as_ref()?);
+                Some((identifier, definition))
+            })
             .collect();
         let numbered: Vec<Option<&BlockDefinition>> = (0..numbering.entry_count() as u32)
             .map(|raw| {
                 let identifier = numbering.identifier_of_raw(raw)?;
-                definitions.get(identifier).copied()
+                definitions.get(identifier).map(Cow::as_ref)
             })
             .collect();
         BlockTable::try_from_definitions(&self.properties, &numbered)
@@ -321,6 +406,7 @@ impl PackageData {
             light_channel,
             ambient_light,
             tile_classes,
+            server_only: ServerOnly::new(),
         })
     }
 }
@@ -361,6 +447,7 @@ mod tests {
             light_channel: Some(id("test_game:light")),
             ambient_light: 90,
             tile_classes: Vec::new(),
+            server_only: ServerOnly::new(),
         }
     }
 
@@ -398,6 +485,60 @@ mod tests {
         );
         bytes.extend_from_slice(section);
         bytes
+    }
+
+    /// The three pictures of the block of `pictured()` that has them, as pixels.
+    fn seen_on_the_block(package: &PackageData) -> [Tile; 3] {
+        let pictures = *package.blocks[1].1.as_ref().unwrap().pictures().unwrap();
+        [pictures.top, pictures.side, pictures.bottom]
+            .map(|place| package.tile_classes[place.class()][place.layer()].clone())
+    }
+
+    #[test]
+    fn an_added_picture_goes_with_its_size_and_what_blocks_say_of_other_pictures_still_means_them()
+    {
+        // `pictured()` has two of 8 and one of 16, and a block with (0, 1) on top, (1, 0) on its sides and (0, 0) under it.
+        let before = seen_on_the_block(&pictured());
+        // Of a size there is: at its end.
+        let mut package = pictured();
+        let added = package.add_picture(tile(16, 9)).unwrap();
+        assert_eq!((added.class(), added.layer()), (1, 1));
+        assert_eq!(package.tile_classes[1][1], tile(16, 9));
+        assert_eq!(seen_on_the_block(&package), before);
+        // Of a size between the two: the greater size moves up, and the block still has the same pictures.
+        let mut spread = pictured();
+        spread.tile_classes[1] = vec![tile(32, 3)];
+        let before = seen_on_the_block(&spread);
+        let added = spread.add_picture(tile(16, 7)).unwrap();
+        assert_eq!((added.class(), added.layer()), (1, 0));
+        assert_eq!(spread.tile_classes.len(), 3);
+        assert_eq!(seen_on_the_block(&spread), before);
+        assert_eq!(PackageData::decode(&spread.encode()), Ok(spread.clone()));
+        // Of a size under all of them: everything moves up.
+        let mut smaller = pictured();
+        smaller.tile_classes = vec![vec![tile(16, 1), tile(16, 2)], vec![tile(32, 3)]];
+        let before = seen_on_the_block(&smaller);
+        let added = smaller.add_picture(tile(8, 4)).unwrap();
+        assert_eq!((added.class(), added.layer()), (0, 0));
+        assert_eq!(seen_on_the_block(&smaller), before);
+        assert_eq!(PackageData::decode(&smaller.encode()), Ok(smaller.clone()));
+    }
+
+    #[test]
+    fn there_is_no_room_for_a_257th_picture_of_a_size_or_a_fifth_size() {
+        let mut package = sample();
+        for number in 0..MOST_TILES_OF_A_SIZE {
+            assert!(package.add_picture(tile(8, number as u8)).is_some());
+        }
+        let full = package.clone();
+        assert_eq!(package.add_picture(tile(8, 0)), None);
+        assert_eq!(package, full, "nothing changed");
+        for size in [16, 32, 64] {
+            assert!(package.add_picture(tile(size, 0)).is_some());
+        }
+        let four = package.clone();
+        assert_eq!(package.add_picture(tile(128, 0)), None);
+        assert_eq!(package, four, "nothing changed");
     }
 
     #[test]
@@ -643,6 +784,60 @@ mod tests {
         assert_eq!(table.color(3), block_models::MISSING_BLOCK_COLOR);
         let density = table.handle::<u32>(&DENSITY).unwrap();
         assert_eq!(table.get_of(density, 1, 0), 2500);
+    }
+
+    #[test]
+    fn a_value_kept_on_the_server_is_in_the_table_and_not_in_the_bytes() {
+        let plain = sample();
+        let mut server = sample();
+        server
+            .server_only
+            .insert(id("test_game:rock"), vec![(id("engine:density"), 19_000)]);
+        // A block the package has no definition for, and one it does not list, have no use for a value.
+        for other in ["gone_plugin:thing", "test_game:nothing"] {
+            server
+                .server_only
+                .insert(id(other), vec![(id("engine:density"), 7)]);
+        }
+        let density = |package: &PackageData, block: u32| {
+            let table = package.block_table().unwrap();
+            table.get_of(table.handle::<u32>(&DENSITY).unwrap(), block, 0)
+        };
+        assert_eq!(
+            density(&server, 1),
+            19_000,
+            "in the place of what the definition says"
+        );
+        assert_eq!(density(&server, 2), 1000, "its own block's alone");
+        assert_eq!(
+            density(&server, 3),
+            1000,
+            "an unknown block has the default"
+        );
+        // Not a byte of it is sent: a client is given what the definitions say.
+        assert_eq!(server.encode(), plain.encode());
+        let received = PackageData::decode(&server.encode()).unwrap();
+        assert_eq!(received, plain);
+        assert_eq!(density(&received, 1), 2500);
+    }
+
+    #[test]
+    fn a_value_kept_on_the_server_is_checked_as_any_value_is() {
+        let mut package = sample();
+        package
+            .server_only
+            .insert(id("test_game:rock"), vec![(id("test_game:nothing"), 1)]);
+        assert_eq!(
+            package.block_table().unwrap_err(),
+            PropertyError::Undeclared(id("test_game:nothing"))
+        );
+        package
+            .server_only
+            .insert(id("test_game:rock"), vec![(id("engine:density"), -1)]);
+        assert!(matches!(
+            package.block_table().unwrap_err(),
+            PropertyError::OutOfRange { .. }
+        ));
     }
 
     #[test]

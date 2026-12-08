@@ -1,6 +1,6 @@
 //! What a game tells the shell about itself.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Debug;
 
 use block_models::BlockTable;
@@ -8,14 +8,18 @@ use content_registry::IdentifierRegistry;
 use namespaced_id::NamespacedId;
 use plugin_host::Plugin;
 use renderer::Camera;
+use server::ServedPack;
 use voxel_space::WorldPosition;
 use winit::keyboard::KeyCode;
 use world_storage::{LoadContext, WorldData};
 use world_view::ViewChannels;
 
 use crate::client_plugin::ClientPlugin;
-use crate::package_data::PackageData;
+use crate::package_data::{PackageData, ServerOnly};
 use data_packs::{BodySupport, PackErrors, RawPack};
+
+/// The visible traits a client has been told of materials, by the material's id: each trait's name and value, in order of the names.
+pub type MaterialTraits = BTreeMap<NamespacedId, Vec<(NamespacedId, i64)>>;
 
 /// A game's plugins, as the shell needs them to show and build worlds. Both the server and every
 /// client have one.
@@ -55,6 +59,84 @@ pub trait GameContent: Debug + Send {
             message: "this game does not take packs".to_owned(),
         }]))
     }
+
+    /// Makes the content the game's own with these packs, from the game as it was before any pack, while a server runs on it (`/reload`): every block keeps its
+    /// number, one the packs no longer have stays as missing content, a new one takes the next number, and nothing changes if there is an error. A game that does not
+    /// take packs, or whose rules do not follow a replaced package, says so.
+    fn reload_packs(&mut self, _packs: &[RawPack]) -> Result<Vec<String>, PackErrors> {
+        Err(PackErrors(vec![data_packs::PackError {
+            file: "/reload".to_owned(),
+            path: String::new(),
+            message: "this game cannot replace its package while it runs".to_owned(),
+        }]))
+    }
+
+    /// Makes there be blocks of these names, for those the game can make from a name alone (a material that was just discovered, or one a
+    /// loaded world holds), and returns how many are new or newly defined; the others are left as they are. A game with no such blocks makes
+    /// none, which is the default.
+    fn define_blocks(&mut self, _identifiers: &[NamespacedId]) -> usize {
+        0
+    }
+
+    /// Defines the blocks of the content's registries that the game can make from their names: done after a world is loaded, which brings
+    /// names the content did not have.
+    fn define_loaded_blocks(&mut self) -> usize {
+        let mut names = Vec::new();
+        for (_, registry) in self.registries() {
+            let count = u32::try_from(registry.entry_count()).expect("fewer than 2^32 entries");
+            names.extend((0..count).filter_map(|raw| registry.identifier_of_raw(raw).cloned()));
+        }
+        self.define_blocks(&names)
+    }
+
+    /// The generator of materials, and its version, that a planet is given the first time its materials are made, if the game makes materials for planets whose
+    /// terrain has slots for them (see [`crate::place_planet_materials`]). None by default.
+    fn material_generator(&self) -> Option<world_storage::MaterialGenerator> {
+        None
+    }
+
+    /// The visible traits a material is given, drawn from the world's secret (`docs/specs/procedural-materials-spec.md`, section 2), in order of their names: what
+    /// a server tells the clients it shows the material to. None by default.
+    fn visible_traits(
+        &self,
+        _draws: &secret_derivation::MaterialDraws,
+    ) -> Vec<(NamespacedId, i64)> {
+        Vec::new()
+    }
+
+    /// The hidden properties a material is given, drawn from the world's secret: block properties and their values, which the server keeps and does not send
+    /// ([`GameContent::keep_on_the_server`]). None by default.
+    fn hidden_properties(
+        &self,
+        _draws: &secret_derivation::MaterialDraws,
+    ) -> Vec<(NamespacedId, i64)> {
+        Vec::new()
+    }
+
+    /// Gives blocks values of properties that stay on the server ([`PackageData::server_only`]). A game that gives no hidden properties need not take them, which
+    /// is the default.
+    fn keep_on_the_server(&mut self, _values: ServerOnly) {}
+
+    /// What a program that shows the world does to the package a server sent before it draws with it: draws the pictures of the blocks that
+    /// are drawn from their names (materials), which a server does not send, with the visible traits it has been told (`traits`, which has only materials
+    /// it has been told of). The default does nothing.
+    fn draw_pictures(&self, _package: &mut PackageData, _traits: &MaterialTraits) {}
+
+    /// The packs this content was made with that clients keep as files (`docs/specs/pack-archive-spec.md`): a server made from this content tells its clients of
+    /// them and sends the archive of each one that asks. None for a game that takes no packs, or when none was loaded.
+    fn replicated_packs(&self) -> &[ServedPack] {
+        &[]
+    }
+
+    /// Whether [`GameContent::replicated_packs`] is every pack this content was made with, which a client is told: only then can it load the packs it is sent and check
+    /// that they make the package the server sends. True for content made of the game's own alone.
+    fn packs_whole(&self) -> bool {
+        true
+    }
+
+    /// Records which packs this content was made with that clients keep as files, after they were applied (and again after a reload). A game that takes no packs
+    /// has nothing to keep them in.
+    fn set_replicated_packs(&mut self, _packs: Vec<ServedPack>) {}
 
     /// What packs may put in the bodies of this game's worlds: the families of terrain generators they may name, and the levels they may put bodies in. A
     /// game with no bodies says nothing.
@@ -226,6 +308,15 @@ pub trait GameDefinition: Sized + 'static {
     /// The plugins that are the server's rules. Each is given the world the server starts from when it
     /// is registered, and so finds any state it saved. The order of the list does not matter.
     fn plugins(content: &Self::Content) -> Vec<Box<dyn Plugin>>;
+
+    /// The same plugins, every one that reads the blocks reading `package`, which the host replaces when the packs are read again (`/reload`); `None` for a game whose
+    /// rules keep their own copy of what the blocks are, which is the default: such a game cannot be reloaded, and says so when it is asked.
+    fn following_plugins(
+        _content: &Self::Content,
+        _package: &crate::SharedPackage,
+    ) -> Option<Vec<Box<dyn Plugin>>> {
+        None
+    }
 
     /// The client halves of the game's plugins: what the client does with the server's messages, what a
     /// key, a mouse button or a typed `.`-command does, and what the HUD says. Made once for each

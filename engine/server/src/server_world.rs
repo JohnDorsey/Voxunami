@@ -23,7 +23,7 @@ use world_storage::{
 
 use crate::GridView;
 use crate::generated_cache::GeneratedBrickCache;
-use crate::prefetch::Prefetcher;
+use crate::prefetch::{Job, Prefetcher, make_together};
 use crate::rail_settings::RailSettings;
 use crate::ship_settings::ShipSettings;
 use crate::structure_change::{StructureChange, VoxelsCarried};
@@ -212,6 +212,9 @@ pub(crate) struct ChatLine {
     pub(crate) text: String,
 }
 
+/// The most bricks [`ServerWorld::make_bricks_together`] makes in one call: a quarter of what is remembered.
+pub const MOST_BRICKS_MADE_TOGETHER: usize = 64;
+
 /// The world as game logic sees it during a tick: the terrain and edits of every level, and the way to
 /// change them and to talk to clients. Everything done here is replicated to the clients that watch it.
 #[derive(Debug)]
@@ -243,6 +246,8 @@ pub struct ServerWorld {
     pub(crate) replies: Vec<(ClientId, String)>,
     /// The lines of chat of this tick, in the order they were said.
     pub(crate) chat: Vec<ChatLine>,
+    /// The materials that plugins showed clients this tick in messages of their own (see [`ServerWorld::show_blocks`]).
+    pub(crate) shown: BTreeSet<(ClientId, u32)>,
     /// The channels whose changes are logged for whoever asks (see [`ServerWorld::take_changes`]).
     watched: BTreeSet<ChannelIndex>,
     changes: Vec<ChannelChange>,
@@ -268,6 +273,10 @@ pub struct ServerWorld {
     ship_settings: ShipSettings,
     /// The clients the game has sent away this tick, with what they are told.
     disconnects: Vec<(ClientId, String)>,
+    /// Whether a rule has asked for the packs to be read again (see [`ServerWorld::request_reload`]).
+    reload_requested: bool,
+    /// The blocks rules have asked to exist (see [`ServerWorld::request_block`]), in the order they were first asked for.
+    requested_blocks: Vec<NamespacedId>,
     /// The entities in a level that a planet on a rail carried in the last tick, by the planet (see [`ServerWorld::planet_carrying`]).
     carried_by: BTreeMap<EntityId, GridId>,
     /// The ships that a planet on a rail carried in the last tick, by the planet (see [`ServerWorld::carrier_of`]).
@@ -340,6 +349,7 @@ impl ServerWorld {
             outgoing: Vec::new(),
             replies: Vec::new(),
             chat: Vec::new(),
+            shown: BTreeSet::new(),
             watched: BTreeSet::new(),
             changes: Vec::new(),
             grid_forces: Vec::new(),
@@ -353,6 +363,8 @@ impl ServerWorld {
             structure_changes: Vec::new(),
             ship_settings: ShipSettings::default(),
             disconnects: Vec::new(),
+            reload_requested: false,
+            requested_blocks: Vec::new(),
             carried_by: BTreeMap::new(),
             carried_ships: BTreeMap::new(),
             carried_entities: BTreeMap::new(),
@@ -383,6 +395,35 @@ impl ServerWorld {
             exit_searches: self.exit_searches,
             hand_overs: self.hand_overs,
         }
+    }
+
+    /// Asks whoever runs the server to read the game's packs again and replace the package, between this tick and the next (`/reload`: the server cannot do it
+    /// from inside a tick, and does not know where the packs are). Asking again before it is done asks once.
+    pub fn request_reload(&mut self) {
+        self.reload_requested = true;
+    }
+
+    pub(crate) fn take_reload_request(&mut self) -> bool {
+        std::mem::take(&mut self.reload_requested)
+    }
+
+    /// Says that a thing of the block of this number was taken (a block mined or placed): if it is the material of a planet, it is recorded from now on
+    /// (`WorldData::record_material_block`); if not, nothing happens.
+    pub fn record_material_block(&mut self, block: u32) {
+        self.data.record_material_block(block);
+    }
+
+    /// Asks whoever runs the server for there to be a block of this name, between this tick and the next: for a block the game makes from its
+    /// name (a material that was just discovered), which a rule cannot add from inside a tick. Whether there is one is up to the game's
+    /// content. Asking again before it is done asks once.
+    pub fn request_block(&mut self, identifier: NamespacedId) {
+        if !self.requested_blocks.contains(&identifier) {
+            self.requested_blocks.push(identifier);
+        }
+    }
+
+    pub(crate) fn take_requested_blocks(&mut self) -> Vec<NamespacedId> {
+        std::mem::take(&mut self.requested_blocks)
     }
 
     /// Sends a client away at the end of this tick's handling of the game, telling it why: it is disconnected and gone from the world,
@@ -459,6 +500,14 @@ impl ServerWorld {
 
     pub(crate) fn set_ship_storage(&mut self, format: ShipFormat, files: Box<dyn ShipFiles>) {
         self.ships = Some(ShipStorage { format, files });
+    }
+
+    /// Puts a new format on the ships' storage, keeping its files (the registries grew: the files of ships that are written from now on say
+    /// what the new numbers are). Nothing happens in a world with no storage.
+    pub(crate) fn set_ship_format(&mut self, format: ShipFormat) {
+        if let Some(ships) = &mut self.ships {
+            ships.format = format;
+        }
     }
 
     /// How ships are written and read, if the world has somewhere to keep them: what numbers its blocks, for whoever writes something about a ship that
@@ -912,6 +961,87 @@ impl ServerWorld {
                 continue;
             };
             prefetcher.ask((grid, coordinate), generator, &layout);
+        }
+    }
+
+    /// Makes, on several threads at once, those of these bricks of a grid's terrain (a level's root grid, or a ship with terrain) that are neither stored nor remembered,
+    /// and remembers them, for a caller that is about to read them all: a read of a brick that is not remembered runs the generator there and then, one brick after
+    /// another (6 to 9 ms each). What is read is the same either way, and the bricks count in [`ServerWorld::bricks_generated`] as if read. Only the first
+    /// [`MOST_BRICKS_MADE_TOGETHER`] are taken, for the cache holds no more than a few times as many: give them in the order they are read in, a part at a time.
+    pub fn make_bricks_together(&mut self, grid: GridId, bricks: &[BrickCoordinate]) {
+        self.take_prefetched();
+        let wanted = &bricks[..bricks.len().min(MOST_BRICKS_MADE_TOGETHER)];
+        let mut asked = BTreeSet::new();
+        let mut jobs = Vec::new();
+        if let Some(level) = grid.root_level() {
+            let Some(data) = self.data.level_mut(level) else {
+                return;
+            };
+            let layout = Arc::clone(data.overrides.layout());
+            for &coordinate in wanted {
+                if data.overrides.brick(coordinate).is_some()
+                    || self.generated.borrow().get((grid, coordinate)).is_some()
+                    || !asked.insert(coordinate)
+                {
+                    continue;
+                }
+                let generator = data.terrain.assign_unassigned(coordinate);
+                if let Some(generator) = data
+                    .terrain
+                    .generators()
+                    .entry(generator)
+                    .and_then(|entry| entry.content())
+                {
+                    jobs.push(Job {
+                        key: (grid, coordinate),
+                        generator: Arc::clone(generator),
+                        layout: Arc::clone(&layout),
+                    });
+                }
+            }
+        } else {
+            let Some(ship) = self.data.grids().get(grid) else {
+                return;
+            };
+            let Some(terrain) = ship.terrain else {
+                return;
+            };
+            let Some(generator) = self
+                .data
+                .main()
+                .terrain
+                .generators()
+                .entry(terrain.generator)
+                .and_then(|entry| entry.content())
+            else {
+                return;
+            };
+            let layout = Arc::clone(ship.voxels.layout());
+            for &coordinate in wanted {
+                if !terrain.extent.contains(coordinate)
+                    || ship.voxels.brick(coordinate).is_some()
+                    || self.generated.borrow().get((grid, coordinate)).is_some()
+                    || !asked.insert(coordinate)
+                {
+                    continue;
+                }
+                jobs.push(Job {
+                    key: (grid, coordinate),
+                    generator: Arc::clone(generator),
+                    layout: Arc::clone(&layout),
+                });
+            }
+        }
+        // (One brick is made where it is read.)
+        if jobs.len() < 2 {
+            return;
+        }
+        let made = make_together(&jobs);
+        self.generations
+            .set(self.generations.get() + made.len() as u64);
+        let mut cache = self.generated.borrow_mut();
+        for (key, brick) in made {
+            cache.insert(key, Arc::new(brick));
         }
     }
 
@@ -1398,11 +1528,19 @@ impl ServerWorld {
         position: WorldPosition,
         left_out: &[GridId],
     ) -> [f64; 3] {
+        // Only a ship that weighs at least what pulls is looked at (`voxel_space::gravity_at` leaves out the others, so the sum is the same to the last bit), and with no such
+        // weight set nothing is: every ship of a level asks this once a tick, so looking at every ship for each would be the square of their number.
+        let threshold = self.gravity.pull_mass_threshold.unwrap_or(f64::INFINITY);
         let pulls = self
             .data
             .grids()
             .iter()
-            .filter(|(id, ship)| ship.level == level && ship.mass > 0.0 && !left_out.contains(id))
+            .filter(|(id, ship)| {
+                ship.mass >= threshold
+                    && ship.mass > 0.0
+                    && ship.level == level
+                    && !left_out.contains(id)
+            })
             .filter_map(|(_, ship)| {
                 let centre = WorldPosition::new(BrickCoordinate::ORIGIN, ship.centre_of_mass);
                 Some(MassPull {
@@ -2197,6 +2335,25 @@ impl ServerWorld {
             .skip(mark)
             .filter(move |(to, _)| *to == client)
             .map(|(_, text)| text.as_str())
+    }
+
+    /// Says that `client` is being shown blocks of these numbers in a message of a plugin's own (a picture of the world from far off), so that it is told the traits
+    /// of any material among them that it does not have, at the end of this tick. (What the engine's own messages show is looked for without this.)
+    pub fn show_blocks(&mut self, client: ClientId, blocks: impl IntoIterator<Item = u32>) {
+        let data = &self.data;
+        self.shown.extend(
+            blocks
+                .into_iter()
+                .filter(|&block| data.described_material(block).is_some())
+                .map(|block| (client, block)),
+        );
+    }
+
+    /// The materials a plugin showed `client` this tick.
+    pub(crate) fn blocks_shown_to(&self, client: ClientId) -> impl Iterator<Item = u32> + '_ {
+        self.shown
+            .range((client, 0)..=(client, u32::MAX))
+            .map(|&(_, block)| block)
     }
 
     /// Queues text for one client as the answer to a command, delivered at the end of this tick.

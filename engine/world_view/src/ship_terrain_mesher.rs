@@ -403,6 +403,12 @@ impl ShipTerrainMesher {
         self.bricks_mut().set_channels(channels);
     }
 
+    /// Meshes the planet's bricks from now on with `table`, and keeps what is drawn (see [`WorldMesher::set_block_table`]). The coarse nodes beyond them
+    /// are drawn by their blocks' numbers alone and need no table.
+    pub fn set_block_table(&mut self, table: Arc<BlockTable>) {
+        self.bricks_mut().set_block_table(table);
+    }
+
     /// Forgets every brick and all work in progress, and takes down every mesh that was shown.
     pub fn reset(&mut self) -> Vec<MeshUpdate> {
         let updates = match &mut self.drawn {
@@ -420,6 +426,11 @@ impl ShipTerrainMesher {
     /// The state of the block in a voxel of the ship (0 where the game has no states), if its brick is loaded.
     pub fn state_at(&self, voxel: VoxelCoordinate) -> Option<u32> {
         self.bricks().state_at(voxel)
+    }
+
+    /// The orientation of the block in a voxel of the ship (0 where the game has none), if its brick is loaded.
+    pub fn orientation_at(&self, voxel: VoxelCoordinate) -> Option<u32> {
+        self.bricks().orientation_at(voxel)
     }
 
     /// Whether a voxel of the ship holds something that fills any part of it, if its brick is loaded.

@@ -211,6 +211,18 @@ impl GameContent for Content2048 {
         self.package.body_support()
     }
 
+    fn replicated_packs(&self) -> &[server::ServedPack] {
+        self.package.replicated_packs()
+    }
+
+    fn set_replicated_packs(&mut self, packs: Vec<server::ServedPack>) {
+        self.package.set_replicated_packs(packs);
+    }
+
+    fn packs_whole(&self) -> bool {
+        self.package.packs_whole()
+    }
+
     fn body_names(&self) -> Vec<NamespacedId> {
         self.package.body_names()
     }
@@ -266,8 +278,11 @@ mod tests {
                 assert!(table.is_opaque_cube(model), "{material:?} {number}");
             }
         }
-        // A palette entry for each block, then each material's colours for its numbers.
-        assert_eq!(table.palette().len(), 4 + 3 * NUMBER_COLOR_COUNT);
+        // A palette entry for each block, then (past the room for blocks) each material's colours for its numbers.
+        assert_eq!(
+            table.palette().len(),
+            block_models::BLOCK_COLOR_ROOM + 3 * NUMBER_COLOR_COUNT
+        );
     }
 
     #[test]

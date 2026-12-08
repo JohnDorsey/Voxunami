@@ -5,9 +5,10 @@
 
 use std::sync::Arc;
 
-use block_models::BlockTable;
+use block_models::{BlockDefinition, BlockTable, FacePictures, TileRef};
 use region_octree::BrickCube;
 use voxel_grid::{Brick, ChannelIndex, ChannelStorage};
+use voxel_meshing::PackedBrickMesh;
 use voxel_space::{BrickBox, BrickCoordinate, VoxelCoordinate};
 use world_storage::WorldData;
 use world_storage::test_support::{Game, Plugin, id};
@@ -59,6 +60,35 @@ pub fn scene_of(plugins: &[Plugin]) -> Scene {
         material,
         air,
     }
+}
+
+/// A table of sixteen cubes (air the see-through one), and the same with a block appended, number 16, that has a picture: what a server that makes
+/// a block while it runs gives a client.
+pub fn tables_without_and_with_a_pictured_block(air: u32) -> (Arc<BlockTable>, Arc<BlockTable>) {
+    let cube = BlockDefinition::cube([0.5; 3]);
+    let nothing = BlockDefinition::air();
+    let tile = TileRef::new(0, 0).expect("a place among the pictures");
+    let pictured = BlockDefinition::cube([0.2; 3])
+        .with_texture(id("test:picture"))
+        .with_pictures(FacePictures {
+            top: tile,
+            side: tile,
+            bottom: tile,
+        });
+    let mut blocks: Vec<Option<&BlockDefinition>> = (0..16)
+        .map(|number| Some(if number == air { &nothing } else { &cube }))
+        .collect();
+    let without = Arc::new(BlockTable::from_definitions(&blocks));
+    blocks.push(Some(&pictured));
+    (without, Arc::new(BlockTable::from_definitions(&blocks)))
+}
+
+/// The materials of the quads of a mesh.
+pub fn materials_of(mesh: &PackedBrickMesh) -> Vec<u32> {
+    mesh.quads
+        .iter()
+        .map(|quad| quad.unpack().material)
+        .collect()
 }
 
 impl Scene {

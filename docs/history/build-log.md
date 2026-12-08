@@ -2876,6 +2876,176 @@ Measured without a window (Ryzen 5 7600X, RTX 3090, 1280x720, release, view radi
 
 Not run: Linux, and the integrated adapter (its driver has been resetting since 2026-11-28). A trap in measuring this: a planet has views of its own, so a program that watches only the terrain mesher's jobs calls a teleport on a planet over while it is still being drawn.
 
+**Not done:** `LodView` has the same kind of facts in several sets (`wanted`, `shown`, `uploaded`, the `nodes` map, the queue) and a `shown` for bricks that the mesher has too; it has no consistency check. Looked at and not changed (the owner said to leave the LODs for later). Not walked in Cave.
+
+## Procedural materials, step 1: what comes from a world's secret (2026-11-29)
+
+**Built:** the engine crate `secret_derivation` (`WorldSecret`, `MaterialKeys`, `MaterialDraws`): a material's id from the generator, the planet's name and the slot; the value its properties are drawn from, never handed out; one draw for each property and each visible trait. BLAKE3 only (`derive_key` and `keyed_hash`); randomness from the operating system, as `identity` does; no crate new to the lock file. **Nothing uses it yet:** no secret is made or kept by a server.
+
+**The derivation is a file format** (the crate's documentation spells it out). Two tests hold it: one spells it out a second time with the primitive alone, one pins three values.
+
+**Checked:** 12 tests and a `compile_fail` test that the secret is not `Clone`, written before the code (8 of the 12 failed on a stub). 15 deliberate breakages, all caught. Two are caught by one test only: one key for both purposes (only the spelled-out format sees it, since no behaviour differs) and a `Clone` on the secret (only the `compile_fail` test).
+
+**Not done:** the secret is not cleared from memory when dropped (`zeroize` is in the lock file but would be a new direct dependency, and no decision asks for it). The test that searches everything sent for the secret needs a server that holds one, so it comes with the private file.
+
+## Procedural materials, step 2: the private file and the records (2026-11-29)
+
+**Built:** `world_storage::PrivateWorld` (secrets, each planet's pinned generator version, a record for each material taken) in `<world>.private`; `engine:secret_fingerprints` in the world file; `WorldSave` writes the private file first and never over one with a secret the world lacks; the game opens it with the world and refuses a world whose file is missing, older or another's, unless told `--without-private-file`. **No world has a secret yet:** nothing starts one until there is a material generator.
+
+**Checked:** tests in `engine/world_storage/tests/private_world.rs`, `games/voxunami_cave/tests/private_file.rs` and the options; among them a search of a recorded join, the world file and the ship files for the secret and a record's word, with the private file as the control that the search finds them.
+
+**Choices made while building, the owner's to overrule:** a private file beside a world that never had materials is refused too (it is some other world's, or what a first save that stopped part way leaves: moving it aside is then right, since that world file names no material); running without the file is offered by every way of running a world (play, serve, screenshot).
+
+**Not covered:** the Unix permission of the private file has a test that does not run on Windows. Parking a ship writes a ship file outside a save, which must write the private file first once ships can hold materials.
+
+## Procedural materials, step 3: a prototype texture generator and `/dev_discover_material` (2026-11-30)
+
+**Built:** `games/voxunami_cave/src/materials` (a material's id, the hint for a wrong one, its block, and a picture drawn from its id: Perlin noise of hue, saturation and brightness with five numbers each, whole-number arithmetic) and `plugins/materials.rs`. In the engine, so that a block can be made while a server runs: `ServerWorld::request_block`, `game_shell::add_blocks` (it replaces the package as `/reload` does), `GameContent::define_blocks` and `draw_pictures`, `ContentPackage::define_blocks`, `PackageData::add_picture`. A server sends no picture and no colour of a material; each client draws it. The protocol and the world file did not change shape.
+
+**Checked:** unit tests of the generator, the ids and the package pieces, and 8 end-to-end tests (two players and a late one, placing, survival mining, save and open, reading packs again, replay equal to live, the real server thread). Writing them found one bug before any commit (a block asked for twice kept the second definition). A floor of 48 materials was rendered by the client code and by the program opening the saved world: the same pictures as the generator draws alone.
+
+**Measured:** the noise at a face's pixels is within about half of its greatest value nine times in ten, so one frequency at full intensity takes about the whole of its range; over 20,000 ids 11.2% of pictures are nearly black and 24.8% dim (with the exponent before the minimum and maximum: 2.7% and 15.6%).
+
+**Not done:** in survival a material made after the server started cannot be carried until it is started again (the item list is made at the start; the item system is the owner's); past about 20 materials the hotbar is wider than the screen; every discovery makes every player mesh the world again, which takes the view away for 0.35 s at view radius 4, 0.9 s at 6 and 6 to 7 s at the default 12 (headless, four discoveries each). Adding a block moves the palette entries after the blocks' own, which is why old meshes cannot be kept.
+
+**Mutation experiments:** 21 deliberate breakages, all caught.
+
+**Pins moved, each for a known cause:** the golden session's stream is 32 bytes longer (the reply to an unknown command lists the new one; the old pins passed with the plugin left out), `play.rs`'s expected reply has the command, and the block table has one more holder (`table_reads.rs`). The saved world's hash did not move.
+
+## Procedural materials: the exponent of brightness works before the minimum and maximum (2026-11-30)
+
+**Built:** the owner's change to the prototype generator, for brightness only (`Raised` in `materials/look.rs`): `minimum + (maximum - minimum) * t ^ exponent`, so the brightness of a material stays between its minimum and maximum. Hue and saturation are as they were. Every material looks different where its exponent of brightness is not 1.
+
+**Checked:** two new tests failed on the old code and pass now, and a property test of the new order; the three pinned pictures were pinned anew. **Measured:** of 20,000 ids, nearly black pictures 11.2% before and 2.7% after, dim ones 24.8% and 15.6%.
+
+## An appended block keeps the meshes (2026-11-30)
+
+**Built:** a replaced package whose table draws every old block as before no longer makes the client mesh again (`package-replacement-spec.md`, "Appended blocks keep the meshes", has the rules and the figures). In `engine/block_models`: the palette's entries that are not a block's own colour begin at the next multiple of 4,096 and are in the order of the blocks; `BlockTable::keeps_the_meshes_of`. In `engine/world_view`: `set_block_table` on the meshers, and the table travels with each mesh job (the worker threads held the one they were started with). In `engine/game_shell`: the session swaps the table or makes everything again.
+
+**Measured:** a discovery went from 0.39, 0.96 and 5.8 s of redrawing (view radius 4, 6, 12) to a view that settles in under 0.03 s with no mesh removed or made.
+
+**Checked:** table tests (appending any kind of block leaves the old materials and entries, also in random orders; each way of drawing a block otherwise is noticed), mesher tests, and Cave end to end: ground, a ship, a planet with its nodes, the nodes of space, a late joiner with the same mesh, a replay across a discovery with the meshes that were live, and a reload that does change a block still remaking. 14 deliberate breakages, all caught in the end (one survived first: no test told two slabs with the same shape number apart).
+
+**Pins moved:** the three `block_golden.rs` tables (material numbers only).
+
+**Not done or not seen:** not looked at in a window; the server's coarse nodes keep the table it started with (right for materials).
+
+## `main` merged into the materials branch (2026-11-30, branch `graphics-world-painting`)
+
+166 commits of `main` (far nodes, viewpoints and the orthographic map, the joints, the demo's first speedups) and 74 of this branch (hot reload, packs, painting, VirtualAtlas channels, procedural materials), with 32 files in conflict. Both lines had numbered their own protocol changes 12 and 13, so **the joined protocol is 16**; no program speaks both of the old numbers.
+
+**What clashed without showing as a conflict**, each with a test:
+
+- **Far nodes held one block table** (`engine/coarse_streaming`). A server here replaces its table while it runs (a discovered material, `/reload`), so the plugin reads the shared table: a job holds the table of the tick it was made in, and nodes are made again only if a block that already existed behaves otherwise.
+- **Joint ends built on planets are cached** (`planet_ends`): a replaced table now clears them, or a block that stopped being a joint kept its ball.
+- **A ship made over several ticks** had the bricks it had not got yet built twice by a replacement (24 brick builds for 16 on a bar of 12 bricks).
+- **The live-reloaded engine shaders** did not know of `volume_table.wgsl` and `contact_none.wgsl`.
+- **Aiming at a surface** (painting) now does nothing from the map or a free camera, as aiming at a voxel already did.
+- Smaller: the hotbar wheel, copied here from `main` earlier, had its test twice; main's two new joint blocks had to be read from Cave's pack archive.
+
+**Pins, predicted before they were measured.** Every stream length and saved world's hash is what the two sides' changes add up to. With the protocol number put back to 13, the recording of `replay_equals_live` and the sessions of 2048 and Eels give `main`'s old hashes to the bit. The shader text of all 40 kinds equals what `main`'s code made. In Cave's block table the lines of blocks 0 to 13 are the branch's to the byte.
+
+**The gate:** 5,039 passed, 13 failed, 8 ignored on the first run; 11 of the failures were the pins and the count of holders of the block table, one a list of Cave's files that had one of its two places updated, one the known flaky painting test (`test-flakes.md`). Not run: Linux; the merged game in a window.
+
+## Procedural materials, step 4: materials in planet terrain (2026-11-30, branch `graphics-world-painting`)
+
+The owner approved the change to the wire (protocol 17) and said to leave the development command as it is until the review of everything named dev before the first beta.
+
+Built: `TerrainGenerator::material_slots` and `with_materials`; `voxunami_cave:planet_v2` (four slots, small deposits); `WorldData`'s bookkeeping of which blocks each planet places, with records made at a save, at a ship's parking (private file first) and on placing and breaking; `game_shell::place_planet_materials` when a world is opened to be run; the message `PlanetMaterials`, sent by distance from the player's body; the client's binding and remeshing. The spec's section 10 has the choices and limits.
+
+- **A planet is found in the table of generators, not among the ships:** a loaded world's planet is still in its file when it is opened, so looking for planets among the ships in memory found none after a reload (the first version of this did).
+- **Checked:** the client near a planet makes the same bricks as the server, bit for bit, over 180 bricks of its top, and a far one has no material in it; a player teleported near is told once and a recording of it replays to the same ground; unbound `planet_v2` makes `planet_v1`'s bricks over 640 bricks. With the protocol number put back to 16 and the planet to version 1, every pinned session gave the merge's values.
+- **Seen (headless, release, RTX 3090):** a new world's ground shows its materials as patches with the prototype's textures, sparsely at the surface.
+- **Measured** (release, the owner's machine, 1,536 bricks of each kind): generating a brick takes the same with deposits as without, 5.2 ms at the surface and 2.2 ms deep, to within a percent (the caves already make such bricks voxel by voxel).
+- **Not run:** the window; a second program joining over the network; Linux.
+
+## Procedural materials, step 5: visible traits (2026-12-01, branch `graphics-world-painting`)
+
+A favoured colour in one byte, one roughness, metal or not (the spec, sections 2 and 10); the owner approved the new message (protocol 18).
+
+Built: `materials::traits` (the names, the byte, the drawing from the secret, the message form); `materials/look/family.rs` (the adjustment into a family, in whole numbers) and `Look::picture_with` (and the specular picture); `GameContent::visible_traits` and traits passed to `draw_pictures`; `WorldData::describe_material`; the traits in `PlanetMaterials`; `MaterialsMet` and the server's looking through each client's messages for materials (`ServerWorld::show_blocks` for a plugin's own, used by the distant pictures); the client keeping what it is told and drawing again.
+
+- **The average is exact because the last step is in linear light.** Turning hues and moving saturation and lightness leaves the average near the aim and not on it; red, green and blue are then each drawn toward none or full until the mean is the aim's, and the rounding to bytes carries what it leaves out.
+- **Checked:** every one of the 256 families with 24 materials each, and random ids and families, have their average colour (the engine's) in the family; a material without traits is drawn as before (the pinned pictures did not move); a player near, a player far shown a block, a player seeing one only in a distant picture, and a viewer of a recording draw the same.
+- **A bug found by looking at a picture:** a picture taken without a window never gave the renderer a package that had been drawn again, so a screenshot showed materials as their ids alone give them while its hotbar showed their traits. Fixed (`headless.rs`, `follow_the_package`), with a test that takes a screenshot and fails without the fix (`tests/material_screenshot.rs`). The window was not affected (it does this every frame; read in the code, not run).
+- **Seen (headless, release, RTX 3090):** sample sheets of every family (the darkest and the lightest quarter of brightness are close to black and to white, where hue is hard to see); the ground's deposits in their families; with every material forced to one picture, rough metal, rough plain and smooth metal give different pictures only on the deposits (3,685 pixels, at most 11 levels of 255).
+- **Deliberate breakages:** 12, all caught.
+
+## Procedural materials: 64 colour families, reached by inverting (2026-12-02, branch `graphics-world-painting`)
+
+A family is bright or dim, saturated or greyish, and 1 of 16 hues (the spec, sections 2 and 10); the owner approved protocol 19.
+
+- `materials/look/family.rs` is rewritten: a channel is inverted when its mean is in the wrong half, and the hues are turned until the average colour's hue is in the family. The HSL conversions and the last step in linear light are gone.
+- **Measured** (4,096 textures, against the same without a family): light-and-dark contrast -0.9%, colour variety +1.4%, nearly flat 9.9% (9.4% without); before, -40%, -17% and 19.8%. The built pictures differ from the script prototype the owner was shown by 0.015 byte steps on average (0.29% of textures by more than 3 steps somewhere, where the further search turns the hues otherwise).
+- **Checked:** every pixel's greatest and least byte are those of the channels or their inverses, for 200 materials in four families; hues are all turned alike; over 4,096 materials in all 64 families the hue of the average is in the family but for 2 that are all but grey.
+
+## Procedural materials: density, the first hidden property (2026-12-04, branch `graphics-world-painting`)
+
+Each planet material weighs between 20 and 38,600 kilograms a voxel, which only the server knows until a player mines or places it (the spec, sections 2 and 10).
+
+- `materials/properties.rs`: the draw, a triangle over the logarithm, in whole numbers (square roots, and two to a power by repeated square roots).
+- `game_shell`: `PackageData::server_only`, values of block properties that are in the tables made of a package and not in its bytes; `GameContent::hidden_properties` and `keep_on_the_server`; `place_planet_materials` gives them. A content package keeps them through packs applied or read again.
+- `plugins/materials.rs`: the chat line.
+- **Checked:** the whole numbers against the same triangle in floating point; the spread of 20,000; each planet material's weight through a reload and a reopening; the packages in a recording give the default; a ship of a material weighs three of its densities; who is told what and when; light and heavy blocks in one ship, on one another and joined (`tests/densities.rs`). Replay pins did not move.
+- **Found:** very heavy on very light presses in (0.13 of a voxel at 1,400 to 1), where bodies of one density do not.
+
+## Blocks that grip differently (2026-12-04, branch `graphics-world-painting`)
+
+Friction by block, between the blocks of one ship too (`decisions/players-and-ships.md`, "blocks that grip differently").
+
+- `physics`: `Surface`, three questions of a `CollisionSource` (`has_surfaces`, `surface_at`, `surface_of_brick`), and `bodies/surfaces.rs`: what is kept of each brick that has a voxel with a friction of its own, the waking of what rubs with a block that changed, and the contact hook. Surfaces go with colliders that are taken, given and copied.
+- `block_models`: `engine:friction`. `grid_bodies`: the sources of a level's terrain, a planet's ground and a ship answer from it.
+- **Checked:** sliding distances against v^2 / (2 mu g), within 2% in the physics tests and 8% in a server's; halves, a patch in the middle of a bottom, runners under a deck, slabs, ship on ship, a planet's ground, a block changed under a sleeping ship, a package replaced while a ship exists, colliders given to another world, a moved frame; a source whose surfaces are all ordinary gives the same bits as one that says nothing; a pinned scene.
+- **Pins moved, by the declaration of `engine:friction` alone:** each game's package and golden stream are 114 bytes longer, and the tests that list the declared properties list one more. No saved world's hash moved. Control: without the declaration the old pins held.
+- **Measured:** the cost per tick, and the seam unevenness, both in the decision.
+- **Not checked:** a game window; Linux; that no deliberate breakage passes (no mutation run).
+
+## Procedural materials: friction (2026-12-06, branch `graphics-world-painting`)
+
+`materials/properties.rs` draws each material's `engine:friction` (a triangle over the logarithm, 50 to 1,500 thousandths, tied to roughness and metal) from its own property draw; `MaterialProperties::friction` and `for_the_server`. **Checked:** the whole numbers against floating point; never less for a rougher one, a metal within 0.2 to 0.9; rough grips 25% more on average over 8,000; pinned values for three materials; each planet material's friction in the server's table through a reload, and the default in what a client is sent. Density's pins did not move. No protocol or file change.
+
+## Bounce probed (2026-12-06, branch `graphics-world-painting`)
+
+No code kept: the findings and the numbers are in `decisions/players-and-ships.md`, "Probed, not built: bounce". Rapier's restitution turns bodies (0.3 of the speed of a hit, in radians a second, for a cube); an impulse of our own at the impulse-weighted middle of the contact gives the rebound of e and no turn. Docs only: checked with `cargo test -p launcher --test docs`.
+
+## Blocks that bounce (2026-12-06, branch `graphics-world-painting`)
+
+`engine:restitution`, by an impulse of our own (`decisions/players-and-ships.md`, "blocks that bounce").
+
+- `physics`: `Surface::restitution`; the hook leaves each patch's restitution in its `user_data`; `bodies/bounce.rs` makes the bounce after each piece. `block_models`: the property. `grid_bodies`: the sources read it. The fixtures of the tests of surfaces moved to `tests/surface_bodies/`, and `surfaces.rs` kept its results (15 tests, the same pinned hash).
+- **Checked:** 12 physics tests and 4 in a server (`tests/bounce.rs`, `games/voxunami_cave/tests/bounces.rs`); 8 deliberate breakages, 7 caught at once and the eighth (no cut of a restitution over the whole) after a test for it was added; a pinned scene; the declaration's 153 bytes moved the pins of the three games, and without it the old ones held.
+
+## The rebound of materials (2026-12-06, branch `graphics-world-painting`)
+
+Owner: "make it rare for materials to have a rebound above 10%, yet still possible for it to reach as high as 99% (which is extremely rare)." (`procedural-materials-spec.md`, "Rebound of materials".)
+
+- `voxunami_cave/materials/properties.rs`: `RESTITUTION`, `RESTITUTION_QUANTILES` (7 points, straight lines between them, whole numbers), `restitution_at(share, roughness, metal)`; `MaterialProperties::restitution`, kept on the server as `engine:restitution`. The share is moved toward the top by a quarter for a metal and up to an eighth for a smooth surface.
+- **Measured** (40,000 materials of one secret): 3.6% above 0.1, 0.6% above 0.3, 0.29% above 0.5, 0.06% above 0.65, 0.02% (7) above 0.9, 43% under 0.02. **Checked:** the whole numbers agree with the table in floating point within half a thousandth; a greater share never rebounds less; a smoother surface and a metal never rebound less; metals rebound at least 20% more on average and smooth surfaces 4% more; the server's table has each material's rebound and a client's has none, through a reload. No pin moved (the declaration was already made); the rebounds of three materials are pinned as 28, 78 and 45.
+
+
+**Two tests of the whole path (2026-12-07).** The owner saw no bounce from pieces broken off a rod of the planet's materials; those four rebound by 0.019 to 0.088, which is next to nothing. Nothing had shown a material's rebound reaching the physics, so `tests/bounces.rs` now drops a ship of a lively recorded material, and a piece broken off one, in a running server: both bounce. Found on the way: an id given to `/dev_discover_material` that is neither a planet's nor recorded has no hidden properties at all (known for density, section 10 of the spec), so the lively ids I had handed the owner would not have bounced.
+
+## What a hit gives the contacts, probed (2026-12-07, branch `graphics-world-painting`)
+
+No code in the repository changed. The measurements and the rule they point to are in `docs/decisions/players-and-ships.md`, "Probed, not built: what a hit gives the contacts"; so is a bug they found (a ship sliding on level terrain hit brick seams), fixed the next day (below).
+
+## What a crashing ship costs, and two cuts of it (2026-12-08, branch `graphics-world-painting`)
+
+Ground bricks of a tick are generated on many threads at once; the touch of two voxel shapes is cast from the voxels that can reach; the graze check of the seam fix asks overlap first. Measurements and what is left: `docs/ship-terrain-cost.md`.
+A first form of the overlap question, used alone, failed the tilted landing of `settled_hit.rs`. **Correction to the entry below:** the seam catch is far rarer, not gone (`docs/decisions/players-and-ships.md`).
+
+## A sliding ship no longer hits the seams of level terrain (2026-12-08, branch `graphics-world-painting`)
+
+The cut at a first touch is not made at a graze of level terrain (`first_touch.rs`; what and why in `docs/decisions/players-and-ships.md`). The first form of the check failed an older test (`settled_hit.rs`): a cast of voxel shapes that starts within 1e-15 of a surface can find nothing, so a square landing was taken for a graze; the shifted casts now start half a step earlier on the way. The second form asked it of two bodies as well and failed the chain tests of `group_on_a_rail.rs`. The same blindness is in the first cast, as it was before this: a cube of one voxel that lands square on terrain at 60 voxels a second or more, placed so that it is exactly touching as a step begins, is not cut at (4 and 2 of 48 round-number placements, 0.75 voxels deep).
+
+## Contacts on buried faces of level terrain are left out (2026-12-08, branch `graphics-world-painting`)
+
+The rest of the seam catch (`bodies/buried_faces.rs`; what and why in `docs/decisions/players-and-ships.md`). Reproduced first: 1 to 6 of 1,000 starting places caught at 2, 5 and 12 voxels a second, between two bricks, between two boxes of one brick and down a wall; none since (`tests/seams.rs`). The first form had every brick ask: contacts are then never reused, and a hull of 24 by 12 by 48 at rest and awake went from 0.04 to 0.36 ms a tick, so bricks ask only while something moves near them. Resting bodies and those that slide at 12 cost what they did; one that slides at 1 costs more (that hull 0.40 to 0.68 ms). The three pinned hashes of the physics crate's busy scene moved, and the two of Cave's ship scene (controls in the tests' comments). The first form of the rule let bodies that started deep in the ground fall out of the world; a patch must now also be a sliver under the surface. Eight ways of breaking the code were each caught by a test.
+
+## Only the ground a crashing ship can reach is made at once (2026-12-08, branch `graphics-world-painting`)
+
+`needed_reach` in `grid_bodies`; table and what is left in `docs/ship-terrain-cost.md`. Worst ticks at 600 voxels a second went from 175, 178 and 298 ms to 76, 129 and 134 for three sizes of ship, with the same end states. The new test (`fast_ships.rs`) counted 43 bricks in the worst tick before and 18 after.
+
 ## Scripting phase 4b: groups, rules, bans and their explanations (2026-11-30, branch `scripting-integration`)
 
 Built after a playtest that could not be run (no testers): the owner took the study's conflict rule in place of the draft's tie-break (`permissions-playtest.md`, "Without testers"; `specs/scripting-spec.md` 7.3, and "As built (phase 4b)" for the whole of what differs).
@@ -3090,3 +3260,11 @@ What is built is in `scripting-spec.md` ("As built (syntax highlighting)"). Test
 - **New direct dependencies** of `script_host`: `ruff_python_parser` and `ruff_python_ast` 0.0.21, already built for the interpreter.
 - **Broken on purpose 19 ways:** 16 noticed at once; for the other three (`if match(a):`, a slice in a call of `match`, a quote inside a hole) tests were missing and were added, and then all were noticed.
 - **Looked at** as a picture drawn off-screen. **Not run:** in a real window; Linux.
+
+## `graphics-world-painting` merged into `main` (2026-12-08)
+
+On the owner's yes (question 4 of `pack-screens-spec.md`): 99 commits of materials, pack archives, hot reload and painting meet the 64 of scripting and screens. 30 files conflicted, nearly all two additions in one place. **Protocol 21**; chat is kind 8 from a client and 21 from the server, since both lines had taken 7 and 16.
+
+**Clashes with no conflict marker, fixed:** the branch's two commands had no command class (`/reload` is now for ops, as the owner wished once there was an op list; `/dev_discover_material` stays open until the review of dev commands); the list of server messages that show no block lacked chat; the branch's tests joined without a nickname; its window commands did not answer with a result; its lines of text went to a field that chat replaced; **in the window**, paint mode took the mouse's buttons even while a screen had the input, and the mouse was taken back on regaining focus while the script box pointed at its text.
+
+**Checked:** the stream lengths of the three golden sessions were predicted before the run as what each side had added to their common base, and came out so; the saved worlds did not move. Gate with the GPU: 5903 passed, 9 failed, 8 ignored; the 9 were the hashes left to be measured, a test that wrote chat as kind 7, and a `/reload` from a player who is not root. With those fixed their test programs passed again, and a test was added that such a player is refused; the whole gate was not run a second time. **Not checked:** anything in a real window (paint mode beside the script box and screens above all), Linux.

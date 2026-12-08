@@ -116,6 +116,41 @@ pub fn clock_id() -> NamespacedId {
 pub fn generator_recipes_id() -> NamespacedId {
     engine_id("generator_recipes")
 }
+pub fn secret_fingerprints_id() -> NamespacedId {
+    engine_id("secret_fingerprints")
+}
+
+/// The payload of `engine:secret_fingerprints`: a count, then the 32 bytes of each, in the order the world came to use the secrets.
+pub fn encode_secret_fingerprints(fingerprints: &[[u8; 32]]) -> Vec<u8> {
+    let mut writer = ByteWriter::new();
+    writer.write_varint(fingerprints.len() as u64);
+    for fingerprint in fingerprints {
+        writer.write_raw(fingerprint);
+    }
+    writer.into_bytes()
+}
+
+/// The fingerprints of a payload. None at all (the section is not written then) and the same one twice are refused.
+pub fn decode_secret_fingerprints(payload: &[u8]) -> Result<Vec<[u8; 32]>, DecodeError> {
+    let mut reader = ByteReader::new(payload);
+    let count = reader.read_count(32)?;
+    let mut fingerprints: Vec<[u8; 32]> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let fingerprint = reader
+            .read_raw(32)?
+            .try_into()
+            .expect("the length that was read");
+        if fingerprints.contains(&fingerprint) {
+            return Err(DecodeError::Invalid("a fingerprint is there twice"));
+        }
+        fingerprints.push(fingerprint);
+    }
+    reader.finish()?;
+    if fingerprints.is_empty() {
+        return Err(DecodeError::Invalid("there are no fingerprints"));
+    }
+    Ok(fingerprints)
+}
 
 /// A terrain generator that is data: the name it has in the world's table of generators, the family that makes it, and the parameters it makes it from.
 #[derive(Clone, Debug, PartialEq, Eq)]

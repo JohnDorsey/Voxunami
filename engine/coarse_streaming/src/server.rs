@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use block_models::BlockTable;
+use block_models::{BlockTable, SharedBlockTable};
 use coarse_cells::{
     CoarseCell, CoarseNode, EditedCubes, ViewSelection, far_ship_empty_cubes,
     far_ship_nodes_to_send, select_around_brick,
@@ -71,7 +71,9 @@ impl std::fmt::Debug for Brightness {
 /// What the plugin needs to know of the game.
 #[derive(Clone, Debug)]
 pub struct CoarseConfig {
-    pub table: BlockTable,
+    /// The table of the blocks. A game whose server replaces it while it runs gives the one the server holds: a node is made with the table as it is when its job is handed
+    /// over, and the nodes there are are made again if a block they may hold behaves otherwise than it did.
+    pub table: SharedBlockTable,
     /// The number of the air block.
     pub air: u32,
     pub block_channel: ChannelIndex,
@@ -101,7 +103,7 @@ impl CoarseConfig {
     /// A configuration with the usual limits: overrides up to detail level 12 (cells of 4 kilometres), nodes chosen out to a million voxels, and 32 nodes
     /// handed to the workers in a tick.
     pub fn new(
-        table: BlockTable,
+        table: impl Into<SharedBlockTable>,
         air: u32,
         block_channel: ChannelIndex,
         unlit: u8,
@@ -109,7 +111,7 @@ impl CoarseConfig {
         presence: SharedPresence,
     ) -> Self {
         Self {
-            table,
+            table: table.into(),
             air,
             block_channel,
             state_channel: None,
@@ -195,6 +197,8 @@ struct State {
     discarded: BTreeSet<Key>,
     /// Whether the nodes that the files of ships hold have been read (once, in the first tick).
     far_nodes_read: bool,
+    /// The table the nodes are made with and its version, as they were last looked at.
+    table: Option<(Arc<BlockTable>, u64)>,
 }
 
 /// How often (in ticks) the nodes of ships that are no more are looked for: every few seconds, so that a world of many ships does not pay for it in every tick.
@@ -499,6 +503,8 @@ enum Child {
 /// Everything it takes to make a node of a cube, taken from the world on the tick so that a thread can do the making (the generators' work, which is what
 /// costs) while the world goes on.
 struct NodeJob {
+    /// What the blocks are, as it was when the job was made.
+    table: Arc<BlockTable>,
     cube: BrickCube,
     generated: Option<Arc<dyn TerrainGenerator>>,
     layout: Arc<GridLayout>,
@@ -560,7 +566,7 @@ impl NodeJob {
                         .map(|owned| owned.channels(config))
                 }),
             },
-            &config.table,
+            &self.table,
             config.air,
         )
     }
@@ -577,6 +583,7 @@ enum Gathered {
 
 /// What it takes to make the node of a cube as the server makes it.
 fn gather(
+    table: &Arc<BlockTable>,
     overrides: &BTreeMap<Key, Stored>,
     data: &WorldData,
     grid: GridId,
@@ -623,6 +630,7 @@ fn gather(
         return Gathered::Nothing;
     }
     Gathered::Job(Box::new(NodeJob {
+        table: Arc::clone(table),
         cube,
         generated: bricks.node_generator(cube),
         layout: bricks.layout(),
@@ -639,7 +647,7 @@ fn remake(
     grid: GridId,
     cube: BrickCube,
 ) -> Option<CoarseNode> {
-    match gather(overrides, data, grid, cube) {
+    match gather(&config.table.current(), overrides, data, grid, cube) {
         Gathered::Job(job) => job.run(config),
         Gathered::Nothing | Gathered::NotHere => None,
     }
@@ -659,11 +667,53 @@ impl State {
     /// What a tick does for the nodes: takes in what the worker has finished, and hands it more. It does not wait for the worker.
     fn work(&mut self, config: &Arc<CoarseConfig>, data: &WorldData) {
         self.take_in_finished(config.maximum_override_level);
+        self.follow_the_table(config, data);
         self.hand_over(config, data);
         self.ticks_since_sweep += 1;
         if self.ticks_since_sweep >= SWEEP_EVERY_TICKS {
             self.ticks_since_sweep = 0;
             self.sweep_the_nodes_of_ships_that_are_gone(data);
+        }
+    }
+
+    /// Looks whether the table was replaced. A block that is new to the table is in no node there is (nothing could hold it before it was), so a replacement that only
+    /// appends makes nothing again; one in which a block there was behaves otherwise has every node over a stored brick made again. (The nodes of a ship that is in a file
+    /// are as they were: its bricks are not here to make them from.)
+    fn follow_the_table(&mut self, config: &CoarseConfig, data: &WorldData) {
+        let (table, version) = config.table.snapshot();
+        let Some((earlier, was)) = &self.table else {
+            self.table = Some((table, version));
+            return;
+        };
+        if *was == version {
+            return;
+        }
+        let otherwise = earlier
+            .blocks_that_behave_otherwise_in(&table)
+            .into_iter()
+            .any(|block| (block as usize) < earlier.block_count());
+        self.table = Some((table, version));
+        if otherwise {
+            self.mark_every_stored_brick(config, data);
+        }
+    }
+
+    /// Marks the nodes over every stored brick of the levels that are kept and of the ships in memory, to be made again.
+    fn mark_every_stored_brick(&mut self, config: &CoarseConfig, data: &WorldData) {
+        for (index, _, level) in data.levels() {
+            if !keeps_level(config, data, index) {
+                continue;
+            }
+            let grid = GridId::root(index);
+            for (brick, _) in level.overrides.bricks() {
+                self.mark_brick(grid, brick, config.maximum_override_level);
+            }
+        }
+        // (A ship that is in a file is told of when it comes out, as a change of every voxel it holds.)
+        for (grid, ship) in data.grids().iter() {
+            for (brick, _) in ship.voxels.bricks() {
+                self.mark_brick(grid, brick, config.maximum_override_level);
+            }
         }
     }
 
@@ -878,6 +928,7 @@ impl State {
     /// from are final (so none is made twice), and until the worker is done with the last time it was asked for it (an edit that comes while it is being made
     /// leaves it dirty, and it is made again from what is there then).
     fn hand_over(&mut self, config: &Arc<CoarseConfig>, data: &WorldData) {
+        let table = config.table.current();
         let limit = config.nodes_per_tick;
         let room = limit.saturating_sub(self.in_flight.len());
         let mut taken: Vec<(Key, Gathered)> = Vec::new();
@@ -889,7 +940,7 @@ impl State {
             if self.in_flight.contains(&key) || self.waits_for_its_halves(key) {
                 continue;
             }
-            let gathered = gather(&self.overrides, data, key.1, cube_of(key));
+            let gathered = gather(&table, &self.overrides, data, key.1, cube_of(key));
             jobs += usize::from(matches!(gathered, Gathered::Job(_)));
             taken.push((key, gathered));
         }
@@ -1038,9 +1089,10 @@ impl State {
     }
 
     /// Sends what the client has credit for.
-    fn send(&mut self, config: &CoarseConfig, client: ClientId) -> Vec<Vec<u8>> {
+    /// The messages of this tick for `client`, and the blocks their nodes show it.
+    fn send(&mut self, config: &CoarseConfig, client: ClientId) -> (Vec<Vec<u8>>, BTreeSet<u32>) {
         let Some(state) = self.clients.get_mut(&client) else {
-            return Vec::new();
+            return (Vec::new(), BTreeSet::new());
         };
         state.credit = refilled(
             state.credit,
@@ -1076,7 +1128,12 @@ impl State {
             }
             updates.push(update);
         }
-        in_messages(updates)
+        let shown = updates
+            .iter()
+            .filter_map(|update| update.node.as_ref())
+            .flat_map(|node| node.cells().map(|cell| cell.block))
+            .collect();
+        (in_messages(updates), shown)
     }
 }
 
@@ -1359,21 +1416,8 @@ impl Plugin for CoarseServerPlugin {
         // What was edited before the server started is not known to be so: every edited brick is marked, and the nodes over it are made in time.
         {
             let mut state = locked(&self.state);
-            for (index, _, level) in registrar.world().levels() {
-                if !keeps_level(&config, registrar.world(), index) {
-                    continue;
-                }
-                let grid = GridId::root(index);
-                for (brick, _) in level.overrides.bricks() {
-                    state.mark_brick(grid, brick, config.maximum_override_level);
-                }
-            }
-            // (A ship that is in a file is told of when it comes out, as a change of every voxel it holds.)
-            for (grid, ship) in registrar.world().grids().iter() {
-                for (brick, _) in ship.voxels.bricks() {
-                    state.mark_brick(grid, brick, config.maximum_override_level);
-                }
-            }
+            state.table = Some(config.table.snapshot());
+            state.mark_every_stored_brick(&config, registrar.world());
         }
         registrar.declares_message::<CoarseNodes>();
 
@@ -1477,14 +1521,20 @@ impl Plugin for CoarseServerPlugin {
                 state.work(&config, context.world().data());
                 let clients: Vec<ClientId> = state.clients.keys().copied().collect();
                 let mut outgoing: Vec<(ClientId, Vec<u8>)> = Vec::new();
+                let mut shown = Vec::new();
                 for client in clients {
                     let far: Vec<GridId> = context.world().far_ships_of(client).collect();
                     state.plan(&config, context.world().data(), client, &far);
-                    for payload in state.send(&config, client) {
+                    let (payloads, blocks) = state.send(&config, client);
+                    for payload in payloads {
                         outgoing.push((client, payload));
                     }
+                    shown.push((client, blocks));
                 }
                 drop(state);
+                for (client, blocks) in shown {
+                    context.world().show_blocks(client, blocks);
+                }
                 for (client, payload) in outgoing {
                     context.send(Audience::Client(client), CoarseNodes::kind(), payload);
                 }
@@ -2865,10 +2915,11 @@ mod tests {
                         beside[index].as_ref().map(|owned| owned.channels(config))
                     }),
                 },
-                &config.table,
+                &config.table.current(),
                 config.air,
             );
             let Gathered::Job(job) = gather(
+                &config.table.current(),
                 &BTreeMap::new(),
                 world,
                 planet,
@@ -3179,7 +3230,9 @@ mod tests {
         let gone = key(8, 3);
         let kept = key(0, 2);
         let mut state = State::default();
-        state.overrides.insert(kept, stored(5));
+        let mut sent_node = stored(5);
+        sent_node.node = Arc::new(CoarseNode::uniform(CoarseCell::empty(9, 0)));
+        state.overrides.insert(kept, sent_node);
         let client = ClientId::new(1);
         state.clients.insert(
             client,
@@ -3188,7 +3241,9 @@ mod tests {
                 vec![(gone, 3)],
             ),
         );
-        let messages = state.send(&config, client);
+        let (messages, shown) = state.send(&config, client);
+        // What the nodes it sends show, for whoever has to tell a client about a block: the one that has a node, and nothing for the one taken back.
+        assert_eq!(shown, BTreeSet::from([9]));
         let [message] = &messages[..] else {
             panic!("{} messages", messages.len());
         };
@@ -3219,7 +3274,7 @@ mod tests {
         slow.detail.bytes_per_second = 20;
         slow.credit = -1000.0;
         state.clients.insert(client, slow);
-        assert!(state.send(&config, client).is_empty());
+        assert_eq!(state.send(&config, client), (Vec::new(), BTreeSet::new()));
         assert_eq!(state.clients[&client].pending.len(), 1, "it waits");
         assert_eq!(state.clients[&client].credit, -999.0);
     }

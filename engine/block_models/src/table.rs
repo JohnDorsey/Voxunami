@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 
 use voxel_space::{FaceDirection, LatticeRotation};
 
-use crate::definition::{BlockDefinition, FacePictures, TileRef};
+use crate::definition::{BlockDefinition, TileRef};
 use crate::property::engine::{self, face_from_code};
 use crate::property::{
     Column, PropertyError, PropertyHandle, PropertyKey, PropertySchema, PropertyType, check_value,
@@ -19,6 +19,12 @@ pub const MISSING_BLOCK_COLOR: [f32; 3] = [1.0, 0.0, 1.0];
 /// How many orientations a voxel can have: the 24 turns of the lattice, for every block, whether it looks different in all of them or in none (a
 /// whole cube does not). An orientation is the number of a turn in [`LatticeRotation::all`], and 0 is none.
 pub const ORIENTATION_COUNT: usize = LatticeRotation::COUNT;
+
+/// The palette begins with the colour of each block, at the block's own number. What else there is to draw (the colours of states and of faces, and the colours with
+/// pictures on them) begins at the next multiple of this, block after block. So a block that is appended takes a place in the room after the other blocks and adds entries
+/// at the end, and **no material number there was changes**: meshes made before are as good as new ones (see [`BlockTable::keeps_the_meshes_of`]). Only when the blocks
+/// outgrow the room do the other entries move. 4,096 entries are 64 KiB of the renderer's palette.
+pub const BLOCK_COLOR_ROOM: usize = 4096;
 
 /// One shape of one block as it stands, as the table holds it: what a voxel with a given block, state and orientation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,10 +161,11 @@ pub struct BlockTable {
     /// A model for each block and state and each orientation of it: base `b` standing in orientation `o` is `b * ORIENTATION_COUNT + o`.
     models: Vec<Model>,
     unknown: ModelId,
-    /// The colours after the blocks' own: every block's state colours, in block order, and then the colours of faces.
-    state_palette: Vec<[f32; 3]>,
-    /// The entries after those: a colour with a picture on it (a [`FacePicture`] word), one for each colour and picture a face of some model has.
-    picture_palette: Vec<([f32; 3], u32)>,
+    /// The palette's entries that are not a block's own colour, at [`BlockTable::first_extra`] and on, in the order of the blocks that were first to need them: each a
+    /// colour and the [`FacePicture`] word of the picture on it, or 0 for a flat colour.
+    extras: Vec<([f32; 3], u32)>,
+    /// The material number of the first of the [`BlockTable::extras`]: the number of blocks rounded up to [`BLOCK_COLOR_ROOM`].
+    first_extra: u32,
     /// The properties, a column for each, with a value for every block-and-state (not for every orientation).
     columns: Vec<Column>,
     /// The columns of the face properties of the engine, if the schema declares them.
@@ -198,7 +205,6 @@ impl BlockTable {
         let unknown_shape = Shape::full();
         let mut bases: Vec<Base<'_>> = Vec::new();
         let mut entries = Vec::with_capacity(definitions.len());
-        let mut state_palette = Vec::new();
         for (block, definition) in definitions.iter().enumerate() {
             let Some(definition) = definition else {
                 entries.push(Entry {
@@ -225,10 +231,10 @@ impl BlockTable {
                 color: definition.color,
                 first_base,
                 state_count: definition.state_count() as u32,
-                first_state_material: (definitions.len() + state_palette.len()) as u32,
+                // (Given with the rest of the block's entries of the palette, below.)
+                first_state_material: 0,
                 state_color_count: definition.state_colors().len() as u32,
             });
-            state_palette.extend_from_slice(definition.state_colors());
         }
         // The base of every unknown block is added last, once.
         let unknown_base = bases.len();
@@ -290,129 +296,94 @@ impl BlockTable {
                 }
             }
         }
-        // The coloured faces: each distinct colour a block gives a face takes one palette entry after all the state colours, in the order of the
-        // blocks and then of the faces.
-        let first_face_material = (definitions.len() + state_palette.len()) as u32;
-        let mut face_palette: Vec<[f32; 3]> = Vec::new();
-        let mut block_face_materials: Vec<Option<[Option<u32>; 6]>> = vec![None; definitions.len()];
+        // The palette after the blocks' own colours, and the models (each base in each orientation), block by block: a block's entries are its state colours, then the
+        // colours of its faces, then its pictures, so that appending a block only adds entries at the end. A colour of a face, or a colour with a picture, that an
+        // earlier block has is the same entry.
+        let mut palette = Extras::after(definitions.len());
+        let mut shapes = ShapePool::default();
+        let rotations = LatticeRotation::all();
+        let mut models = Vec::with_capacity(bases.len() * ORIENTATION_COUNT);
         for (block, definition) in definitions.iter().enumerate() {
             let Some(definition) = definition else {
                 continue;
             };
-            if definition.face_colors().iter().all(Option::is_none) {
-                continue;
+            if !definition.state_colors().is_empty() {
+                entries[block].first_state_material =
+                    palette.push_states(definition.state_colors());
             }
-            block_face_materials[block] = Some(definition.face_colors().map(|color| {
-                let color = color?;
-                let bits = color.map(f32::to_bits);
-                let position = face_palette
-                    .iter()
-                    .position(|known| known.map(f32::to_bits) == bits)
-                    .unwrap_or_else(|| {
-                        face_palette.push(color);
-                        face_palette.len() - 1
-                    });
-                Some(first_face_material + position as u32)
-            }));
-        }
-        state_palette.extend(face_palette);
-        // The pictures: a face with a picture is a palette entry of its own, the colour it would have flat and the picture, and the same colour and picture are one entry.
-        let block_pictures: Vec<Option<FacePictures>> = definitions
-            .iter()
-            .map(|definition| definition.and_then(|definition| definition.pictures().copied()))
-            .collect();
-        let first_picture_material = (definitions.len() + state_palette.len()) as u32;
-        let mut picture_palette: Vec<([f32; 3], u32)> = Vec::new();
-        let mut picture_materials: HashMap<([u32; 3], u32), u32> = HashMap::new();
-        let colour_of_material = |material: u32| -> [f32; 3] {
-            let material = material as usize;
-            entries.get(material).map_or_else(
-                || state_palette[material - definitions.len()],
-                |entry| entry.color,
-            )
-        };
-        // The models: each base in each orientation. Shapes that come out the same are one shape of the pool (a whole cube is one however it is turned).
-        let rotations = LatticeRotation::all();
-        let mut shapes: Vec<Shape> = Vec::new();
-        let mut pool: HashMap<([u64; 8], Vec<ShapeBox>), u32> = HashMap::new();
-        let mut turned_shapes: HashMap<(u32, usize), u32> = HashMap::new();
-        let mut pooled = |shape: &Shape, shapes: &mut Vec<Shape>| -> u32 {
-            let key = (shape.cell_key(), shape.boxes().to_vec());
-            *pool.entry(key).or_insert_with(|| {
-                shapes.push(shape.clone());
-                shapes.len() as u32 - 1
-            })
-        };
-        let mut models = Vec::with_capacity(bases.len() * ORIENTATION_COUNT);
-        for details in &bases {
-            let own = pooled(details.shape, &mut shapes);
-            for (orientation, rotation) in rotations.iter().enumerate() {
-                let shape = if orientation == 0 {
-                    own
-                } else if let Some(known) = turned_shapes.get(&(own, orientation)) {
-                    *known
-                } else {
-                    let turned = details.shape.turned(*rotation);
-                    let found = pooled(&turned, &mut shapes);
-                    turned_shapes.insert((own, orientation), found);
-                    found
-                };
-                // The faces as the block is made: its own coloured ones, and for the rest the material of the voxel, and with its picture if it has one; each goes
-                // where the turn takes it, and so does the way its picture runs.
-                let coloured = block_face_materials
-                    .get(details.block as usize)
-                    .copied()
-                    .flatten();
-                let pictures = block_pictures
-                    .get(details.block as usize)
-                    .copied()
-                    .flatten();
-                let face_materials = (coloured.is_some() || pictures.is_some()).then(|| {
-                    let voxel =
-                        entries[details.block as usize].material_of(details.block, details.state);
-                    let mut turned = [voxel; 6];
-                    for face in FaceDirection::ALL {
-                        let flat = coloured
-                            .and_then(|made| made[usize::from(face.index())])
-                            .unwrap_or(voxel);
-                        let material = match pictures {
-                            None => flat,
-                            Some(pictures) => {
-                                let tile = match face {
-                                    FaceDirection::PositiveY => pictures.top,
-                                    FaceDirection::NegativeY => pictures.bottom,
-                                    _ => pictures.side,
-                                };
-                                let (across, up) = made_image_axes(face);
-                                let word = FacePicture {
-                                    tile,
-                                    across: rotation.apply_face(across),
-                                    up: rotation.apply_face(up),
-                                    cut_out: details.transparency.cuts_holes(),
-                                }
-                                .word();
-                                let colour = colour_of_material(flat);
-                                *picture_materials
-                                    .entry((colour.map(f32::to_bits), word))
-                                    .or_insert_with(|| {
-                                        picture_palette.push((colour, word));
-                                        first_picture_material + picture_palette.len() as u32 - 1
-                                    })
-                            }
-                        };
-                        turned[usize::from(rotation.apply_face(face).index())] = material;
-                    }
-                    turned
+            let coloured = definition
+                .face_colors()
+                .iter()
+                .any(Option::is_some)
+                .then(|| {
+                    definition
+                        .face_colors()
+                        .map(|color| color.map(|color| palette.face_color(color)))
                 });
-                models.push(make_model(
-                    &shapes[shape as usize],
-                    shape,
-                    (details.sight_through, details.light_through),
-                    details.block,
-                    details.transparency,
-                    face_materials,
-                ));
+            let pictures = definition.pictures().copied();
+            let entry = &entries[block];
+            let first = entry.first_base as usize;
+            for details in &bases[first..first + entry.state_count as usize] {
+                let own = shapes.number_of(details.shape);
+                for (orientation, rotation) in rotations.iter().enumerate() {
+                    let shape = shapes.turned(own, details.shape, orientation, *rotation);
+                    // The faces as the block is made: its own coloured ones, and for the rest the material of the voxel, and with its picture if it has one; each
+                    // goes where the turn takes it, and so does the way its picture runs.
+                    let face_materials = (coloured.is_some() || pictures.is_some()).then(|| {
+                        let voxel = entry.material_of(details.block, details.state);
+                        let mut turned = [voxel; 6];
+                        for face in FaceDirection::ALL {
+                            let flat = coloured
+                                .and_then(|made| made[usize::from(face.index())])
+                                .unwrap_or(voxel);
+                            let material = match pictures {
+                                None => flat,
+                                Some(pictures) => {
+                                    let tile = match face {
+                                        FaceDirection::PositiveY => pictures.top,
+                                        FaceDirection::NegativeY => pictures.bottom,
+                                        _ => pictures.side,
+                                    };
+                                    let (across, up) = made_image_axes(face);
+                                    let word = FacePicture {
+                                        tile,
+                                        across: rotation.apply_face(across),
+                                        up: rotation.apply_face(up),
+                                        cut_out: details.transparency.cuts_holes(),
+                                    }
+                                    .word();
+                                    let color = palette.color_of(flat, &entries);
+                                    palette.picture(color, word)
+                                }
+                            };
+                            turned[usize::from(rotation.apply_face(face).index())] = material;
+                        }
+                        turned
+                    });
+                    models.push(make_model(
+                        &shapes.shapes[shape as usize],
+                        shape,
+                        (details.sight_through, details.light_through),
+                        details.block,
+                        details.transparency,
+                        face_materials,
+                    ));
+                }
             }
+        }
+        // The models of the unknown block come last, as its base does.
+        let unknown = &bases[unknown_base];
+        let own = shapes.number_of(unknown.shape);
+        for (orientation, rotation) in rotations.iter().enumerate() {
+            let shape = shapes.turned(own, unknown.shape, orientation, *rotation);
+            models.push(make_model(
+                &shapes.shapes[shape as usize],
+                shape,
+                (unknown.sight_through, unknown.light_through),
+                unknown.block,
+                unknown.transparency,
+                None,
+            ));
         }
         let find = |key: &'static str| position_of(&columns, key);
         let (
@@ -430,11 +401,11 @@ impl BlockTable {
         );
         Ok(Self {
             entries,
-            shapes,
+            shapes: shapes.shapes,
             models,
             unknown: ModelId((unknown_base * ORIENTATION_COUNT) as u32),
-            state_palette,
-            picture_palette,
+            first_extra: palette.first,
+            extras: palette.entries,
             columns,
             docking_face_column,
             joint_face_column,
@@ -443,6 +414,66 @@ impl BlockTable {
             axis_face_column,
             rotations,
         })
+    }
+
+    /// Whether `other` declares the same properties as this table, of the same kinds, in the same order: a [`PropertyHandle`] of one is then a handle of the other (a
+    /// handle is the place of a column). A table made of a changed package has the same properties as the table it replaces unless the game's declarations changed.
+    pub fn has_the_properties_of(&self, other: &BlockTable) -> bool {
+        self.columns.len() == other.columns.len()
+            && self
+                .columns
+                .iter()
+                .zip(&other.columns)
+                .all(|(ours, theirs)| ours.id == theirs.id && ours.kind == theirs.kind)
+    }
+
+    /// Whether `block` is the same block in this table and in `other` to everything that reads how a block behaves: how many states it has, and in each state and each of
+    /// the 24 orientations its shape, whether light and sight pass it and what it hides, and every property it has (density, what it lights, which of its faces dock,
+    /// and so on). What it is drawn as is not behaviour: its colour, the colour of a state or a face, its pictures and how it is drawn where it is seen through. A block that
+    /// a table has no definition for is the unknown block, a whole cube with the default of every property, and is the same as a block that is that in the other. Tables that
+    /// declare other properties are not alike in anything.
+    ///
+    /// For a rule that keeps what it worked out of a block (the colliders and the mass of a ship) and wants to know which of its blocks it must work out again when the table
+    /// is replaced.
+    pub fn behaves_as(&self, other: &BlockTable, block: u32) -> bool {
+        if !self.has_the_properties_of(other) {
+            return false;
+        }
+        // (A block the table has no entry for, or has none definition for, is the unknown block: one state, a whole cube, the default of every property. It is the
+        // same as any block that is that, and `state_count` and `model_of` say so.)
+        if self.state_count(block) != other.state_count(block) {
+            return false;
+        }
+        (0..self.state_count(block)).all(|state| {
+            // (Properties do not depend on the orientation: one look at the state's first model has them all.)
+            let (ours_base, theirs_base) = (
+                self.model_of(block, state, 0).base(),
+                other.model_of(block, state, 0).base(),
+            );
+            self.columns
+                .iter()
+                .zip(&other.columns)
+                .all(|(mine, yours)| mine.values[ours_base] == yours.values[theirs_base])
+                && (0..ORIENTATION_COUNT as u32).all(|orientation| {
+                    let (mine, yours) = (
+                        &self.models[self.model_of(block, state, orientation).0 as usize],
+                        &other.models[other.model_of(block, state, orientation).0 as usize],
+                    );
+                    self.shapes[mine.shape as usize] == other.shapes[yours.shape as usize]
+                        && mine.sight_through == yours.sight_through
+                        && mine.light_through == yours.light_through
+                        && mine.opaque_cube == yours.opaque_cube
+                        && mine.hides == yours.hides
+                })
+        })
+    }
+
+    /// The blocks that do not behave alike (see [`BlockTable::behaves_as`]) in this table and in `other`, in order of their numbers: what a rule that keeps what it worked
+    /// out of its blocks must work out again when `other` replaces this table. None for a table made of the same blocks painted otherwise.
+    pub fn blocks_that_behave_otherwise_in(&self, other: &BlockTable) -> Vec<u32> {
+        (0..self.block_count().max(other.block_count()) as u32)
+            .filter(|&block| !self.behaves_as(other, block))
+            .collect()
     }
 
     /// Finds a property's column, to read through [`BlockTable::get`]. An error if the table's schema does
@@ -482,6 +513,16 @@ impl BlockTable {
     /// default for an unknown block, and the state 0 value for a state the block does not have.
     pub fn get_of<T: PropertyType>(&self, handle: PropertyHandle<T>, block: u32, state: u32) -> T {
         self.get(handle, self.model_of(block, state, 0))
+    }
+
+    /// Whether any block in any state, the unknown block included, has a value of a property other than `value`: a rule that need only look at blocks that differ asks this
+    /// once. The handle must be from this table.
+    pub fn is_ever_other_than<T: PropertyType>(&self, handle: PropertyHandle<T>, value: T) -> bool {
+        let value = value.to_value();
+        self.columns[handle.column as usize]
+            .values
+            .iter()
+            .any(|&held| held != value)
     }
 
     /// A table of whole cubes, one per flag: opaque where the flag is set, and air where it is not.
@@ -720,24 +761,193 @@ impl BlockTable {
             .map_or(MISSING_BLOCK_COLOR, |entry| entry.color)
     }
 
-    /// The renderer's palette: the colour of every block in id order, then the state colours of the
-    /// blocks that have them. [`BlockTable::material_of`] gives positions in it.
+    /// The renderer's palette: the colour of every block in id order, then, if any block draws more than its own colour, the room that appended blocks take
+    /// ([`BLOCK_COLOR_ROOM`], magenta as long as no block has it) and the other entries. [`BlockTable::material_of`] gives positions in it.
     pub fn palette(&self) -> Vec<[f32; 3]> {
-        self.entries
-            .iter()
-            .map(|entry| entry.color)
-            .chain(self.state_palette.iter().copied())
-            .chain(self.picture_palette.iter().map(|(color, _)| *color))
+        let blocks = self.entries.iter().map(|entry| entry.color);
+        blocks
+            .chain(std::iter::repeat_n(MISSING_BLOCK_COLOR, self.room_left()))
+            .chain(self.extras.iter().map(|(color, _)| *color))
             .collect()
     }
 
-    /// For each entry of [`BlockTable::palette`], the [`FacePicture`] word of the picture on it, or 0 for a flat colour: the entries of blocks and of states and of the
-    /// colours of faces have none; those after them are a colour and a picture.
+    /// For each entry of [`BlockTable::palette`], the [`FacePicture`] word of the picture on it, or 0 for a flat colour: the entries of blocks have none.
     pub fn palette_pictures(&self) -> Vec<u32> {
-        let flat = self.entries.len() + self.state_palette.len();
-        std::iter::repeat_n(0, flat)
-            .chain(self.picture_palette.iter().map(|(_, word)| *word))
+        std::iter::repeat_n(0, self.entries.len() + self.room_left())
+            .chain(self.extras.iter().map(|(_, word)| *word))
             .collect()
+    }
+
+    /// The places between the last block's and the first of the other entries; none if there are no other entries, and the palette ends with the blocks.
+    fn room_left(&self) -> usize {
+        if self.extras.is_empty() {
+            0
+        } else {
+            self.first_extra as usize - self.entries.len()
+        }
+    }
+
+    /// The picture word of a material.
+    fn word_of(&self, material: u32) -> u32 {
+        material
+            .checked_sub(self.first_extra)
+            .and_then(|extra| self.extras.get(extra as usize))
+            .map_or(0, |(_, word)| *word)
+    }
+
+    /// The picture on a face of a voxel (`face` is of the grid the voxel is in; the picture is turned with the voxel's `orientation`): the one the renderer draws there, or
+    /// `None` for a face that is a flat colour. It is what [`BlockTable::palette_pictures`] has at [`BlockTable::material_of_face`], without making the list.
+    pub fn face_picture(
+        &self,
+        block: u32,
+        state: u32,
+        orientation: u32,
+        face: FaceDirection,
+    ) -> Option<FacePicture> {
+        FacePicture::from_word(self.word_of(self.material_of_face(block, state, orientation, face)))
+    }
+
+    /// Whether a mesh made with `old` is the mesh this table would make, of any voxels of the blocks `old` has: every one of them has the states it had, fills its cell
+    /// as it did in every state and orientation, hides and shows what it did, and is drawn with the material numbers it had, on which there are the same pictures. Colours
+    /// are not asked about (they are in the palette, which the renderer is given again), nor is what no mesher reads (properties, what lets light through). So a table
+    /// that has the blocks of `old` and more keeps its meshes, unless the blocks outgrew their room ([`BLOCK_COLOR_ROOM`]).
+    ///
+    /// The occupancy of a brick (which voxels stop the sun, and with what shape) holds for the same tables. Of a block `old` had none of, `old` made the mesh of the
+    /// unknown block, which this does not ask about: the blocks a server appends are in no brick a client has before it has their table.
+    pub fn keeps_the_meshes_of(&self, old: &BlockTable) -> bool {
+        self.block_count() >= old.block_count()
+            && (0..old.entries.len() as u32).all(|block| self.draws_block_as(old, block))
+    }
+
+    /// [`BlockTable::keeps_the_meshes_of`] for one block that `old` has an entry for.
+    fn draws_block_as(&self, old: &BlockTable, block: u32) -> bool {
+        let (ours, theirs) = (&self.entries[block as usize], &old.entries[block as usize]);
+        // (A state past the block's colours takes one of them again, so where they are and how many say what every state is drawn as.)
+        if ours.state_count != theirs.state_count
+            || ours.state_color_count != theirs.state_color_count
+            || (ours.state_color_count > 0
+                && ours.first_state_material != theirs.first_state_material)
+        {
+            return false;
+        }
+        (0..ours.state_count).all(|state| {
+            (0..ORIENTATION_COUNT as u32).all(|orientation| {
+                let (mine, yours) = (
+                    self.model_of(block, state, orientation),
+                    old.model_of(block, state, orientation),
+                );
+                let (mine_details, yours_details) =
+                    (&self.models[mine.0 as usize], &old.models[yours.0 as usize]);
+                self.shape(mine) == old.shape(yours)
+                    && mine_details.sight_through == yours_details.sight_through
+                    && mine_details.transparency == yours_details.transparency
+                    && self.partial_sun_shape(mine) == old.partial_sun_shape(yours)
+                    && FaceDirection::ALL.into_iter().all(|face| {
+                        let material = self.material_of_face(block, state, orientation, face);
+                        material == old.material_of_face(block, state, orientation, face)
+                            && self.word_of(material) == old.word_of(material)
+                    })
+            })
+        })
+    }
+}
+
+/// The entries of a palette after the blocks' own colours, as a table is built.
+struct Extras {
+    first: u32,
+    entries: Vec<([f32; 3], u32)>,
+    /// The entry of each colour a face has been given.
+    face_colors: HashMap<[u32; 3], u32>,
+    /// The entry of each colour with a picture.
+    pictures: HashMap<([u32; 3], u32), u32>,
+}
+
+impl Extras {
+    /// None yet, for a palette of `blocks` blocks.
+    fn after(blocks: usize) -> Self {
+        Self {
+            first: blocks.next_multiple_of(BLOCK_COLOR_ROOM) as u32,
+            entries: Vec::new(),
+            face_colors: HashMap::new(),
+            pictures: HashMap::new(),
+        }
+    }
+
+    fn push(&mut self, color: [f32; 3], word: u32) -> u32 {
+        self.entries.push((color, word));
+        self.first + self.entries.len() as u32 - 1
+    }
+
+    /// An entry for each of a block's state colours, one after another; the number of the first.
+    fn push_states(&mut self, colors: &[[f32; 3]]) -> u32 {
+        let first = self.first + self.entries.len() as u32;
+        self.entries.extend(colors.iter().map(|&color| (color, 0)));
+        first
+    }
+
+    fn face_color(&mut self, color: [f32; 3]) -> u32 {
+        let bits = color.map(f32::to_bits);
+        if let Some(&known) = self.face_colors.get(&bits) {
+            return known;
+        }
+        let material = self.push(color, 0);
+        self.face_colors.insert(bits, material);
+        material
+    }
+
+    fn picture(&mut self, color: [f32; 3], word: u32) -> u32 {
+        let key = (color.map(f32::to_bits), word);
+        if let Some(&known) = self.pictures.get(&key) {
+            return known;
+        }
+        let material = self.push(color, word);
+        self.pictures.insert(key, material);
+        material
+    }
+
+    /// The colour of a material that is a block's number or one of these entries.
+    fn color_of(&self, material: u32, blocks: &[Entry]) -> [f32; 3] {
+        blocks.get(material as usize).map_or_else(
+            || self.entries[(material - self.first) as usize].0,
+            |entry| entry.color,
+        )
+    }
+}
+
+/// The distinct shapes of the models of a table, as it is built. Shapes that come out the same are one shape of the pool (a whole cube is one however it is turned).
+#[derive(Default)]
+struct ShapePool {
+    shapes: Vec<Shape>,
+    numbers: HashMap<([u64; 8], Vec<ShapeBox>), u32>,
+    turned: HashMap<(u32, usize), u32>,
+}
+
+impl ShapePool {
+    fn number_of(&mut self, shape: &Shape) -> u32 {
+        let key = (shape.cell_key(), shape.boxes().to_vec());
+        *self.numbers.entry(key).or_insert_with(|| {
+            self.shapes.push(shape.clone());
+            self.shapes.len() as u32 - 1
+        })
+    }
+
+    /// The number of `shape`, which is number `own`, turned by the turn numbered `orientation`.
+    fn turned(
+        &mut self,
+        own: u32,
+        shape: &Shape,
+        orientation: usize,
+        rotation: LatticeRotation,
+    ) -> u32 {
+        if orientation == 0 {
+            return own;
+        }
+        if let Some(&known) = self.turned.get(&(own, orientation)) {
+            return known;
+        }
+        let found = self.number_of(&shape.turned(rotation));
+        self.turned.insert((own, orientation), found);
+        found
     }
 }
 
@@ -775,9 +985,12 @@ fn make_model(
 }
 
 #[cfg(test)]
+mod palette_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::definition::color_from_bytes;
+    use crate::definition::{FacePictures, color_from_bytes};
     use crate::property::PropertyKind;
 
     const DOWN: FaceDirection = FaceDirection::NegativeY;
@@ -934,25 +1147,27 @@ mod tests {
         let more = BlockDefinition::cube([0.6; 3]).with_state_colors(vec![[0.9; 3], [0.8; 3]]);
         let table =
             BlockTable::from_definitions(&[Some(&air), Some(&numbers), Some(&stone), Some(&more)]);
-        // The palette is the four blocks, then each block's state colours in block order.
+        // The palette is the four blocks, then (past the room for blocks) each block's state colours in block order.
         assert_eq!(
-            table.palette(),
-            [
-                [0.0; 3], [0.5; 3], [0.4; 3], [0.6; 3], [0.1; 3], [0.2; 3], [0.3; 3], [0.9; 3],
-                [0.8; 3],
-            ]
+            table.palette()[..4],
+            [[0.0; 3], [0.5; 3], [0.4; 3], [0.6; 3]]
         );
+        assert_eq!(
+            table.palette()[BLOCK_COLOR_ROOM..],
+            [[0.1; 3], [0.2; 3], [0.3; 3], [0.9; 3], [0.8; 3]]
+        );
+        let first = BLOCK_COLOR_ROOM as u32;
         let materials: Vec<u32> = (0..5).map(|state| table.material_of(1, state)).collect();
         assert_eq!(
             materials,
-            [4, 5, 6, 4, 5],
+            [first, first + 1, first + 2, first, first + 1],
             "the colours repeat, however large the state"
         );
         // 2^32 - 1 is a multiple of 3, and one less than it leaves 2.
-        assert_eq!(table.material_of(1, u32::MAX), 4);
-        assert_eq!(table.material_of(1, u32::MAX - 1), 6);
+        assert_eq!(table.material_of(1, u32::MAX), first);
+        assert_eq!(table.material_of(1, u32::MAX - 1), first + 2);
         assert_eq!(table.palette()[table.material_of(1, 1) as usize], [0.2; 3]);
-        assert_eq!(table.material_of(3, 1), 8);
+        assert_eq!(table.material_of(3, 1), first + 4);
         assert_eq!(table.palette()[table.material_of(3, 2) as usize], [0.9; 3]);
         // Blocks without state colours are drawn as their own id, in every state.
         assert_eq!(table.material_of(2, 0), 2);
@@ -1319,14 +1534,15 @@ mod tests {
         let tinted = BlockDefinition::cube([0.6; 3]).with_state_colors(vec![[0.9; 3], [0.8; 3]]);
         let port = port();
         let table = BlockTable::from_definitions(&[Some(&stone), Some(&tinted), Some(&port)]);
-        // The palette is the three blocks, the two state colours of the tinted one, and the yellow once.
+        // The palette is the three blocks, then (past the room for blocks) the two state colours of the tinted one, and the yellow once.
         let palette = table.palette();
-        assert_eq!(palette.len(), 6);
-        assert_eq!(palette[5], yellow());
+        let yellow_entry = BLOCK_COLOR_ROOM as u32 + 2;
+        assert_eq!(palette.len(), BLOCK_COLOR_ROOM + 3);
+        assert_eq!(palette[yellow_entry as usize], yellow());
         for face in FaceDirection::ALL {
             let o = orientation_carrying(FaceDirection::PositiveX, face);
             for other in FaceDirection::ALL {
-                let wanted = if other == face { 5 } else { 2 };
+                let wanted = if other == face { yellow_entry } else { 2 };
                 assert_eq!(
                     table.material_of_face(2, 0, o, other),
                     wanted,
@@ -1372,18 +1588,23 @@ mod tests {
 
     #[test]
     fn faces_of_a_block_with_state_colours_that_are_not_coloured_are_the_colour_of_the_state() {
-        // A block that has both: its own coloured face is a palette entry after the state colours, and its other faces follow the state.
+        // A block that has both: its own coloured face is a palette entry after its state colours, and its other faces follow the state.
         let block = BlockDefinition::cube([0.5; 3])
             .with_state_colors(vec![[0.1; 3], [0.2; 3]])
             .with_shapes(vec![Shape::full(), Shape::full(), Shape::full()])
             .with_face_colors(&[(FaceDirection::PositiveY, yellow())]);
         let table = BlockTable::from_definitions(&[Some(&block)]);
-        // The palette is the block, the two state colours, then the yellow.
-        assert_eq!(table.palette(), [[0.5; 3], [0.1; 3], [0.2; 3], yellow()]);
-        for (state, voxel) in [(0, 1), (1, 2), (2, 1)] {
+        // The palette is the block, then (past the room for blocks) the two state colours and the yellow.
+        assert_eq!(table.palette()[0], [0.5; 3]);
+        assert_eq!(
+            table.palette()[BLOCK_COLOR_ROOM..],
+            [[0.1; 3], [0.2; 3], yellow()]
+        );
+        let first = BLOCK_COLOR_ROOM as u32;
+        for (state, voxel) in [(0, first), (1, first + 1), (2, first)] {
             for face in FaceDirection::ALL {
                 let wanted = if face == FaceDirection::PositiveY {
-                    3
+                    first + 2
                 } else {
                     voxel
                 };
@@ -1405,10 +1626,15 @@ mod tests {
         let second =
             BlockDefinition::cube([0.6; 3]).with_face_colors(&[(FaceDirection::NegativeY, red)]);
         let table = BlockTable::from_definitions(&[Some(&first), Some(&second)]);
-        // Two blocks, then red (the first block's lowest face), then blue.
-        assert_eq!(table.palette(), [[0.5; 3], [0.6; 3], red, blue]);
-        assert_eq!(table.face_materials(0, 0, 0), Some([2, 3, 0, 0, 0, 3]));
-        assert_eq!(table.face_materials(1, 0, 0), Some([1, 1, 2, 1, 1, 1]));
+        // Two blocks, then (past the room for blocks) red (the first block's lowest face), then blue.
+        assert_eq!(table.palette()[..2], [[0.5; 3], [0.6; 3]]);
+        assert_eq!(table.palette()[BLOCK_COLOR_ROOM..], [red, blue]);
+        let (red, blue) = (BLOCK_COLOR_ROOM as u32, BLOCK_COLOR_ROOM as u32 + 1);
+        assert_eq!(
+            table.face_materials(0, 0, 0),
+            Some([red, blue, 0, 0, 0, blue])
+        );
+        assert_eq!(table.face_materials(1, 0, 0), Some([1, 1, red, 1, 1, 1]));
     }
 
     #[test]
@@ -1549,6 +1775,27 @@ mod tests {
                 },
                 "{face:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_picture_of_a_face_is_the_one_the_palette_has_for_it_in_every_orientation_and_none_where_there_is_a_colour()
+     {
+        // (A block with colours for its states puts entries between the blocks' and the pictures': the pictures are found after them.)
+        let flat =
+            BlockDefinition::cube([0.25; 3]).with_state_colors(vec![[0.1; 3], [0.2; 3], [0.3; 3]]);
+        let table = BlockTable::from_definitions(&[Some(&pictured()), Some(&flat)]);
+        for orientation in 0..ORIENTATION_COUNT as u32 {
+            for face in FaceDirection::ALL {
+                assert_eq!(
+                    table.face_picture(0, 0, orientation, face),
+                    Some(picture_on(&table, 0, orientation, face)),
+                    "orientation {orientation}, {face:?}"
+                );
+                assert_eq!(table.face_picture(1, 0, orientation, face), None);
+                // A block the table does not know is drawn as a flat colour too.
+                assert_eq!(table.face_picture(77, 0, orientation, face), None);
+            }
         }
     }
 
@@ -1732,5 +1979,164 @@ mod tests {
             12 + 1,
             "the twelve stairs and the unknown cube"
         );
+    }
+
+    // ---- behaves_as: what a changed table changes for what reads how blocks behave ----
+
+    /// A table of air, stone (three states), glass and a block with no definition, with `change` made to the definition of stone.
+    fn table_with_stone(change: impl Fn(BlockDefinition) -> BlockDefinition) -> BlockTable {
+        let air = BlockDefinition::air();
+        let stone = change(BlockDefinition::cube([0.5; 3]).with_shapes(vec![
+            Shape::full(),
+            Shape::half(DOWN),
+            Shape::half(UP),
+        ]));
+        let glass = BlockDefinition::cube([0.7, 0.9, 1.0])
+            .with_sight_through(true)
+            .with_light_through(true);
+        BlockTable::from_definitions(&[Some(&air), Some(&stone), Some(&glass), None])
+    }
+
+    /// The blocks of a table that are not what they are in another, to a rule that reads how they behave. (Asked block by block, and by the one call that asks them
+    /// all, which must say the same.)
+    fn blocks_that_differ(first: &BlockTable, second: &BlockTable) -> Vec<u32> {
+        let one_by_one: Vec<u32> = (0..4)
+            .filter(|&block| !first.behaves_as(second, block))
+            .collect();
+        assert_eq!(first.blocks_that_behave_otherwise_in(second), one_by_one);
+        one_by_one
+    }
+
+    #[test]
+    fn a_table_behaves_as_itself_and_as_one_made_from_the_same_definitions() {
+        let table = table_with_stone(|stone| stone);
+        assert_eq!(blocks_that_differ(&table, &table), Vec::<u32>::new());
+        assert_eq!(
+            blocks_that_differ(&table, &table_with_stone(|stone| stone)),
+            Vec::<u32>::new()
+        );
+    }
+
+    #[test]
+    fn what_a_block_is_drawn_as_is_not_how_it_behaves() {
+        let table = table_with_stone(|stone| stone);
+        // Its colour, the colour of a state, a colour of a face, the way it is drawn where it is seen through: every one of them is the renderer's alone.
+        for painted in [
+            table_with_stone(|stone| stone.with_face_colors(&[(UP, [1.0, 0.0, 0.0])])),
+            table_with_stone(|stone| stone.with_transparency(Transparency::Glass)),
+            table_with_stone(|stone| {
+                stone.with_state_colors(vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+            }),
+            table_with_stone(|_| {
+                BlockDefinition::cube([0.1, 0.2, 0.3]).with_shapes(vec![
+                    Shape::full(),
+                    Shape::half(DOWN),
+                    Shape::half(UP),
+                ])
+            }),
+        ] {
+            assert_eq!(blocks_that_differ(&table, &painted), Vec::<u32>::new());
+        }
+    }
+
+    #[test]
+    fn a_changed_shape_or_state_or_property_or_light_is_a_change_of_that_block_alone() {
+        let density = || key_id("engine:density");
+        let table = table_with_stone(|stone| stone);
+        let changed: Vec<(&str, BlockTable)> = vec![
+            (
+                "a shape of a state",
+                table_with_stone(|stone| {
+                    stone.with_shapes(vec![Shape::full(), Shape::half(UP), Shape::half(UP)])
+                }),
+            ),
+            (
+                "another number of states",
+                table_with_stone(|stone| stone.with_shapes(vec![Shape::full(), Shape::half(DOWN)])),
+            ),
+            (
+                "a property",
+                table_with_stone(|stone| stone.with_property_value(density(), 2000)),
+            ),
+            (
+                "a property of one state",
+                table_with_stone(|stone| stone.with_state_property_value(2, density(), 2000)),
+            ),
+            (
+                "a face of the docking",
+                table_with_stone(|stone| stone.with_docking_faces(&[Some(UP)])),
+            ),
+            (
+                "what light does",
+                table_with_stone(|stone| stone.with_light_through(true)),
+            ),
+            (
+                "what sight does",
+                table_with_stone(|stone| stone.with_sight_through(true)),
+            ),
+        ];
+        for (what, other) in &changed {
+            assert_eq!(blocks_that_differ(&table, other), [1], "{what}");
+            // (And the same the other way round.)
+            assert_eq!(blocks_that_differ(other, &table), [1], "{what}, reversed");
+        }
+    }
+
+    #[test]
+    fn a_shape_that_moved_inside_the_voxel_is_a_change_though_it_hides_and_lights_and_passes_what_it_did()
+     {
+        // Two posts that touch no face of the voxel: neither hides anything, and light and sight pass both alike, so only the shape tells them apart (it is what a body
+        // collides with).
+        let post = |first: u8| {
+            Shape::from_boxes(&[crate::ShapeBox {
+                min: [first, 1, first],
+                max: [first + 2, 6, first + 2],
+            }])
+        };
+        let with_post = |first: u8| table_with_stone(|stone| stone.with_shapes(vec![post(first)]));
+        assert_eq!(
+            blocks_that_differ(&with_post(2), &with_post(2)),
+            Vec::<u32>::new()
+        );
+        assert_eq!(blocks_that_differ(&with_post(2), &with_post(3)), [1]);
+    }
+
+    #[test]
+    fn a_block_one_table_has_no_definition_for_is_the_unknown_cube_and_is_the_same_only_as_what_behaves_as_that()
+     {
+        let air = BlockDefinition::air();
+        let cube = BlockDefinition::cube([0.5; 3]);
+        let slab = BlockDefinition::cube([0.5; 3]).with_shapes(vec![Shape::half(DOWN)]);
+        let short = BlockTable::from_definitions(&[Some(&air), Some(&cube)]);
+        let long_with_cube = BlockTable::from_definitions(&[Some(&air), Some(&cube), Some(&cube)]);
+        let long_with_slab = BlockTable::from_definitions(&[Some(&air), Some(&cube), Some(&slab)]);
+        assert!(short.behaves_as(&long_with_cube, 0) && short.behaves_as(&long_with_cube, 1));
+        // Block 2 is the unknown cube to the short table. A plain cube is that, to everything that reads how a block behaves, and a slab is not.
+        assert!(short.behaves_as(&long_with_cube, 2));
+        assert!(long_with_cube.behaves_as(&short, 2));
+        assert!(!short.behaves_as(&long_with_slab, 2));
+        assert!(!long_with_slab.behaves_as(&short, 2));
+        // Blocks neither has are the unknown block in both.
+        assert!(short.behaves_as(&long_with_slab, 3));
+        // A block with no definition is the unknown cube, in a table that has an entry for it and in one that has none.
+        let with_none = BlockTable::from_definitions(&[Some(&air), Some(&cube), None]);
+        assert!(with_none.behaves_as(&short, 2) && short.behaves_as(&with_none, 2));
+        assert!(!with_none.behaves_as(&long_with_slab, 2));
+    }
+
+    #[test]
+    fn tables_that_declare_other_properties_do_not_behave_alike_at_all() {
+        let mut schema = PropertySchema::new();
+        schema
+            .declare(
+                PropertyKey::new("tests:extra", 0u8, "a property the other table lacks")
+                    .declaration(),
+            )
+            .unwrap();
+        let air = BlockDefinition::air();
+        let with = BlockTable::try_from_definitions(&schema, &[Some(&air)]).unwrap();
+        let without = BlockTable::from_definitions(&[Some(&air)]);
+        assert!(!with.behaves_as(&without, 0));
+        assert!(!without.behaves_as(&with, 0));
     }
 }

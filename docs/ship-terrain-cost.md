@@ -88,6 +88,45 @@ A free 3-voxel cube of stone, 2 km over Cave's planet, costs the server this muc
   **Behaviour that changed, on purpose:** (1) a brick of air is no longer made, so the counts of `terrain_bricks_made` are lower wherever the ground has air (two tests that counted them in the sky say so: `the_terrain_a_ship_only_wants_gets_colliders_one_brick_a_tick_and_all_of_it_in_the_end` has a stone in each brick now, so that the budget is still what it looks at, and there is a test of the empty sky beside it; `a_planet_has_colliders_only_for_the_bricks_near_the_ships_that_can_hit_it` expects none for a ship in the sky); (2) the one wanted brick made in a tick (`TERRAIN_WANTED_BRICKS_PER_TICK`) is now the nearest that is not air: a brick of air used to take that place, so the ground ahead of a ship waited behind the air in front of it; (3) a collider lookup of a ship no longer reads (and so no longer gives a generator to) the regions of the air it passes through: the server's assignments grow with the region a player watches and no more.
   **Not done:** a walker (`CharacterBody::load_terrain_around_character`) has the tube too and no skip, and was not measured at speed; a cube that is air in all but some bricks, or whose generator is not here, or whose region has two generators, is looked into as before; the stored-brick index costs one scan of a level's bricks the first time a ship is in it (an octree: tens of bytes a brick), which was not measured for a level with a million bricks stored.
 
+- **A ship that crashes, 2026-12-08** (`physics/src/bodies/voxel_cast.rs`, `ServerWorld::make_bricks_together`). The owner saw a lot of lag when a ship crashes at high speed. Measured in a running server (release,
+  a solid ship driven at the planet of a new world at a slant, 60 ticks, with temporary timers): **two things, neither of them Rapier's solver** (under 1 percent).
+  1. **Ground for the colliders**, 90 percent and more of most crashes: the *needed* bricks are made whatever they cost, and the server made two of every three there and then, one after another, 6 to 9 ms each (the worker that makes bricks ahead
+     is one thread with a queue). Now the bricks of a tick are made on all the threads but two, 64 at a time at the most (31 bricks: 270 ms of generator in 34 ms).
+  2. **The question when two voxel shapes touch** (`first_touch.rs`), most of the cost of a ship of 14,000 voxels in the second it comes down: parry casts every voxel of the first shape, the buried ones too, near anything or not (2.8 ms
+     a time, at each step in which there is no contact yet). Now only voxels with an open face that can reach the other are cast, from the same numbers, so the time is parry's to the bit (6,000 random poses; five mutations of it
+     caught). 1,103 ms of one crash came to 5. Ships that start out touching or overlapping are given to parry whole.
+
+  | A solid ship, middle of three runs of each, alternated | 3 s of ticks, ms | the worst tick, ms | ticks over 50 ms |
+  |---|---|---|---|
+  | 5x5x5 at 200 voxels a second | 1,271 to 866 | 84 to 31 | 7 to 0 |
+  | 5x5x5 at 600 | 2,180 to 1,664 | 372 to 292 | 11 to 9 |
+  | 12x6x20 at 200 | 505 to 356 | 95 to 42 | 2 to 0 |
+  | 12x6x20 at 600 | 3,318 to 2,170 | 310 to 183 | 20 to 13 |
+  | 24x12x48 at 50 | 909 to 330 | 75 to 33 | 2 to 0 |
+  | 24x12x48 at 200 | 2,315 to 1,428 | 124 to 90 | 12 to 2 |
+  | 24x12x48 at 600 | 3,839 to 1,860 | 673 to 430 | 15 to 8 |
+
+  The ships ended in the same state to the bit in all 27 runs. Timings on this machine vary by up to twice from run to run, so compare only within an alternated set.
+  **What is left**, at 600 voxels a second: about two thirds of a bad tick is Rapier's one voxel collider of the ground taking the new voxels in one at a time (`set_voxel`, about 0.2 us each, 900,000 in a tick), then reading
+  the bricks' voxels, then the generator. No brick there is wholly solid (the caves), so none can be left out for being buried. **Not measured:** the client (drawing the crash), crashes onto level terrain or other ships in a server,
+  and what many threads generating at once do to the frame rate of a game that is its own server.
+
+- **Only the ground a crashing ship can reach is made at once, 2026-12-08** (`grid_bodies`, `needed_reach`). The ground *needed* (made in the tick, whatever it costs) was all of it within two ticks of travel **every way**, behind the ship
+  too. It is two ticks the way the ship goes and one tick every other way, and never under 32 voxels, so ships under 300 voxels a second are as before; what is wanted and what is kept are as before. A ship that hits what stands
+  cannot be thrown faster than it came; one hit by a faster, heavier one can be.
+
+  | A solid ship at 600 voxels a second, middle of three runs of each, alternated | 3 s of ticks, ms | the worst tick, ms | ticks over 50 ms |
+  |---|---|---|---|
+  | 5x5x5 | 1,103 to 776 | 175 to 76 | 3 to 3 |
+  | 12x6x20 | 1,564 to 1,327 | 178 to 129 | 8 to 7 |
+  | 24x12x48 | 1,247 to 922 | 298 to 134 | 6 to 4 |
+
+  At 50 and 200 nothing changed. The ships ended in the same state in every run, 600 included.
+  **What is left in a bad tick** (the worst, 126 ms, timed in parts): 65 ms the ground's voxel collider taking new voxels one at a time, 32 the generator, 20 reading the bricks' voxels. Removing the ground behind took 20 to 45 ms of
+  some other ticks; spreading it over ticks was tried and left out (the worst ticks did not change).
+  **Tried outside the repository, not built (needs the owner: a patched copy of parry):** parry has no way to put a whole chunk of voxels in at once. A prototype that works out a chunk's neighbour bits from a mask put 1.8 million voxels
+  in in 8 ms where `set_voxel` took 175, with the same state for every voxel. A removal of a whole chunk would be the like for dropping.
+
 ## Not done (options, with what each needs)
 
 1. **The planet is not a second ground unless the ship is near its surface** (biggest of what is left: about 6.6 ms of 8.5 near the planet at 786 m/s). The planet's extent box holds a ship 2 km up, so its

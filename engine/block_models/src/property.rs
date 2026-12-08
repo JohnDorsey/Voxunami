@@ -221,12 +221,27 @@ pub mod engine {
         "one end of the line the joint turns about (across the way its end looks a hinge, along it an axle): 0 for a joint that is a ball, else 1 plus the face's index (west 1, east 2, down 3, up 4, north 5, south 6)",
     );
 
-    /// A block's mass for a body made of it, in kilograms a voxel. (Nothing reads it yet: bodies made of
-    /// blocks are Phase 32.)
+    /// A block's mass for a body made of it, in kilograms a voxel: ships are as heavy as their blocks.
     pub const DENSITY: PropertyKey<u32> = PropertyKey::new(
         "engine:density",
         1000,
         "mass of the block in kilograms a voxel, for bodies made of blocks",
+    );
+
+    /// The coefficient of friction of a block's faces, in thousandths. 600, the default, is no friction of its own: the block rubs as blocks and ground always have (a body's
+    /// 0.6, terrain's 0.5). See `Surface` in the `physics` crate for what two faces rub with.
+    pub const FRICTION: PropertyKey<u16> = PropertyKey::new(
+        "engine:friction",
+        600,
+        "coefficient of friction of the block's faces in thousandths; 600 is no friction of its own",
+    );
+
+    /// The restitution of a block's faces, in thousandths: the part of the speed of a hit that a body leaves with. 0, the default, is none; 1,000 is all, and more is taken as 1,000.
+    /// The greater of the two sides' counts, so that a block that bounces bounces on anything. See `Surface` in the `physics` crate.
+    pub const RESTITUTION: PropertyKey<u16> = PropertyKey::new(
+        "engine:restitution",
+        0,
+        "restitution of the block's faces in thousandths: the part of the speed of a hit that a body leaves with; 0 is none, 1000 is all",
     );
 
     /// Whether the block can be placed on a ship or any other moving grid. The one thing a mod author
@@ -287,7 +302,9 @@ impl PropertySchema {
         let mut schema = Self::empty();
         for declaration in [
             engine::DENSITY.declaration(),
+            engine::FRICTION.declaration(),
             engine::PLACEABLE_ON_MOVING_GRIDS.declaration(),
+            engine::RESTITUTION.declaration(),
             engine::DOCKING_FACE.declaration(),
             engine::JOINT_FACE.declaration(),
             engine::JOINT_LINE_FACE.declaration(),
