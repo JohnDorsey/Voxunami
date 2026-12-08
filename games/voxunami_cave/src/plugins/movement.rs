@@ -466,7 +466,7 @@ impl Plugin for MovementPlugin {
             )
             .class(CommandClass::Change)
             .default_access(DefaultAccess::Ops)
-            .argument(Argument::word("where").optional())
+            .argument(Argument::word_or_number("where").optional())
             .argument(Argument::rest("numbers").optional())
             .shown_as(&["", "X Y Z", "PLACE [LATITUDE LONGITUDE | X Y Z]"])
             .can_name_a_player(),

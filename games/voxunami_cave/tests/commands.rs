@@ -227,3 +227,16 @@ fn the_commands_that_move_a_player_can_name_one() {
         ["[(16.5, 16.5), (20.5, -3.25)]"]
     );
 }
+
+#[test]
+fn tp_takes_numbers_from_code() {
+    let mut rig = Rig::new();
+    let mut player = rig.join([16.5, 110.0, 16.5], 0.0, 0.0);
+    rig.settle(&mut [&mut player]);
+    player.take_command_replies();
+    // (the first word was a text only, so this was refused as bad arguments, silently where the result was not read)
+    assert_eq!(
+        reply_to(&mut rig, &mut player, ">r = commands.tp(20.5, 120, -3.25)"),
+        ["teleported to 20.5 120 -3.25"]
+    );
+}

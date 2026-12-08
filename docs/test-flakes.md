@@ -12,6 +12,13 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
 
 ## Open
 
+### `games/voxunami_cave/tests/script_cave_data.rs`: `a_walker_who_is_falling_is_going_down`
+- **Occurrence 1: 2026-12-08**, commit bd7096e (screens), Windows, in `tools/test_gate.py` with `VOX_REQUIRE_GPU=1` (4 programs at a time and the graphics lane, 797 s). Failed at `script_cave_data.rs:173`: the speed read was `[0.0, 0.0, -0.0]`, not falling.
+- **Reruns:** the whole binary 5 times and the test alone once, all passed.
+- **Depends on (read):** a walker joined 60 voxels over a floor, `settle`, then a fixed 10 ticks before the speed is read.
+- **Believed, not checked:** under load the walker was still held while the ground below was being made by a worker thread, so ten ticks had not yet moved them. The change being tested touched movement only by letting `/fly`, `/tp` and `/thrusters` name a player.
+- **What would settle it:** the same failure with the worker slowed on purpose; if so, wait until the walker's speed is downward, with a deadline, instead of ten ticks.
+
 ### `renderer/tests/gpu_rendering/facing_cull.rs`: `the_pictures_of_coarse_nodes_are_the_same_to_the_pixel_whether_or_not_the_faces_that_look_away_are_drawn`
 
 - **The test.** Draws a scene of coarse nodes from seeded random cameras (the same cameras every run) with all six faces of each brick and again with only the faces that can look at the camera, and asserts that the two pictures are the same pixel for pixel (`differing == 0`, `facing_cull.rs:79`).

@@ -414,3 +414,16 @@ fn a_run_sends_a_screen_once_however_often_it_changes_it_and_changes_only_so_oft
     );
     assert_eq!(heard.shown.len(), 1);
 }
+
+#[test]
+fn a_button_that_gives_back_a_command_that_failed_says_why() {
+    let (mut rig, mut root, _second) = calling();
+    let mut shown = line(
+        &mut rig,
+        &mut root,
+        ">server.screens.show(get_calling_player(), {'type': 'screen', 'children': [{'type': 'button', 'text': 'x', 'action': 'a'}]}, actions={'a': lambda screen: commands.refuse()}) and None",
+    )
+    .shown;
+    let pressed = press(&mut rig, &mut root, &shown.remove(0), "a");
+    assert_eq!(pressed.replies, ["that button did not work: no"]);
+}

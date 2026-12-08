@@ -92,4 +92,7 @@ def _screen_press(number, action):
     if kept is None:
         raise LookupError('the function of that button is not there any more: show the screen again')
     screen, wired = kept
-    wired[action](screen)
+    result = wired[action](screen)
+    # (a command's failure is quiet by itself: one a button gives back is said)
+    if isinstance(result, CommandFailure):
+        print('that button did not work: ' + result.message)

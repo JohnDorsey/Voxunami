@@ -40,7 +40,7 @@ Every part is a dictionary with a `type`. Any part may have a `name` (letters, d
 | `label` | `text`, `style` | |
 | `button` | `text`, `action` | `action` is a name, unique in the screen |
 | `bar` | `fraction`, `width`, `style` | `fraction` from 0 to 1; `width` in letters |
-| `swatch` | `block`, `count`, `selected` | the block by its identifier (`voxunami_cave:stone`) |
+| `swatch` | `block`, `count`, `selected` | the block by its identifier (`base_blocks:stone`); one there is no block of is drawn magenta |
 | `space` | `size` | |
 
 - **Anything unknown is refused, saying where:** `children[1]: a button has no "txt" (it has type, name, text, action)`. A wrong type and a missing key are refused the same way. Nothing is ignored in silence.
@@ -156,4 +156,6 @@ All five steps of section 8, after commands learned to name a player. Where it d
 - **Only the game's own screens** (Rust plugins) are heard as `UiResponded`, and the limit of one press in 5 ticks is for scripts' screens only.
 - **`/help` and `/perm` work** in a button's function as anywhere; `/help` needs no permission, and only the owner reads what it says.
 
-**Checked.** Tests through a real server for each thing section 8 says a press must not do. Each safeguard was then broken on purpose (eight ways) and a test failed for each. **Not checked:** nothing was tried in a window, so how a screen looks, the line under it and the O key are as the code reads; what a press costs in a tick (each press on another's screen starts an interpreter, as a shared function call does); Linux.
+- **`commands.tp(0, 200, 0)` from code did not work** (also on `main`: the first word of `/tp` took only text), which would have left the example's button doing nothing. Fixed. **A button of your own that gives back a command that failed** now says why.
+
+**Checked.** Tests through a real server for each thing section 8 says a press must not do. Each safeguard was then broken on purpose (eight ways) and a test failed for each. Two pictures rendered off screen, of another player's screen waiting and opened, looked as meant. **Not checked:** nothing was tried by hand in a window, so the O key, clicking and Escape are as the code reads; what a press costs in a tick (each press on another's screen starts an interpreter, as a shared function call does); Linux.

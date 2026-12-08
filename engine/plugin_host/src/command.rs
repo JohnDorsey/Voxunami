@@ -22,6 +22,8 @@ pub enum ArgumentKind {
     Choice(&'static [&'static str]),
     /// All the words that remain, kept as they were typed. Last in a command.
     Rest,
+    /// One word that may also be a number: what a hole or code gives as a number is taken as its text.
+    WordOrNumber,
 }
 
 impl ArgumentKind {
@@ -29,6 +31,7 @@ impl ArgumentKind {
     fn description(self) -> String {
         match self {
             Self::Word | Self::Rest => "a word".to_owned(),
+            Self::WordOrNumber => "a word or a number".to_owned(),
             Self::Number => "a number".to_owned(),
             Self::Integer => "a whole number".to_owned(),
             Self::Identifier => "an identifier like namespace:name".to_owned(),
@@ -63,6 +66,12 @@ impl Argument {
 
     pub const fn word(name: &'static str) -> Self {
         Self::new(name, ArgumentKind::Word)
+    }
+
+    /// A word that may also be a number, for a command that tells which it was given by looking (`/tp` takes a place or a
+    /// coordinate first). The handler reads it with [`Arguments::word`].
+    pub const fn word_or_number(name: &'static str) -> Self {
+        Self::new(name, ArgumentKind::WordOrNumber)
     }
 
     pub const fn number(name: &'static str) -> Self {
@@ -827,7 +836,7 @@ impl CommandSpec {
 /// A typed word as the argument of that kind, if it is one. (`Rest` is not a kind of one word.)
 fn typed_word(kind: ArgumentKind, word: &str) -> Option<Value<'_>> {
     match kind {
-        ArgumentKind::Word => Some(Value::Word(word)),
+        ArgumentKind::Word | ArgumentKind::WordOrNumber => Some(Value::Word(word)),
         ArgumentKind::Number => word
             .parse::<f64>()
             .ok()
@@ -849,7 +858,11 @@ fn typed_value<'text>(
     text: &'text str,
 ) -> Option<Value<'text>> {
     match (kind, given) {
-        (ArgumentKind::Word, CommandValue::Text(word))
+        (ArgumentKind::WordOrNumber, CommandValue::Integer(_)) => Some(Value::Word(text)),
+        (ArgumentKind::WordOrNumber, CommandValue::Float(number)) if number.is_finite() => {
+            Some(Value::Word(text))
+        }
+        (ArgumentKind::Word | ArgumentKind::WordOrNumber, CommandValue::Text(word))
             if !word.is_empty()
                 && !word
                     .chars()
