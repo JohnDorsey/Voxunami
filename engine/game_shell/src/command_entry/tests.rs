@@ -210,10 +210,16 @@ fn enter_runs_a_whole_line_and_goes_on_to_another_where_the_line_wants_it() {
             held_text(&entry)
         );
     }
-    // and Shift makes any line go on
+    // and Alt makes any line go on
     let mut entry = script("x = 1");
-    named(&mut entry, NamedKey::Enter, "s");
+    named(&mut entry, NamedKey::Enter, "a");
     assert_eq!(held_text(&entry), "x = 1\n");
+    // Shift is not part of it: with Shift, Enter is Enter
+    let mut entry = script("x = 1");
+    assert_eq!(
+        named(&mut entry, NamedKey::Enter, "s"),
+        Typed::Run(">x = 1".to_owned())
+    );
 }
 
 #[test]
@@ -241,7 +247,7 @@ fn a_script_of_several_lines_is_run_with_control_and_enter_only() {
 #[test]
 fn the_cursor_keys_move_through_the_lines_and_select() {
     let mut entry = script("ab");
-    named(&mut entry, NamedKey::Enter, "s");
+    named(&mut entry, NamedKey::Enter, "a");
     type_all(&mut entry, "cd ef");
     named(&mut entry, NamedKey::ArrowUp, "");
     type_all(&mut entry, "!");
@@ -339,7 +345,7 @@ fn what_does_not_fit_is_said_and_nothing_of_it_goes_in() {
     let mut entry = script("");
     assert!(entry.paste(&"a".repeat(MAXIMUM_SCRIPT_LENGTH - 1)));
     assert_eq!(character(&mut entry, "b", ""), Typed::DidNotFit);
-    assert_eq!(named(&mut entry, NamedKey::Enter, "s"), Typed::DidNotFit);
+    assert_eq!(named(&mut entry, NamedKey::Enter, "a"), Typed::DidNotFit);
     assert_eq!(named(&mut entry, NamedKey::Tab, ""), Typed::DidNotFit);
     assert!(!entry.paste("b"));
     let line = entry.submit().unwrap();
@@ -407,7 +413,7 @@ fn only_so_many_earlier_scripts_are_kept() {
 #[test]
 fn the_box_is_drawn_at_the_bottom_left_with_where_the_cursor_is() {
     let mut entry = script("x = 1");
-    named(&mut entry, NamedKey::Enter, "s");
+    named(&mut entry, NamedKey::Enter, "a");
     let editor = entry.script_mut().unwrap();
     let drawn = draw_script_box(editor, (1280, 720));
     let texts: Vec<&str> = drawn

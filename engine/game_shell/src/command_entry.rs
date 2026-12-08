@@ -312,7 +312,7 @@ impl CommandEntry {
                 NamedKey::Enter => {
                     let editor = self.script().expect("the box is open");
                     let one_line = !editor.text().contains('\n');
-                    if !shift && one_line && !wants_more_lines(editor.text()) {
+                    if !modifiers.alt && one_line && !wants_more_lines(editor.text()) {
                         return self.submit().map_or(Typed::Nothing, Typed::Run);
                     }
                     return self.edit(TextEditor::new_line);
@@ -438,7 +438,7 @@ pub fn draw_script_box(editor: &mut TextEditor, size: (u32, u32)) -> EditorDrawi
     let enter = if editor.text().contains('\n') {
         "Ctrl+Enter: run"
     } else {
-        "Shift+Enter: more lines"
+        "Alt+Enter: more lines"
     };
     let footer = format!(
         "line {line}, column {column}  {}/{} bytes  {enter}",
