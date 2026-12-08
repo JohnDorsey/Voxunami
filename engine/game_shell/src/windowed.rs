@@ -529,11 +529,11 @@ impl<G: GameDefinition> Viewer<G> {
     fn click_on_the_screen(&mut self) {
         let screen = self.screen();
         let size = self.size();
-        let laid = ui::layout(
-            &screen.uis,
+        let laid = screen.layout(
             (size.0 as i32, size.1 as i32),
             ui::scale_for_height(size.1),
             None,
+            &[],
         );
         if let Some(action) = screen.click(&laid, self.cursor.0 as i32, self.cursor.1 as i32) {
             self.session.apply_screen_action(action);

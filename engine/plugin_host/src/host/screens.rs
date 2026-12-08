@@ -10,6 +10,7 @@ use server::ServerWorld;
 use super::functions::{Acting, Press, Spent, failure_words};
 use super::{Caller, CommandRunner, RunningCode, actor_of, all_nodes, run_line};
 use crate::command::CommandNode;
+use crate::command::OTHERS;
 use crate::context::{Queue, send_screen, send_screen_closed};
 use crate::forms::{FormId, FormOwner, MAXIMUM_SENDER_LINE, Sender};
 use crate::perm_words;
@@ -19,7 +20,8 @@ use crate::rules::Target;
 use crate::script_data::Thing;
 use crate::script_functions::{data_of, wrong};
 use crate::script_screens::{
-    self, ALL, Bound, CLOSE, IS_OPEN, PRESSED, REPLACE, SET, SHOW, ScriptScreen, closed,
+    self, ALL, Bound, CLOSE, IS_OPEN, MAXIMUM_ACTIONS, PRESSED, REPLACE, SET, SHOW, ScriptScreen,
+    closed,
 };
 use crate::scripts::{self, Owner};
 
@@ -30,16 +32,49 @@ fn error(kind: ErrorKind, message: impl Into<String>) -> ScriptError {
 /// For each action `show` was given, its name and, for a shared function, which.
 type Wired = Vec<(String, Option<(String, u64)>)>;
 
-/// What a target of a mark is to the one a screen is shown to.
-fn in_words(target: &Target, nodes: &[CommandNode]) -> String {
+/// The most times one run may show and change screens.
+const MAXIMUM_SCREEN_CHANGES: u32 = 100;
+
+/// What a target of a mark is to the one a screen is shown to, and whether it reaches another player.
+fn in_words(target: &Target, nodes: &[CommandNode]) -> (bool, String) {
     match target {
-        Target::Command(id) => nodes
-            .iter()
-            .find(|node| node.id == *id)
-            .map_or_else(|| target.to_string(), CommandNode::typed),
-        Target::Below(id) => format!("everything under /{}", id.path().join(" ")),
-        other => other.to_string(),
+        Target::Command(id) => {
+            let words = nodes
+                .iter()
+                .find(|node| node.id == *id)
+                .map_or_else(|| target.to_string(), CommandNode::typed);
+            (id.path().last().is_some_and(|last| last == OTHERS), words)
+        }
+        Target::Below(id) => (false, format!("everything under /{}", id.path().join(" "))),
+        other => (false, other.to_string()),
     }
+}
+
+/// The line that says whose a screen is and what its buttons may use. What reaches another player comes first, and a list
+/// too long for the line says how many it leaves out.
+fn line_of(name: &str, has_buttons: bool, mut used: Vec<(bool, String)>) -> String {
+    used.sort_by(|a, b| (!a.0, &a.1).cmp(&(!b.0, &b.1)));
+    used.dedup();
+    if !has_buttons {
+        return format!("From {name}.");
+    }
+    if used.is_empty() {
+        return format!("From {name}. Its buttons may use no commands.");
+    }
+    let mut line = format!("From {name}. Its buttons may use: ");
+    // (room for the words that say how many are left out)
+    let room = MAXIMUM_SENDER_LINE - 32;
+    for (index, (_, words)) in used.iter().enumerate() {
+        if line.len() + words.len() + 2 > room {
+            line.push_str(&format!(" and {} more", used.len() - index));
+            break;
+        }
+        if index > 0 {
+            line.push_str(", ");
+        }
+        line.push_str(words);
+    }
+    line
 }
 
 /// The line under another player's screen: whose it is, and what its buttons may use.
@@ -56,7 +91,7 @@ fn sender(
             .map_or_else(|| "a player".to_owned(), |name| name.as_str().to_owned()),
     };
     let buttons = screen.template.actions();
-    let mut used: Vec<String> = buttons
+    let used = buttons
         .iter()
         .filter_map(|action| match screen.actions.get(*action)? {
             Bound::Shared { name, source, .. } => {
@@ -67,23 +102,15 @@ fn sender(
         .flat_map(|powers| powers.ceiling.iter().flatten())
         .map(|target| in_words(target, nodes))
         .collect();
-    used.sort();
-    used.dedup();
-    let may = match (buttons.is_empty(), used.is_empty()) {
-        (true, _) => String::new(),
-        (false, true) => " Its buttons may use no commands.".to_owned(),
-        (false, false) => format!(" Its buttons may use: {}", used.join(", ")),
-    };
-    let mut line = format!("From {name}.{may}");
-    if line.len() > MAXIMUM_SENDER_LINE {
-        let mut end = MAXIMUM_SENDER_LINE - 3;
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        line.truncate(end);
-        line.push_str("...");
-    }
+    let line = line_of(&name, !buttons.is_empty(), used);
     Sender { name, line }
+}
+
+/// Sends the screens that code has shown or changed since they were last sent.
+pub(super) fn send_pending(queue: &mut Queue, world: &mut ServerWorld) {
+    for (client, id) in std::mem::take(&mut queue.screens_to_send) {
+        send_screen(world, &queue.forms, client, id);
+    }
 }
 
 /// Says again, under each screen of another player's that is up, what its buttons may use, where that has changed.
@@ -108,7 +135,7 @@ pub(super) fn refresh_lines(registry: &Registry, queue: &mut Queue, world: &mut 
             continue;
         };
         if queue.forms.update(client, id, shown, Some(from)).is_ok() {
-            send_screen(world, &queue.forms, client, id);
+            queue.screens_to_send.insert((client, id));
         }
     }
 }
@@ -128,6 +155,12 @@ fn bindings(value: &KeptValue, call: &ScriptCall) -> Result<Wired, ScriptError> 
     let KeptValue::List(entries) = value else {
         return Err(wrong(call));
     };
+    if entries.len() > MAXIMUM_ACTIONS {
+        return Err(error(
+            ErrorKind::Value,
+            format!("a screen has at most {MAXIMUM_ACTIONS} actions"),
+        ));
+    }
     entries
         .iter()
         .map(|entry| {
@@ -229,8 +262,7 @@ impl RunningCode<'_, '_> {
                 let template = script_screens::screen(tree)?;
                 self.change_screen(id, |screen| {
                     screen.check_actions(&template)?;
-                    screen.replace(template);
-                    Ok(())
+                    screen.replace(template)
                 })
             }
             (CLOSE, [number]) => {
@@ -273,6 +305,7 @@ impl RunningCode<'_, '_> {
         actions: Wired,
         values: &KeptValue,
     ) -> Result<ScriptValue, ScriptError> {
+        self.count_a_screen_change()?;
         let Some(Thing::Player(viewer)) = scripts::player_of_reference(viewer) else {
             return Err(error(
                 ErrorKind::Type,
@@ -317,8 +350,19 @@ impl RunningCode<'_, '_> {
             )
             .map_err(|refused| error(ErrorKind::Value, refused.to_string()))?;
         queue.script_screens.0.insert(id, screen);
-        send_screen(self.runner.world, &queue.forms, client, id);
+        queue.screens_to_send.insert((client, id));
         Ok(self.screen_found(id, viewer, owner))
+    }
+
+    fn count_a_screen_change(&mut self) -> Result<(), ScriptError> {
+        if self.runner.spent.screen_changes >= MAXIMUM_SCREEN_CHANGES {
+            return Err(error(
+                ErrorKind::Runtime,
+                format!("a run may show and change screens at most {MAXIMUM_SCREEN_CHANGES} times"),
+            ));
+        }
+        self.runner.spent.screen_changes += 1;
+        Ok(())
     }
 
     /// Showing a screen to another player is a permission.
@@ -378,29 +422,44 @@ impl RunningCode<'_, '_> {
         id: FormId,
         change: impl FnOnce(&mut ScriptScreen) -> Result<(), ScriptError>,
     ) -> Result<ScriptValue, ScriptError> {
+        self.count_a_screen_change()?;
         let owner = self.screen_owner();
+        let now = self.runner.world.world_tick();
         let queue = &mut *self.runner.queue;
-        queue.script_screens.open(&queue.forms, owner, id)?;
+        let screen = queue.script_screens.open(&queue.forms, owner, id)?;
+        // a screen in front of somebody else is changed only while that is still allowed
+        if let Owner::Player(key) = owner
+            && owner != Owner::Player(screen.viewer)
+            && !queue
+                .permissions
+                .key_may(&key, &scripts::show_screens_permission().asked(), now)
+        {
+            return Err(error(
+                ErrorKind::Permission,
+                "you may not show screens to others any more",
+            ));
+        }
         let screen = queue.script_screens.0.get_mut(&id).ok_or_else(closed)?;
-        let (before_template, before_values) = (screen.template.clone(), screen.values.clone());
-        let filled = change(screen).and_then(|()| screen.filled());
-        let sent = filled.and_then(|filled| {
-            let from = queue
-                .forms
-                .get(screen.client, id)
-                .and_then(|open| open.from.clone());
-            queue
-                .forms
-                .update(screen.client, id, filled, from)
-                .map_err(|refused| error(ErrorKind::Value, refused.to_string()))
-        });
+        let before = screen.clone();
+        let sent = change(screen)
+            .and_then(|()| screen.filled())
+            .and_then(|filled| {
+                let from = queue
+                    .forms
+                    .get(screen.client, id)
+                    .and_then(|open| open.from.clone());
+                queue
+                    .forms
+                    .update(screen.client, id, filled, from)
+                    .map_err(|refused| error(ErrorKind::Value, refused.to_string()))
+            });
         match sent {
             Ok(()) => {
-                send_screen(self.runner.world, &queue.forms, screen.client, id);
+                queue.screens_to_send.insert((screen.client, id));
                 Ok(ScriptValue::None)
             }
             Err(why) => {
-                (screen.template, screen.values) = (before_template, before_values);
+                *screen = before;
                 Err(why)
             }
         }
@@ -439,6 +498,7 @@ pub(super) fn press(
         let (owner, bound) = (screen.owner, bound.clone());
         press_of_another(registry, queue, world, tick, (client, id), (owner, bound));
         refresh_lines(registry, queue, world);
+        send_pending(queue, world);
         return;
     }
     // the presser's own function, in their own session, as if they had typed the call
@@ -501,8 +561,12 @@ fn press_of_another(
     };
     // what was so when the screen was shown has to be so still
     let permitted = owner_key.is_none_or(|key| {
-        let permission = scripts::show_screens_permission();
-        queue.permissions.key_may(&key, &permission.asked(), now)
+        [
+            scripts::show_screens_permission(),
+            scripts::run_permission(),
+        ]
+        .iter()
+        .all(|permission| queue.permissions.key_may(&key, &permission.asked(), now))
     });
     let unchanged = (queue.scripts.functions.the_one(&name, serial))
         .is_ok_and(|function| function.owner == owner && function.payload.0 == source);
@@ -524,6 +588,12 @@ fn press_of_another(
     let powers = (queue.permissions.function_powers())
         .of(&name, owner, &source)
         .cloned();
+    // Code that has no mark may be anyone's who could write the function before the screen was shown: it reads nothing as
+    // its owner's own.
+    let marked = powers
+        .as_ref()
+        .is_some_and(|powers| powers.ceiling.is_some());
+    let reads_as = owner_key.filter(|_| marked);
     // every press is in the log of calls, marked or not
     queue.permissions.marked_call(&name, owner, &presser, now);
     let press = Press {
@@ -551,7 +621,7 @@ fn press_of_another(
     };
     let mut running = RunningCode {
         runner: &mut runner,
-        me: owner_key,
+        me: reads_as,
         before: None,
     };
     let failure = match running.run_in_a_new_session(acting, &code, Vec::new()) {
@@ -565,5 +635,37 @@ fn press_of_another(
             let said = format!("the button that runs {name} failed: {failure}");
             world.reply(owner_client, &said);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_too_long_for_the_line_keeps_what_reaches_another_player_and_says_how_much_it_leaves_out()
+     {
+        let mut used: Vec<(bool, String)> = (0..100)
+            .map(|number| (false, format!("/command_{number:03}")))
+            .collect();
+        used.push((true, "/tp on another player".to_owned()));
+        let line = line_of("Alex", true, used);
+        assert!(line.len() <= MAXIMUM_SENDER_LINE, "{}", line.len());
+        assert!(
+            line.starts_with(
+                "From Alex. Its buttons may use: /tp on another player, /command_000, "
+            ),
+            "{line}"
+        );
+        let shown = line.matches("/command_").count();
+        assert!(
+            line.ends_with(&format!(" and {} more", 100 - shown)),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_screen_with_no_buttons_says_only_whose_it_is() {
+        assert_eq!(line_of("Alex", false, Vec::new()), "From Alex.");
     }
 }

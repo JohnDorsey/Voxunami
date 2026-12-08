@@ -344,3 +344,73 @@ fn a_screen_of_somebody_else_cannot_be_changed_by_its_number() {
     );
     assert_eq!(said(&mut rig, &mut root, ">s.is_open()"), ["True"]);
 }
+
+#[test]
+fn what_the_server_holds_of_a_screen_is_bounded() {
+    let (mut rig, mut root, _second) = calling();
+    quietly(&mut rig, &mut root, ">me = get_calling_player()");
+    line(
+        &mut rig,
+        &mut root,
+        ">s = server.screens.show(me, {'type': 'screen'})",
+    );
+    // a value is no longer than a text a screen may show, whether or not the screen shows it
+    assert_eq!(
+        said(
+            &mut rig,
+            &mut root,
+            ">server.screens.show(me, {'type': 'screen'}, values={'a': 'x' * 81})"
+        ),
+        ["ValueError: the value \"a\" is longer than 80 letters"]
+    );
+    assert_eq!(
+        said(
+            &mut rig,
+            &mut root,
+            ">server.screens.show(me, {'type': 'screen'}, values={'v' + str(n): n for n in range(65)})"
+        ),
+        ["ValueError: a screen holds at most 64 values"]
+    );
+    assert_eq!(
+        said(
+            &mut rig,
+            &mut root,
+            ">server.screens.show(me, {'type': 'screen'}, actions={'a' + str(n): print for n in range(65)})"
+        ),
+        ["ValueError: a screen has at most 64 actions"]
+    );
+    // a tree that was refused leaves no name behind that could then be set
+    assert_eq!(
+        said(
+            &mut rig,
+            &mut root,
+            ">s.replace({'type': 'screen', 'title': {'value': 'late'}})"
+        ),
+        ["ValueError: title: there is no value \"late\""]
+    );
+    assert_eq!(
+        said(&mut rig, &mut root, ">s.set(late=1)"),
+        ["ValueError: the screen has no value \"late\""]
+    );
+}
+
+#[test]
+fn a_run_sends_a_screen_once_however_often_it_changes_it_and_changes_only_so_often() {
+    let (mut rig, mut root, _second) = calling();
+    line(
+        &mut rig,
+        &mut root,
+        ">s = server.screens.show(get_calling_player(), {'type': 'screen', 'title': {'value': 'n'}}, values={'n': 0})",
+    );
+    let heard = line(&mut rig, &mut root, ">for n in range(50):\n    s.set(n=n)");
+    assert_eq!(heard.replies, Vec::<String>::new());
+    assert_eq!(heard.shown.len(), 1);
+    assert_eq!(texts(&heard.shown[0]), ["49"]);
+    assert_eq!(heard.shown[0].version, 51);
+    let heard = line(&mut rig, &mut root, ">for n in range(500):\n    s.set(n=n)");
+    assert_eq!(
+        heard.replies,
+        ["line 2: RuntimeError: a run may show and change screens at most 100 times"]
+    );
+    assert_eq!(heard.shown.len(), 1);
+}

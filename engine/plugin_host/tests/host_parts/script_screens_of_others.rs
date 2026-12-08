@@ -134,7 +134,7 @@ fn it_says_whose_it_is_and_what_its_buttons_may_use_and_says_it_again_when_the_m
     let after = heard(&mut second);
     assert_eq!(
         after.shown.last().unwrap().from.as_ref().unwrap().line,
-        "From player. Its buttons may use: /hop, /hop on another player"
+        "From player. Its buttons may use: /hop on another player, /hop"
     );
     // a press on what was shown before the line changed does not count
     let stale = press(&mut rig, &mut second, &shown, "a");
@@ -318,7 +318,7 @@ fn a_button_uses_what_it_was_lent() {
 fn a_button_calls_no_other_function_and_turns_no_text_into_code_and_reads_nothing_of_the_presser() {
     fails_with(
         "server.shared_functions.get_by_name('other')(1)",
-        "PermissionError: a function run by a button calls no other shared function",
+        "PermissionError: a function run by a button calls no other shared function, nor reads any",
     );
     fails_with(
         "eval('1')",
@@ -448,4 +448,65 @@ fn quietly_own(rig: &mut Rig, player: &mut Client) {
         ),
     );
     assert_eq!(shown.shown.len(), 1);
+}
+
+#[test]
+fn a_button_with_no_mark_reads_nothing_of_its_owners_either() {
+    // (it is the code of whoever could write the function before the screen was shown)
+    let [presser, owner] = what_a_button_gets("print(screen.owner.may('hop'))");
+    assert_eq!(presser, ["that button did not work"]);
+    assert!(
+        owner[0].contains("you may not read what another player may do"),
+        "{owner:?}"
+    );
+    fails_with(
+        "_function_all()",
+        "PermissionError: a function run by a button calls no other shared function, nor reads any",
+    );
+}
+
+#[test]
+fn a_right_taken_back_stops_changes_to_screens_that_are_up_and_so_does_the_right_to_run_code() {
+    let (mut rig, mut root, mut second) = hopping();
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/perm grant player_2 engine:script.show_screens_to_others",
+    );
+    function(&mut rig, &mut second, &mut root, "prize", "pass");
+    quietly(
+        &mut rig,
+        &mut second,
+        &format!(
+            ">s = server.screens.show(server.players.get_by_nickname('player'), {BUTTON}, actions={{'a': prize_it}})"
+        ),
+    );
+    let shown = heard(&mut root).shown.remove(0);
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/perm revoke player_2 engine:script.show_screens_to_others",
+    );
+    let changed = line(&mut rig, &mut second, ">s.replace({'type': 'screen'})");
+    assert_eq!(
+        changed.replies,
+        ["PermissionError: you may not show screens to others any more"]
+    );
+    assert!(heard(&mut root).shown.is_empty());
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/perm grant player_2 engine:script.show_screens_to_others",
+    );
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/perm deny player_2 engine:script.run",
+    );
+    let after = press(&mut rig, &mut root, &shown, "a");
+    assert_eq!(after.closed, [shown.id]);
 }

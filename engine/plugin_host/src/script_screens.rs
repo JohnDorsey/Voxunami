@@ -25,8 +25,9 @@ pub(crate) const PRESSED: &str = "_screen_pressed";
 /// Every function the server answers for screens.
 pub(crate) const FUNCTIONS: [&str; 7] = [SHOW, SET, REPLACE, CLOSE, IS_OPEN, ALL, PRESSED];
 
-/// The most values one screen may hold.
-const MAXIMUM_VALUES: usize = 64;
+/// The most values one screen may hold, and the most actions it may be wired for.
+pub(crate) const MAXIMUM_VALUES: usize = 64;
+pub(crate) const MAXIMUM_ACTIONS: usize = 64;
 /// How deep, and of how many things, the data of a screen may be: more than any screen within its limits needs.
 const MAXIMUM_DATA_DEPTH: usize = 24;
 const MAXIMUM_DATA_THINGS: usize = 5000;
@@ -53,8 +54,15 @@ pub(crate) enum Bound {
     },
 }
 
+fn too_many_values() -> ScriptError {
+    wrong(
+        ErrorKind::Value,
+        format!("a screen holds at most {MAXIMUM_VALUES} values"),
+    )
+}
+
 /// A screen a script has up.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ScriptScreen {
     pub(crate) owner: Owner,
     pub(crate) client: ClientId,
@@ -75,11 +83,14 @@ impl ScriptScreen {
         values: BTreeMap<String, Value>,
         actions: BTreeMap<String, Bound>,
     ) -> Result<Self, ScriptError> {
-        let named = template
+        let named: BTreeSet<String> = template
             .wanted_values()
             .into_iter()
             .chain(values.keys().cloned())
             .collect();
+        if named.len() > MAXIMUM_VALUES {
+            return Err(too_many_values());
+        }
         let screen = Self {
             owner,
             client,
@@ -134,9 +145,13 @@ impl ScriptScreen {
     }
 
     /// Takes a new tree, which may ask for values of its own.
-    pub(crate) fn replace(&mut self, template: Screen) {
+    pub(crate) fn replace(&mut self, template: Screen) -> Result<(), ScriptError> {
         self.named.extend(template.wanted_values());
+        if self.named.len() > MAXIMUM_VALUES {
+            return Err(too_many_values());
+        }
         self.template = template;
+        Ok(())
     }
 }
 
@@ -233,10 +248,7 @@ pub(crate) fn values(value: &KeptValue) -> Result<BTreeMap<String, Value>, Scrip
         ));
     };
     if entries.len() > MAXIMUM_VALUES {
-        return Err(wrong(
-            ErrorKind::Value,
-            format!("a screen holds at most {MAXIMUM_VALUES} values"),
-        ));
+        return Err(too_many_values());
     }
     entries
         .iter()
@@ -251,6 +263,15 @@ pub(crate) fn values(value: &KeptValue) -> Result<BTreeMap<String, Value>, Scrip
                 ));
             }
             let value = match value {
+                KeptValue::Text(text) if text.chars().count() > ui::MAXIMUM_TEXT_CHARACTERS => {
+                    return Err(wrong(
+                        ErrorKind::Value,
+                        format!(
+                            "the value {name:?} is longer than {} letters",
+                            ui::MAXIMUM_TEXT_CHARACTERS
+                        ),
+                    ));
+                }
                 KeptValue::Text(text) => Value::Text(text.clone()),
                 KeptValue::Integer(number) => Value::Integer(*number),
                 KeptValue::Float(bits) => Value::Float(f64::from_bits(*bits)),

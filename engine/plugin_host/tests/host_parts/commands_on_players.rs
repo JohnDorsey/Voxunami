@@ -383,3 +383,36 @@ fn help_says_which_commands_can_name_a_player() {
         "not said to one who may not"
     );
 }
+
+#[test]
+fn everything_below_a_command_in_a_mark_does_not_reach_another_player() {
+    let (mut rig, mut root, mut second) = hopping();
+    share(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "send",
+        "def send():\n    r = commands.level.go('moon', player=server.players.get_by_nickname('player'))\n    return r.message",
+    );
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/shared_function mark send level.go level.*",
+    );
+    command(
+        &mut rig,
+        &mut root,
+        &mut second,
+        "/shared_function grant player_2 call_as_owner send",
+    );
+    assert_eq!(
+        one(
+            &mut rig,
+            &mut second,
+            &mut root,
+            "/shared_function call send"
+        ),
+        "you may not use /level go on another player: the mark of send does not cover it"
+    );
+}

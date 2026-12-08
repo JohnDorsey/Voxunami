@@ -1423,6 +1423,7 @@ fn run_line(
     let evaluated = line_language::evaluate(&line, &mut runner);
     // (a line may have changed a mark, which the line under another player's screen says)
     screens::refresh_lines(runner.registry, runner.queue, runner.world);
+    screens::send_pending(runner.queue, runner.world);
     let value = evaluated.map_err(|failure| failure.to_string())?;
     if sigil == Sigil::Code
         && let Some(shown) = runner.shown.take()

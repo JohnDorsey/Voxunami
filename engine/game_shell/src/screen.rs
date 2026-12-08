@@ -95,30 +95,6 @@ impl ShownForm {
     pub fn waits(&self) -> bool {
         self.from.is_some() && self.ui.modal && !self.opened
     }
-
-    /// What is drawn: the screen, and for another player's the line that says whose it is, around it and under it, where
-    /// the screen cannot cover or imitate it.
-    fn drawn(&self) -> Ui {
-        let Some(sender) = &self.from else {
-            return self.ui.clone();
-        };
-        Ui {
-            modal: self.ui.modal,
-            anchor: self.ui.anchor,
-            root: Panel {
-                title: None,
-                color: SENDER_COLOR,
-                direction: Direction::Column,
-                children: vec![
-                    Node::Panel(self.ui.root.clone()),
-                    Node::Label {
-                        text: sender.line.clone(),
-                        color: REPLY_TEXT,
-                    },
-                ],
-            },
-        }
-    }
 }
 
 /// The text the window supplies for what it knows and the session does not.
@@ -141,8 +117,6 @@ pub enum Source {
     Reply,
     Typing,
     Form(FormId),
-    /// The line that says another player's screen waits to be opened.
-    Waiting,
     Question(PromptId),
 }
 
@@ -164,6 +138,9 @@ pub enum ScreenAction {
 pub struct Screen {
     pub uis: Vec<Ui>,
     pub sources: Vec<Source>,
+    /// What is said about other players' screens: whose each one that is drawn is, and that one waits. It is at the top of
+    /// the window and drawn over everything in `uis`, so that no screen can cover it, move it off or pass for it.
+    pub banner: Vec<Ui>,
     /// For each form drawn, its edition and what its buttons ask for.
     forms: BTreeMap<FormId, (u32, BTreeMap<u32, String>)>,
 }
@@ -265,6 +242,13 @@ pub fn build(
     for (index, overlay) in overlays.iter().enumerate() {
         add(Source::Overlay(index), overlay.clone());
     }
+    // (another player's screen that takes no input is under what the player types and is told)
+    for form in forms
+        .iter()
+        .filter(|form| form.from.is_some() && !form.ui.modal)
+    {
+        add(Source::Form(form.id), form.ui.clone());
+    }
     // The command line sits closest to the bottom edge and the reply stacks above it.
     if let Some(typing) = &text.typing {
         add(
@@ -288,33 +272,11 @@ pub fn build(
             ),
         );
     }
-    let mut waiting = forms.iter().filter(|form| form.waits());
-    if let Some(first) = waiting.next()
-        && let Some(sender) = &first.from
-    {
-        let more = match waiting.count() {
-            0 => String::new(),
-            count => format!(" ({count} more)"),
-        };
-        add(
-            Source::Waiting,
-            lines(
-                Anchor::Top,
-                SENDER_COLOR,
-                REPLY_TEXT,
-                &[format!(
-                    "{} has a screen for you: press {OPEN_WAITING_SCREEN}{more}",
-                    sender.name
-                )],
-            ),
-        );
-    }
     for modal in [false, true] {
-        for form in forms
-            .iter()
-            .filter(|form| form.ui.modal == modal && !form.waits())
-        {
-            add(Source::Form(form.id), form.drawn());
+        for form in forms.iter().filter(|form| {
+            form.ui.modal == modal && !form.waits() && (form.from.is_none() || modal)
+        }) {
+            add(Source::Form(form.id), form.ui.clone());
         }
     }
     if let Some(oldest) = questions.first() {
@@ -322,6 +284,28 @@ pub fn build(
             Source::Question(PromptId::new(oldest.id.get())),
             question_ui(oldest, questions.len()),
         );
+    }
+    let mut said: Vec<String> = forms
+        .iter()
+        .filter(|form| !form.waits())
+        .filter_map(|form| form.from.as_ref())
+        .map(|sender| sender.line.clone())
+        .collect();
+    let mut waiting = forms.iter().filter(|form| form.waits());
+    if let Some(sender) = waiting.next().and_then(|first| first.from.as_ref()) {
+        let more = match waiting.count() {
+            0 => String::new(),
+            count => format!(" ({count} more)"),
+        };
+        said.push(format!(
+            "{} has a screen for you: press {OPEN_WAITING_SCREEN}{more}",
+            sender.name
+        ));
+    }
+    if !said.is_empty() {
+        screen
+            .banner
+            .push(lines(Anchor::Top, SENDER_COLOR, REPLY_TEXT, &said));
     }
     screen
 }
@@ -349,6 +333,50 @@ impl Screen {
             }
             _ => None,
         }
+    }
+
+    /// Lays the screen out for a window of `size` pixels, with the banner on top of everything and a button it hides not
+    /// there to be clicked. `taken` is what else is on the window already (the script box).
+    pub fn layout(
+        &self,
+        size: (i32, i32),
+        scale: i32,
+        focus: Option<u32>,
+        taken: &[(Anchor, ui::Rect)],
+    ) -> Layout {
+        let banner = ui::layout(&self.banner, size, scale, None);
+        let areas: Vec<ui::Rect> = banner
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                ui::Draw::Rect { area, .. } => Some(*area),
+                ui::Draw::Text { .. } => None,
+            })
+            .collect();
+        let mut taken = taken.to_vec();
+        if let Some(bottom) = areas.iter().map(|area| area.y + area.height).max() {
+            let area = ui::Rect {
+                x: 0,
+                y: 0,
+                width: size.0,
+                height: bottom,
+            };
+            taken.extend(
+                [Anchor::TopLeft, Anchor::Top, Anchor::TopRight].map(|anchor| (anchor, area)),
+            );
+        }
+        let mut laid = ui::layout_beside(&self.uis, size, scale, focus, &taken);
+        laid.buttons.retain(|button| {
+            let button = button.area;
+            !areas.iter().any(|area| {
+                button.x < area.x + area.width
+                    && area.x < button.x + button.width
+                    && button.y < area.y + area.height
+                    && area.y < button.y + button.height
+            })
+        });
+        laid.draws.extend(banner.draws);
+        laid
     }
 
     /// Leaves out the interfaces whose source `keep` does not want.
@@ -899,6 +927,18 @@ mod tests {
         }
     }
 
+    fn banner_lines(screen: &Screen) -> Vec<String> {
+        screen
+            .banner
+            .iter()
+            .flat_map(|ui| &ui.root.children)
+            .map(|node| match node {
+                Node::Label { text, .. } => text.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
     fn black(_: &NamespacedId) -> Color {
         Color::BLACK
     }
@@ -913,22 +953,22 @@ mod tests {
             &[],
             &ScreenText::default(),
         );
-        assert_eq!(screen.sources, [Source::Waiting]);
+        assert_eq!(screen.sources, []);
         assert_eq!(screen.modal(), None, "it takes no key and no click");
-        assert!(matches!(
-            &screen.uis[0].root.children[0],
-            Node::Label { text, .. } if text == "Alex has a screen for you: press O"
-        ));
+        assert_eq!(
+            banner_lines(&screen),
+            ["Alex has a screen for you: press O"]
+        );
         assert_eq!(screen.key(&mut None, ScreenKey::Number(1)), None);
         let two = [
             form.clone(),
             ShownForm::new(show(2, 1, &["x"], Some("Sam")), &black),
         ];
         let screen = build(&[], &two, &[], &ScreenText::default());
-        assert!(matches!(
-            &screen.uis[0].root.children[0],
-            Node::Label { text, .. } if text == "Alex has a screen for you: press O (1 more)"
-        ));
+        assert_eq!(
+            banner_lines(&screen),
+            ["Alex has a screen for you: press O (1 more)"]
+        );
         form.opened = true;
         let screen = build(
             &[],
@@ -938,13 +978,12 @@ mod tests {
         );
         assert_eq!(screen.sources, [Source::Form(FormId::new(1))]);
         assert_eq!(screen.modal(), Some(0));
-        // the screen, and under it and outside it whose it is
-        let root = &screen.uis[0].root;
-        assert!(matches!(&root.children[0], Node::Panel(inner) if *inner == form.ui.root));
-        assert!(matches!(
-            &root.children[1],
-            Node::Label { text, .. } if text == "From Alex. Its buttons may use: nothing"
-        ));
+        // the screen as it is, and whose it is outside it
+        assert_eq!(screen.uis[0], form.ui);
+        assert_eq!(
+            banner_lines(&screen),
+            ["From Alex. Its buttons may use: nothing"]
+        );
         assert_eq!(
             screen.key(&mut None, ScreenKey::Number(1)),
             Some(ScreenAction::Form {
@@ -1011,5 +1050,64 @@ mod tests {
             &ScreenText::default(),
         );
         assert_eq!(screen.key(&mut focus, ScreenKey::Activate), None);
+    }
+
+    #[test]
+    fn however_tall_another_players_screen_is_whose_it_is_stays_in_sight_over_it() {
+        let mut message = show(1, 1, &["go"], Some("Alex"));
+        for _ in 0..40 {
+            message
+                .screen
+                .root
+                .children
+                .push(ui::PartKind::Space(64).into());
+        }
+        for place in ui::Place::ALL {
+            message.screen.place = place;
+            let mut form = ShownForm::new(message.clone(), &black);
+            form.opened = true;
+            let screen = build(
+                &[],
+                std::slice::from_ref(&form),
+                &[],
+                &ScreenText::default(),
+            );
+            let laid = screen.layout((320, 180), 1, None, &[]);
+            let line = laid
+                .draws
+                .iter()
+                .rposition(
+                    |draw| matches!(draw, Draw::Text { text, .. } if text.starts_with("From")),
+                )
+                .expect("the line is drawn");
+            let Draw::Text { x, y, .. } = &laid.draws[line] else {
+                unreachable!()
+            };
+            assert!(
+                (0..320).contains(x) && (0..180).contains(y),
+                "{place:?} {x} {y}"
+            );
+            assert!(
+                laid.draws[line..]
+                    .iter()
+                    .all(|draw| !matches!(draw, Draw::Text { text, .. } if text == "go")),
+                "{place:?}: nothing of the screen is drawn after the line"
+            );
+        }
+    }
+
+    #[test]
+    fn another_players_readout_is_under_what_the_player_types() {
+        let readout = ShownForm::new(show(1, 1, &[], Some("Alex")), &black);
+        let screen = build(
+            &[],
+            std::slice::from_ref(&readout),
+            &[],
+            &text(&[], Some("/screen dismiss"), None),
+        );
+        assert_eq!(
+            screen.sources,
+            [Source::Form(FormId::new(1)), Source::Typing]
+        );
     }
 }

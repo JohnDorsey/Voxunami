@@ -491,6 +491,12 @@ impl CommandSpec {
             self.prefix, self.name
         );
         assert!(
+            child.name != OTHERS,
+            "{}{}: no subcommand is called {OTHERS}, which permissions use for doing a command to another player",
+            self.prefix,
+            self.name
+        );
+        assert!(
             is_clean_name(child.name),
             "{}{}: the subcommand {:?} is not a lowercase identifier",
             self.prefix,

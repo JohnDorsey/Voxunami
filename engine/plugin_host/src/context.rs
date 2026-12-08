@@ -34,6 +34,9 @@ pub(crate) struct Queue {
     pub forms: crate::forms::Forms,
     /// What the screens scripts have up are made of.
     pub script_screens: crate::script_screens::ScriptScreens,
+    /// The screens that code has shown or changed and that have not been sent since: they go when the code has run, once
+    /// each, however often it changed them.
+    pub screens_to_send: std::collections::BTreeSet<(ClientId, crate::forms::FormId)>,
     /// Who is root and who is an op.
     pub permissions: crate::permission::Permissions,
     /// The code players and the console run: their sessions, and the interpreter.

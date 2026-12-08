@@ -1,6 +1,6 @@
 # Phase 30: a user interface the server can describe
 
-Status: built (30a to 30f); the owner took all six defaults of section 6. What changed from the design below while building:
+Status: built (30a to 30f); the owner took all six defaults of section 6. **Since 2026-12-08 what the server sends is a `ui::Screen`** (`screens-spec.md`): `show_ui` takes one, a press names an action and not a number, and a screen with a button takes input of itself. The tree described below is what a client lays out. What changed from the design below while building:
 - **No protocol version bump.** The three messages (`engine:ui_show`, `engine:ui_close`, and from the client `engine:ui_response`) are game messages
   like the prompt's, so the wire format of the protocol did not change.
 - Server side: `Context::show_ui`, `update_ui` and `close_ui` (a form keeps its number when updated), and the event `UiResponded { client, form, action }`

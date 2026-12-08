@@ -135,6 +135,14 @@ pub(super) struct Spent {
     pub(super) commands_called: u32,
     functions_called: u32,
     function_steps: u64,
+    pub(super) screen_changes: u32,
+}
+
+fn not_from_a_button() -> ScriptError {
+    ScriptError::new(
+        ErrorKind::Permission,
+        "a function run by a button calls no other shared function, nor reads any",
+    )
 }
 
 /// A function cannot make, change or delete shared functions.
@@ -168,6 +176,9 @@ impl RunningCode<'_, '_> {
         &mut self,
         call: &ScriptCall,
     ) -> Result<ScriptValue, ScriptError> {
+        if self.runner.caller.pressed().is_some() {
+            return Err(not_from_a_button());
+        }
         let now = self.runner.world.world_tick();
         let asker =
             crate::shared_command::asker(&self.runner.queue.permissions, &self.runner.caller.actor);
@@ -445,10 +456,7 @@ impl RunningCode<'_, '_> {
             .map_err(refused)?;
         let (owner, source) = (function.owner, function.payload.0.clone());
         if self.runner.caller.pressed().is_some() {
-            return Err(ScriptError::new(
-                ErrorKind::Permission,
-                "a function run by a button calls no other shared function",
-            ));
+            return Err(not_from_a_button());
         }
         // a function hands what it runs with to no stranger's code (F9)
         if let Some(running) = self.runner.caller.acting.last()

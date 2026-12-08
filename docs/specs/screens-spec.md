@@ -1,6 +1,6 @@
 # Screens that scripts and packs write: a specification
 
-**Status: approved by the owner 2026-12-08, with the safer rule for buttons (5.2); being built (section 8).** It is the first phase of the proposal in `docs/history/interface-survey.md` ("scripts reach the screen"). The owner approved the names (section 9).
+**Status: approved by the owner 2026-12-08, with the safer rule for buttons (5.2); built the same day (section 11).** It is the first phase of the proposal in `docs/history/interface-survey.md` ("scripts reach the screen"). The owner approved the names (section 9).
 
 ## 1. What is decided
 
@@ -61,7 +61,7 @@ Every part is a dictionary with a `type`. Any part may have a `name` (letters, d
 - On a screen: `set(**values)`, `replace(tree)`, `close()`, `is_open()`, `viewer`, `owner`. `replace` keeps the values and the actions: **what a screen's buttons can reach is fixed by `show`**, so a menu of several pages wires all of its actions at the start.
 - `server.screens.get_all()`: the screens you have up, to anyone.
 - **A shared function has no `server.screens` in phase 1**: it runs in a session that is gone when it returns, and run for another player it could rewrite their screens. The one exception is the screen a press hands it (5.2).
-- A screen is gone when it is closed, put away with Escape, or when its viewer or its owner leaves. Using one that is gone is `LookupError: that screen is closed`. Nothing about screens is saved.
+- A screen is gone when it is closed, put away with Escape, or when its viewer or its owner leaves. `set` or `replace` on one that is gone is `LookupError: that screen is closed`; `close` is then quiet. Nothing about screens is saved.
 
 **Changes resend the whole screen in phase 1**, and the keyboard's place is kept by the button's action. The survey proposed sending only differences; that matters once there is typing and scrolling to keep (phase 3), and it changes the protocol, not the format anybody writes. Names are in the format from the start for it. **[my choice]**
 
@@ -93,7 +93,7 @@ Each action must be **a shared function of yours** (`server.shared_functions`), 
 
 A travel menu is then: `/shared_function mark go_up tp tp.others`. What the function prints, the presser sees. The presser needs no grant to press: opening the screen and pressing is the consent.
 
-**Under the screen the client writes whose it is and what its buttons may use** (`From Alex. Its buttons may use: /tp, /tp on another player`), outside the tree, where the screen cannot cover or imitate it. A change of a mark resends it.
+**Under the screen the client writes whose it is and what its buttons may use** (`From Alex. Its buttons may use: /tp, /tp on another player`), outside the tree, where the screen cannot cover or imitate it (as built: at the top of the window, section 11). A change of a mark resends it.
 
 ## 6. Other people's screens
 
@@ -138,3 +138,22 @@ Choices of mine to overrule if wanted: other players' screens wait to be opened;
 - Read in the code: today's forms, their messages and limits; that an unmarked function's checks fall back to its caller (`plugin_host/src/host.rs`, `Caller::check`); that a caller's grants are tried before a loan (`plugin_host/src/script_sharing.rs`, `doing_as`); that number keys, Space and Enter press buttons (`game_shell/src/windowed.rs`).
 - A second reader went through a first draft against the code and found the gaps that sections 4, 5 and 6 now close.
 - **Not checked:** what a press costs in a tick; that the pictures stay unchanged under style names.
+
+## 11. As built (2026-12-08)
+
+All five steps of section 8, after commands learned to name a player. Where it differs from what is above:
+
+- **Two trees, not one.** `ui::Screen` is the format (names, looks, block identifiers, actions, values) and is what is sent. `ui::Ui`, the tree there was before, stays as what a client lays out, made by `Screen::drawn`. So the client's own panels and Cave's hotbar and inventory were **not** moved (section 7 said they would be); they move when packs can replace them (phase 2).
+- **The protocol is version 20.** 16 to 19 are in use on another branch.
+- **The key that opens a waiting screen is O.** `[my choice]`
+- **A press on another's screen fails to the presser only as `that button did not work`;** why is told to the screen's owner. What the function prints, the presser sees. What a command does to the presser is not echoed to the owner.
+- **A changed function, or the owner's lost right to show screens, closes the screen** at the next press.
+- **Whose a screen is stands at the top of the window, not under the screen:** a second reader showed that a tall or wide screen pushed a line under it off the window, and could then show a false one. It is drawn over everything of the screen, and a button it hides cannot be clicked. What reaches another player is listed first; a list too long says how many it leaves out.
+- **That line** is looked at again after every line anyone types, so a mark changed that way is said at once.
+- **Bounds** (also from the second reader): a screen holds at most 64 values of 80 letters and 64 actions; a run shows and changes screens at most 100 times, and each screen is sent once, when the run is over.
+- **A button's function with no mark reads nothing as its owner's own,** since somebody given `write` may have changed it before the screen was shown; and it reads no shared function.
+- **The right to show screens and the right to run code** are looked at again at each press, and the first at each change of a screen that is up.
+- **Only the game's own screens** (Rust plugins) are heard as `UiResponded`, and the limit of one press in 5 ticks is for scripts' screens only.
+- **`/help` and `/perm` work** in a button's function as anywhere; `/help` needs no permission, and only the owner reads what it says.
+
+**Checked.** Tests through a real server for each thing section 8 says a press must not do. Each safeguard was then broken on purpose (eight ways) and a test failed for each. **Not checked:** nothing was tried in a window, so how a screen looks, the line under it and the O key are as the code reads; what a press costs in a tick (each press on another's screen starts an interpreter, as a shared function call does); Linux.
