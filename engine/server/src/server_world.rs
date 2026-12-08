@@ -20,7 +20,7 @@ use world_storage::{
 
 use crate::GridView;
 use crate::generated_cache::GeneratedBrickCache;
-use crate::prefetch::Prefetcher;
+use crate::prefetch::{Job, Prefetcher, make_together};
 use crate::rail_settings::RailSettings;
 use crate::ship_settings::ShipSettings;
 use crate::structure_change::{StructureChange, VoxelsCarried};
@@ -191,6 +191,9 @@ fn pick_carrier(
     }
     best.map(|(_, id)| id)
 }
+
+/// The most bricks [`ServerWorld::make_bricks_together`] makes in one call: a quarter of what is remembered.
+pub const MOST_BRICKS_MADE_TOGETHER: usize = 64;
 
 /// The world as game logic sees it during a tick: the terrain and edits of every level, and the way to
 /// change them and to talk to clients. Everything done here is replicated to the clients that watch it.
@@ -919,6 +922,87 @@ impl ServerWorld {
                 continue;
             };
             prefetcher.ask((grid, coordinate), generator, &layout);
+        }
+    }
+
+    /// Makes, on several threads at once, those of these bricks of a grid's terrain (a level's root grid, or a ship with terrain) that are neither stored nor remembered,
+    /// and remembers them, for a caller that is about to read them all: a read of a brick that is not remembered runs the generator there and then, one brick after
+    /// another (6 to 9 ms each). What is read is the same either way, and the bricks count in [`ServerWorld::bricks_generated`] as if read. Only the first
+    /// [`MOST_BRICKS_MADE_TOGETHER`] are taken, for the cache holds no more than a few times as many: give them in the order they are read in, a part at a time.
+    pub fn make_bricks_together(&mut self, grid: GridId, bricks: &[BrickCoordinate]) {
+        self.take_prefetched();
+        let wanted = &bricks[..bricks.len().min(MOST_BRICKS_MADE_TOGETHER)];
+        let mut asked = BTreeSet::new();
+        let mut jobs = Vec::new();
+        if let Some(level) = grid.root_level() {
+            let Some(data) = self.data.level_mut(level) else {
+                return;
+            };
+            let layout = Arc::clone(data.overrides.layout());
+            for &coordinate in wanted {
+                if data.overrides.brick(coordinate).is_some()
+                    || self.generated.borrow().get((grid, coordinate)).is_some()
+                    || !asked.insert(coordinate)
+                {
+                    continue;
+                }
+                let generator = data.terrain.assign_unassigned(coordinate);
+                if let Some(generator) = data
+                    .terrain
+                    .generators()
+                    .entry(generator)
+                    .and_then(|entry| entry.content())
+                {
+                    jobs.push(Job {
+                        key: (grid, coordinate),
+                        generator: Arc::clone(generator),
+                        layout: Arc::clone(&layout),
+                    });
+                }
+            }
+        } else {
+            let Some(ship) = self.data.grids().get(grid) else {
+                return;
+            };
+            let Some(terrain) = ship.terrain else {
+                return;
+            };
+            let Some(generator) = self
+                .data
+                .main()
+                .terrain
+                .generators()
+                .entry(terrain.generator)
+                .and_then(|entry| entry.content())
+            else {
+                return;
+            };
+            let layout = Arc::clone(ship.voxels.layout());
+            for &coordinate in wanted {
+                if !terrain.extent.contains(coordinate)
+                    || ship.voxels.brick(coordinate).is_some()
+                    || self.generated.borrow().get((grid, coordinate)).is_some()
+                    || !asked.insert(coordinate)
+                {
+                    continue;
+                }
+                jobs.push(Job {
+                    key: (grid, coordinate),
+                    generator: Arc::clone(generator),
+                    layout: Arc::clone(&layout),
+                });
+            }
+        }
+        // (One brick is made where it is read.)
+        if jobs.len() < 2 {
+            return;
+        }
+        let made = make_together(&jobs);
+        self.generations
+            .set(self.generations.get() + made.len() as u64);
+        let mut cache = self.generated.borrow_mut();
+        for (key, brick) in made {
+            cache.insert(key, Arc::new(brick));
         }
     }
 

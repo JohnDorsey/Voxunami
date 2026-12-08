@@ -1,7 +1,9 @@
-//! A worker thread that makes the bricks of planets before they are read, so that a tick does not wait for the generator (a brick of ground costs 6 to 9 ms).
+//! A worker thread that makes the bricks of planets before they are read, so that a tick does not wait for the generator (a brick of ground costs 6 to 9 ms); and, for
+//! the bricks a tick cannot go on without, many threads at once ([`make_together`]).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use terrain::TerrainGenerator;
@@ -9,10 +11,54 @@ use voxel_grid::{Brick, GridLayout};
 
 use crate::generated_cache::BrickKey;
 
-struct Job {
-    key: BrickKey,
-    generator: Arc<dyn TerrainGenerator>,
-    layout: Arc<GridLayout>,
+/// One brick to be made.
+pub(crate) struct Job {
+    pub(crate) key: BrickKey,
+    pub(crate) generator: Arc<dyn TerrainGenerator>,
+    pub(crate) layout: Arc<GridLayout>,
+}
+
+impl Job {
+    fn make(&self) -> Brick {
+        self.generator.generate_brick(&self.layout, self.key.1)
+    }
+}
+
+/// Makes these bricks on several threads at once and returns them, in the order they were asked for, when all are made. All the machine's threads but two, which are
+/// left to who draws and who waits, and at least two. How many there are changes how long it takes and nothing else: a generator makes the same brick on any thread.
+pub(crate) fn make_together(jobs: &[Job]) -> Vec<(BrickKey, Brick)> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .saturating_sub(2)
+        .max(2)
+        .min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut made = Vec::new();
+        loop {
+            let place = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(place) else {
+                return made;
+            };
+            made.push((place, job.key, job.make()));
+        }
+    };
+    let mut made = std::thread::scope(|scope| {
+        // (This thread is one of them.)
+        let others: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        let mut made = work();
+        for other in others {
+            match other.join() {
+                Ok(more) => made.extend(more),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        made
+    });
+    made.sort_by_key(|(place, ..)| *place);
+    made.into_iter()
+        .map(|(_, key, brick)| (key, brick))
+        .collect()
 }
 
 struct Worker {
@@ -55,7 +101,7 @@ impl Prefetcher {
                 .name("brick prefetch".to_owned())
                 .spawn(move || {
                     while let Ok(job) = wanted.recv() {
-                        let brick = job.generator.generate_brick(&job.layout, job.key.1);
+                        let brick = job.make();
                         if sender.send((job.key, brick)).is_err() {
                             break;
                         }
@@ -89,6 +135,7 @@ impl Prefetcher {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     use voxel_grid::test_support::StandardTestLayout;
@@ -115,6 +162,53 @@ mod tests {
             assert!(Instant::now() < deadline, "the worker did not finish");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Makes a brick only when another is being made as well (or fails after 20 seconds), so that two that are made one after the other cannot both be.
+    #[derive(Debug, Default)]
+    struct InPairs {
+        begun: Mutex<usize>,
+        another: Condvar,
+    }
+
+    impl TerrainGenerator for InPairs {
+        fn generate_brick(&self, layout: &GridLayout, _: BrickCoordinate) -> Brick {
+            let mut begun = self.begun.lock().unwrap();
+            *begun += 1;
+            self.another.notify_all();
+            let (begun, waited) = self
+                .another
+                .wait_timeout_while(begun, Duration::from_secs(20), |begun| *begun < 2)
+                .unwrap();
+            drop(begun);
+            assert!(!waited.timed_out(), "no other brick was being made");
+            Brick::new(layout)
+        }
+    }
+
+    #[test]
+    fn bricks_made_together_are_made_at_the_same_time_and_come_back_in_the_order_asked() {
+        let layout = StandardTestLayout::default().layout;
+        let generator: Arc<dyn TerrainGenerator> = Arc::new(InPairs::default());
+        let keys: Vec<BrickKey> = (0..40)
+            .map(|x| {
+                (
+                    GridId::new(GridId::FIRST_ALLOCATED),
+                    BrickCoordinate::new(x, 0, 0),
+                )
+            })
+            .collect();
+        let jobs: Vec<Job> = keys
+            .iter()
+            .map(|&key| Job {
+                key,
+                generator: Arc::clone(&generator),
+                layout: Arc::clone(&layout),
+            })
+            .collect();
+        let made = make_together(&jobs);
+        assert_eq!(made.iter().map(|(key, _)| *key).collect::<Vec<_>>(), keys);
+        assert!(make_together(&[]).is_empty());
     }
 
     #[test]

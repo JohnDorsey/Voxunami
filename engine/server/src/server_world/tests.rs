@@ -3147,3 +3147,55 @@ fn a_brick_of_a_ship_holds_what_reading_its_voxels_gives_stored_made_or_neither(
         Err(AccessError::NoSuchGrid(_))
     ));
 }
+
+#[test]
+fn bricks_made_together_are_made_once_each_and_read_without_making_them_again() {
+    let (mut world, planet, block, calls) = world_with_a_planet();
+    let bricks: Vec<BrickCoordinate> = (-2..2).map(|x| BrickCoordinate::new(x, 0, 0)).collect();
+    // One is stored (built on), one is asked for twice and one is past the extent.
+    world
+        .grid(planet)
+        .unwrap()
+        .set(block, VoxelCoordinate::new(40, 20, 3), 1)
+        .unwrap();
+    let made_for_the_edit = calls.load(Ordering::Relaxed);
+    let mut asked = bricks.clone();
+    asked.push(bricks[0]);
+    asked.push(BrickCoordinate::new(50, 0, 0));
+    world.make_bricks_together(planet, &asked);
+    assert_eq!(
+        calls.load(Ordering::Relaxed) - made_for_the_edit,
+        3,
+        "all but the stored one, each once"
+    );
+    assert_eq!(
+        world.bricks_generated(),
+        calls.load(Ordering::Relaxed) as u64
+    );
+    // Read: nothing more is made, and the voxels are what a world that made them where it read them has.
+    let (mut plain, plain_planet, plain_block, _) = world_with_a_planet();
+    for x in [-60, -20, 5, 40] {
+        let at = VoxelCoordinate::new(x, 2, 3);
+        assert_eq!(
+            world.grid(planet).unwrap().get(block, at).unwrap(),
+            plain
+                .grid(plain_planet)
+                .unwrap()
+                .get(plain_block, at)
+                .unwrap(),
+            "{x}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed) - made_for_the_edit, 3);
+    // The same for the terrain of a level.
+    let before = calls.load(Ordering::Relaxed);
+    let level = GridId::root(LevelIndex::MAIN);
+    world.make_bricks_together(level, &bricks);
+    assert_eq!(calls.load(Ordering::Relaxed) - before, 4);
+    world.make_bricks_together(level, &bricks);
+    for x in [-60, -20, 5, 40] {
+        let at = VoxelCoordinate::new(x, 2, 3);
+        world.grid(level).unwrap().get(block, at).unwrap();
+    }
+    assert_eq!(calls.load(Ordering::Relaxed) - before, 4);
+}

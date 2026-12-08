@@ -17,6 +17,7 @@ mod first_touch;
 mod ghost_support;
 mod sleeping;
 mod surfaces;
+mod voxel_cast;
 
 use couplings::Coupling;
 pub use couplings::{CouplingError, CouplingId, CouplingOptions, PivotPair, SolverDials};

@@ -2497,9 +2497,22 @@ impl Bodies {
                         }
                     }
                 }
-                for brick in to_make {
-                    made_this_tick +=
-                        u64::from(self.make_ground_brick(world, key, level_index, ground, brick));
+                // (The generator makes the bricks that need it on several threads at once, a part at a time so that none is forgotten before it is used.)
+                let ground_grid = match ground {
+                    Ground::Level => GridId::root(level_index),
+                    Ground::Planet(id) => id,
+                };
+                for part in to_make.chunks(server::MOST_BRICKS_MADE_TOGETHER) {
+                    world.make_bricks_together(ground_grid, part);
+                    for &brick in part {
+                        made_this_tick += u64::from(self.make_ground_brick(
+                            world,
+                            key,
+                            level_index,
+                            ground,
+                            brick,
+                        ));
+                    }
                 }
                 // The terrain that the ships being made need: the bricks that cost something to make, a few a tick (those with nothing in them, or all of one block, are made
                 // at once), in order of coordinate.
@@ -2509,8 +2522,13 @@ impl Bodies {
                     .copied()
                     .filter(|brick| !self.has_ground_brick(key, ground, *brick))
                     .collect();
+                let missing: Vec<BrickCoordinate> = missing.into_iter().collect();
                 let mut costly_left = SETTLING_TERRAIN_BRICKS_PER_TICK;
-                for brick in missing {
+                for (place, &brick) in missing.iter().enumerate() {
+                    // (Whether a brick costs anything is a question its generator answers, so all are made for it.)
+                    if place % server::MOST_BRICKS_MADE_TOGETHER == 0 {
+                        world.make_bricks_together(ground_grid, &missing[place..]);
+                    }
                     if self.ground_brick_costs(world, level_index, ground, brick) {
                         if costly_left == 0 {
                             continue;

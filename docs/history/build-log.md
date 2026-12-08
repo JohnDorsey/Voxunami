@@ -3000,6 +3000,11 @@ Owner: "make it rare for materials to have a rebound above 10%, yet still possib
 
 No code in the repository changed. The measurements and the rule they point to are in `docs/decisions/players-and-ships.md`, "Probed, not built: what a hit gives the contacts"; so is a bug they found (a ship sliding on level terrain hit brick seams), fixed the next day (below).
 
+## What a crashing ship costs, and two cuts of it (2026-12-08, branch `graphics-world-painting`)
+
+Ground bricks of a tick are generated on many threads at once; the touch of two voxel shapes is cast from the voxels that can reach; the graze check of the seam fix asks overlap first. Measurements and what is left: `docs/ship-terrain-cost.md`.
+A first form of the overlap question, used alone, failed the tilted landing of `settled_hit.rs`. **Correction to the entry below:** the seam catch is far rarer, not gone (`docs/decisions/players-and-ships.md`).
+
 ## A sliding ship no longer hits the seams of level terrain (2026-12-08, branch `graphics-world-painting`)
 
 The cut at a first touch is not made at a graze of level terrain (`first_touch.rs`; what and why in `docs/decisions/players-and-ships.md`). The first form of the check failed an older test (`settled_hit.rs`): a cast of voxel shapes that starts within 1e-15 of a surface can find nothing, so a square landing was taken for a graze; the shifted casts now start half a step earlier on the way. The second form asked it of two bodies as well and failed the chain tests of `group_on_a_rail.rs`. The same blindness is in the first cast, as it was before this: a cube of one voxel that lands square on terrain at 60 voxels a second or more, placed so that it is exactly touching as a step begins, is not cut at (4 and 2 of 48 round-number placements, 0.75 voxels deep).

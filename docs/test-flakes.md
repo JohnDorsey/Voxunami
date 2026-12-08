@@ -12,6 +12,13 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
 
 ## Open
 
+### `renderer/tests/gpu_rendering/facing_cull.rs`: `the_pictures_of_terrain_are_the_same_to_the_pixel_whether_or_not_the_faces_that_look_away_are_drawn`
+
+- **The test.** As the entry below (coarse nodes), for terrain: two pictures, with and without the faces that look away, must be equal pixel for pixel (`facing_cull.rs:79`).
+- **Occurrence 1: 2026-12-08**, the full gate (`cargo test --workspace --no-fail-fast`, dev profile) on **Windows**, with the crash-cost work in the tree (`physics`, `server`, `grid_bodies`; `renderer` depends on none of them, **checked** with `cargo tree -p renderer -e normal,dev,build`). The message: `AMD Radeon(TM) Graphics (IntegratedGpu, Dx12), terrain: camera 60 at WorldPosition { brick: BrickCoordinate { x: 0, y: 0, z: 1 }, offset: [20.5, 20.5, 0.0] } differs in 1 pixels` (the whole binary: `229 passed; 1 failed; 3 ignored ... finished in 2135.15s`).
+- **Reruns.** Alone once with `VOX_REQUIRE_GPU=1`: passed (4.02 s).
+- **Beliefs about the cause.** **Believed, not tested**: the same kind as the other one-pixel differences of this file on the integrated AMD GPU.
+
 ### `renderer/tests/gpu_rendering/facing_cull.rs`: `the_pictures_of_coarse_nodes_are_the_same_to_the_pixel_whether_or_not_the_faces_that_look_away_are_drawn`
 
 - **The test.** Draws a scene of coarse nodes from seeded random cameras (the same cameras every run) with all six faces of each brick and again with only the faces that can look at the camera, and asserts that the two pictures are the same pixel for pixel (`differing == 0`, `facing_cull.rs:79`).
