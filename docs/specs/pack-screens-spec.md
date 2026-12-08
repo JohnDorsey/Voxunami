@@ -1,0 +1,143 @@
+# Screen files in packs: a specification
+
+**Status: a draft for the owner, 2026-12-08. Nothing is built.** It is phase 2 of the proposal in `docs/history/interface-survey.md` ("screens and looks become pack files") and follows `screens-spec.md`, whose format it extends.
+
+**What it gives:** with JSON files and no code, a pack author adds screens, restyles the game, replaces or adds to Cave's hotbar and inventory, and translates. A player may restyle their own game on any server.
+
+## 1. Already decided
+
+- One format: the same tree as JSON in a file and as dictionaries in a script (owner, 2026-12-08).
+- The game's own screens become files a pack may replace; leaving, settings and "who made this" stay the engine's (owner, 2026-12-08).
+- A button press never uses the presser's permissions. A pack file's command runs only if it is open to everyone, or after the presser sees the exact line and agrees (owner, 2026-12-08, survey question 3).
+- Pictures and lettering from packs are pixel grids and plain pictures, no font files (owner, 2026-12-08).
+
+## 2. What a pack holds
+
+```
+my_pack/
+  screens/guide.json                  a new screen, my_pack:guide
+  screens/voxunami_cave/hotbar.json   replaces Cave's hotbar (the pack depends on voxunami_cave)
+  screen_additions/fuel.json          adds parts to a screen without replacing it
+  styles/colours.json                 looks by name
+  languages/de.json                   {"my_pack:coins": "Münzen: {gold}"}
+  pictures/frame.png                  interface pictures (step 7)
+```
+
+The rules are the ones packs have: a pack adds in its own namespace and replaces in the namespaces it depends on, as pictures do (the later pack in dependency order wins, and a warning says so); every problem is reported with its file and the path inside it, all at once; `check-pack` runs the same loader as the server.
+
+**Additions** are what lets two packs both put something in the inventory: `{"to": "voxunami_cave:inventory", "into": "name_of_a_panel", "children": [...]}`. Without `into`, the parts go at the end of the screen. An addition to a screen or panel that is not there is an error, unless it says `"optional": true`, as patches do.
+
+## 3. What the format gains
+
+Cave's inventory, written whole, shows nearly all of it:
+
+```json
+{ "type": "screen", "shown": "always",
+  "if": {"value": "voxunami_cave:inventory_open"},
+  "title": {"key": "voxunami_cave:inventory", "fallback": "Inventory"},
+  "place": "end", "style": "voxunami_cave:panel",
+  "children": [
+    { "type": "each", "list": {"value": "voxunami_cave:carried"}, "as": "stack",
+      "children": [
+        { "type": "panel", "direction": "row", "style": "voxunami_cave:row", "children": [
+          { "type": "swatch", "block": {"value": "stack.block"}, "count": {"value": "stack.count"} },
+          { "type": "label", "text": {"value": "stack.name"} } ] } ],
+      "empty": [ { "type": "label", "style": "muted",
+                   "text": {"key": "voxunami_cave:nothing", "fallback": "nothing"} } ] } ] }
+```
+
+- **`each`** repeats its `children` for every item of a list, calling the item what `as` says; `empty` shows when there is none. Past the limit on parts (200) the rest are left out and a last line says how many. **[my choice]**
+- **`if` and `unless`**, on any part, take a value that is true or false. There are no comparisons and no sums: a screen file cannot hold code.
+- **A value is `name` or `name.field`.** A name with no namespace is **given** by whoever opens the screen. A namespaced one (`voxunami_cave:carried`) is **live**: the player's own window knows it and fills it every frame.
+- **`shown: "always"`** makes a screen part of the head-up display. It never takes the keyboard or mouse, so it may have no buttons. One with nothing in it is not drawn.
+- **`key`** (such as `"KeyJ"`) lets the player open and close a screen. The game's own keys win; `.keys` says which pack keys were not bound.
+- A screen with neither is opened by `.screen NAME`, by a button of another screen, or by a script.
+
+**Styles** replace the five fixed looks with a table that packs add to and change:
+
+```json
+{ "voxunami_cave:panel": {"panel": [15, 15, 20]},
+  "voxunami_cave:row":   {"panel": [25, 25, 35]},
+  "warning":             {"panel": [90, 60, 0], "text": [255, 210, 90]} }
+```
+
+A style says `panel`, `text` and `border`; what it leaves out comes from `default`. The five engine names keep their present colours until a pack changes them. Scripts use the same names; colour numbers stay in style files only.
+
+**Languages:** the client's `.language de` chooses; a key with no translation shows its fallback. Block names become keyed texts, so they translate too.
+
+## 4. The live values
+
+Declared by the game with a description and a sample, so that `check-pack` catches a misspelt one, `pack-schema` documents them and a picture can be drawn with no world.
+
+| Value | What it holds |
+|---|---|
+| `engine:position`, `engine:players` | the position text of the status line; how many are here |
+| `voxunami_cave:placeable` | a list: `block`, `name`, `count` (none in creative), `selected` |
+| `voxunami_cave:carried` | a list: `block`, `name`, `count` |
+| `voxunami_cave:selected` | `block`, `name`, `shape` |
+| `voxunami_cave:survival`, `voxunami_cave:inventory_open` | true or false |
+| `voxunami_cave:flight` | `seated`, `lines` (the readout as it is now), `speed`, `distance`, `speed_away` as texts, `throttle` from 0 to 1 |
+
+A cockpit dashboard is then a file: `"shown": "always"`, `"if": {"value": "voxunami_cave:flight.seated"}`. The numbers need the server to send them beside the lines it sends now (a new game message). 2048 and Eels offer none at first.
+
+## 5. Who fills, and who opens
+
+| | Opened by | Filled by | Buttons may |
+|---|---|---|---|
+| A player's screen | `shown`, `key`, `.screen`, `open` | the player's window, from live values | `command`, `open`, `close` |
+| A script's screen | `server.screens.show(player, "my_pack:shop", ...)` | the server, from `values=` | `action`, wired by the script |
+
+**A file uses live values or given ones, not both** (a first rule, to keep each side simple). A script's screen then travels as it does today, filled; its values may now be lists and dictionaries, so `screen.set(scores=...)` updates a scoreboard without rebuilding it. The rules of `screens-spec.md` (5 and 6) apply unchanged to a pack screen a script shows.
+
+**Command buttons** (`{"type": "button", "text": "Fly", "command": "/fly"}`):
+
+- **The window always shows the exact line and asks** before sending it as the player's typing. "Open to everyone" is not harmless: `/shared_function grant`, `mark` and `/shared_variable grant` are for everyone, and a silent button could give a stranger your things or your power. So I would not run any silently. **[my choice, question 2]**
+- Only `/` lines with no holes (`{`), refused when the file loads. No `.` and no `>`.
+- `open` and `close` ask nothing.
+- A script's tree may not use `command`, `open` or `close`: they are for files.
+
+**Not in this phase:** a button inside `each`. A press would have to say which row, which belongs with item grids and shops (phase 3). A script builds such a list with a loop, as today.
+
+## 6. A player's own interface folder
+
+`--interface DIRECTORY` holds the same files (`screens`, `screen_additions`, `styles`, `languages`, `pictures`) and applies on top of what the server sends, for this player only. It may restyle everything the format draws, and replace or add to the player's screens.
+
+It is safe to download one from a stranger: it holds no code, it sends nothing without showing the line, and it cannot change the engine's own parts (the line saying whose a screen is, the question before a command).
+
+## 7. For authors
+
+- `voxunami draw-screen GAME SCREEN [--packs DIR] [--size WIDTHxHEIGHT]` writes a picture of a screen filled with the samples, with no window or graphics card.
+- `.screen inspect` outlines the parts under the mouse and names each one's file and path.
+- Reload without restart (step 8).
+
+## 8. How it is built
+
+Each step ends with its tests, clippy and rustfmt, and a commit. The riskiest claim, that our format can express Cave's own screens, is proved early.
+
+1. `each`, `if`, `unless` and field values in the `ui` crate; filling from plain data. Property tests: filling never exceeds the limits.
+2. Styles by name (the wire changes: protocol 21).
+3. Cave's hotbar and inventory become files with live values, **drawn to the same pixels as now** (pictures pinned first).
+4. Packs: the folders, replacing and adding, languages, the content package, `check-pack`, `pack-schema`, `draw-screen`.
+5. Opening: `key`, `.screen`, command buttons with the question; scripts showing pack screens.
+6. The player's own folder and the inspector.
+7. Pictures: a `picture` part, and picture backgrounds that stretch, tile or keep their borders (the three ways of a Minecraft resource pack, so one can skin us later); replacement letters as a pixel grid. This needs textured drawing in the renderer.
+8. Reload without restart.
+
+Steps 1 to 5 are the core; 6 to 8 can follow in any order.
+
+**The other branch.** `graphics-world-painting` holds the machinery step 8 should use (watching files, replacing the package while the world runs, `/reload`), not a second one to be built here. It also changes the content package and pack loading. **Measured 2026-12-08:** a trial merge of it with `main` already conflicts in 30 files, among them the session, the window and the protocol, which this phase changes further. I would merge it first (question 4).
+
+**Not in this phase:** typing, scrolling, toggles, item grids, tabs, screens on blocks (phase 3); other alphabets (phase 4); importing Minecraft pictures; moving or resizing overlays; gamepad.
+
+## 9. Questions for the owner
+
+1. **The names.** Folders: `screens`, `screen_additions`, `styles`, `languages`, `pictures`. Keys: `shown`, `key`, `each`/`list`/`as`/`empty`, `if`/`unless`, `command`/`open`/`close`, `to`/`into`/`optional`, `panel`/`text`/`border`. Commands: `.screen NAME`, `.screen inspect`, `.language`, `draw-screen`, `--interface`. The values of section 4.
+2. **Should a command button always ask first?** I recommend yes. The alternative you also approved earlier, running at once what is open to everyone, makes smoother menus and lets a button act on your own things unasked. A middle way is a short list of harmless commands that run at once, which somebody has to keep right.
+3. **May a player's own folder restyle and rearrange their screens on any server?** I recommend yes (confidence high): it is the largest opening for players who run no server.
+4. **Merge `graphics-world-painting` into `main` before this is built?** I recommend yes (confidence medium: I have not judged whether that branch is ready, only that the two overlap). The alternative is to build steps 1 to 7 now and pay for a harder merge later.
+
+Choices of mine to overrule if wanted: a file uses live or given values but not both; `if` has no comparisons; long lists are cut with a count; the game's keys win over a pack's; no buttons inside `each` yet.
+
+## 10. What this draft rests on
+
+**Read in the code (2026-12-08):** Cave's hotbar and inventory are built by client plugins (`games/voxunami_cave/src/client.rs`); the flight readout reaches the client as lines of text; packs are read by the server only and reach clients in the content package; the five looks are fixed in `engine/ui/src/screen.rs`; letters are drawn as rectangles; identifiers cannot hold dots, so `name.field` is unambiguous. **Not checked:** that step 3 can match today's pixels; what filling screens every frame costs; how large a package with interface pictures gets (a frame holds at most 16 MiB, and block pictures already travel in it).

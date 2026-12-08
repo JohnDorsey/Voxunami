@@ -159,3 +159,5 @@ All five steps of section 8, after commands learned to name a player. Where it d
 - **`commands.tp(0, 200, 0)` from code did not work** (also on `main`: the first word of `/tp` took only text), which would have left the example's button doing nothing. Fixed. **A button of your own that gives back a command that failed** now says why.
 
 **Checked.** Tests through a real server for each thing section 8 says a press must not do. Each safeguard was then broken on purpose (eight ways) and a test failed for each. Two pictures rendered off screen, of another player's screen waiting and opened, looked as meant. **Not checked:** nothing was tried by hand in a window, so the O key, clicking and Escape are as the code reads; what a press costs in a tick (each press on another's screen starts an interpreter, as a shared function call does); Linux.
+
+**Since:** the owner tried it in a window ("it works great") and it was merged into `main` the same day, where CI passed on Linux and Windows. The next phase is drafted in `pack-screens-spec.md`.
