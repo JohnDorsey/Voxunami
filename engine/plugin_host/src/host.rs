@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +18,9 @@ use world_storage::{FarFileMaker, SavedShip, Section, ShipFormat, WorldData};
 
 use entities::EntityCatalog;
 
-use crate::command::{Argument, Asked, CommandClass, CommandNode, CommandSpec};
+use crate::command::{
+    Argument, Asked, CommandClass, CommandNode, CommandSpec, OTHERS, split_the_player,
+};
 use crate::context::{CommandOutcome, Context, Intent, MindContext, Queue, Queued};
 use crate::error::RegistrationError;
 use crate::event::{
@@ -344,6 +347,37 @@ impl Caller<'_> {
         }
     }
 
+    /// A command was run on another player. What it said to them is theirs, since it is written to the one it is about;
+    /// the caller hears it too, after the other's name, and the other hears whose doing it was.
+    fn did_to_another(
+        &mut self,
+        world: &mut ServerWorld,
+        other: ClientId,
+        mark: usize,
+        typed: &str,
+        outcome: CommandOutcome,
+    ) -> Result<CommandValue, Fault> {
+        let them = world
+            .nickname(other)
+            .map_or_else(|| "that player".to_owned(), |name| name.as_str().to_owned());
+        if let Some(message) = outcome.failure {
+            return Err(Fault::from(format!("{them}: {message}")));
+        }
+        let heard: Vec<String> = world
+            .replies_since(mark, other)
+            .map(|text| format!("{them}: {text}"))
+            .collect();
+        let who = match &self.actor {
+            Actor::Console => "the console".to_owned(),
+            Actor::Player { nickname, .. } => nickname.as_str().to_owned(),
+        };
+        world.reply(other, &format!("that was {who}, with {typed}"));
+        for line in heard {
+            self.tell(world, &line);
+        }
+        Ok(outcome.given.unwrap_or(CommandValue::None))
+    }
+
     /// Refuses what is not for the caller, or, while a shared function runs for them, what is not for it. The error is
     /// why; [`refusal`] puts it into words for them.
     fn check(&self, permissions: &Permissions, asked: &Asked, now: u64) -> Result<(), String> {
@@ -384,6 +418,16 @@ impl Caller<'_> {
 
 fn refusal(typed: &str, reason: &str) -> String {
     format!("you may not use {typed}: {reason}")
+}
+
+/// The connected player a command names, by nickname or by key.
+fn player_here(world: &ServerWorld, typed: &str) -> Result<ClientId, Fault> {
+    let (_, client) = perm_words::find_player(world, typed).map_err(Fault::bad_arguments)?;
+    client.ok_or_else(|| {
+        Fault::bad_arguments(format!(
+            "there is no player {typed} here: name one who is connected, or give their key"
+        ))
+    })
 }
 
 /// A command as typed down to the subcommand reached.
@@ -487,21 +531,57 @@ impl CommandRunner<'_> {
                 format!("unknown command; try {}", usages.join(", "))
             }));
         };
+        // the words that say which player the command is about, for a command that can be told
+        let (items, named) = if entry.spec.names_a_player_anywhere() {
+            let (items, named) = split_the_player(&call.items);
+            (Cow::Owned(items), named)
+        } else {
+            (Cow::Borrowed(&call.items[..]), Vec::new())
+        };
         let arguments = entry
             .spec
-            .parse_items(&call.items)
+            .parse_items(&items)
             .map_err(Fault::bad_arguments)?;
         let subcommand = arguments.subcommand();
         let asked = typed(&entry.spec, subcommand);
+        if let [_, _, ..] = named.as_slice() {
+            return Err(Fault::bad_arguments(format!(
+                "usage: {}; PLAYER is given twice",
+                arguments.usage()
+            )));
+        }
+        if !named.is_empty() && !entry.spec.names_a_player_at(subcommand) {
+            return Err(Fault::bad_arguments(format!(
+                "usage: {}; there is no argument PLAYER",
+                arguments.usage()
+            )));
+        }
         let node = entry.spec.asked(&entry.pack, subcommand);
         caller
             .check_and_remember(&mut queue.permissions, &node, &asked, now)
             .map_err(Fault::not_permitted)?;
-        let Some(client) = caller.client else {
+        // whom it is about, when that is somebody other than the one who runs it
+        let mut other = None;
+        if let Some(name) = named.first() {
+            let client = player_here(world, name)?;
+            if Some(client) != caller.client {
+                caller
+                    .check_and_remember(
+                        &mut queue.permissions,
+                        &entry.spec.asked_of_another(&entry.pack, subcommand),
+                        &format!("{asked} on another player"),
+                        now,
+                    )
+                    .map_err(Fault::not_permitted)?;
+                other = Some(client);
+            }
+        }
+        let Some(client) = other.or(caller.client) else {
             return Err(Fault::needs_player(format!(
                 "{asked} needs a player: the console is not one"
             )));
         };
+        let mark = world.reply_count();
         let outcome = {
             let mut run = entry
                 .run
@@ -520,6 +600,9 @@ impl CommandRunner<'_> {
             context.outcome
         };
         drain(registry, queue, world, tick);
+        if let Some(other) = other {
+            return caller.did_to_another(world, other, mark, &asked, outcome);
+        }
         match outcome.failure {
             Some(message) => Err(Fault::from(message)),
             None => Ok(outcome.given.unwrap_or(CommandValue::None)),
@@ -1131,6 +1214,17 @@ fn help(
                 // (more words than the command has subcommands: what `/help` itself says it takes)
                 Some(spec) => {
                     let mut lines = spec.describe(path).ok_or_else(help_line)?;
+                    let pack = pack_of(registry, spec.name());
+                    for named in spec.paths_that_name_a_player(path) {
+                        let of_another = spec.asked_of_another(pack, &named[1..]);
+                        if caller.check(permissions, &of_another, now).is_ok() {
+                            lines.push(format!(
+                                "add player=NAME to /{} to do it to another player (permission {}.{OTHERS})",
+                                named.join(" "),
+                                named.join(".")
+                            ));
+                        }
+                    }
                     if spec.name() == PERM_COMMAND
                         && path.is_empty()
                         && (spec.has_subcommand("why") || spec.has_subcommand("grant"))

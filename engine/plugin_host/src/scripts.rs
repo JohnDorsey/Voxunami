@@ -47,7 +47,7 @@ pub(crate) fn run_permission() -> CommandNode {
         class: Some(CommandClass::Automation),
         runs: true,
         access: DefaultAccess::Ops,
-        typed_as: Some("code"),
+        typed_as: Some("code".into()),
     }
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn observe_permission() -> CommandNode {
         class: Some(CommandClass::Read),
         runs: true,
         access: DefaultAccess::Ops,
-        typed_as: Some("observe_other_players"),
+        typed_as: Some("observe_other_players".into()),
     }
 }
 
@@ -71,7 +71,7 @@ pub(crate) fn create_shared_permission() -> CommandNode {
         class: Some(CommandClass::Automation),
         runs: true,
         access: DefaultAccess::Everyone,
-        typed_as: Some("create_shared_variables"),
+        typed_as: Some("create_shared_variables".into()),
     }
 }
 
@@ -83,7 +83,7 @@ pub(crate) fn create_shared_functions_permission() -> CommandNode {
         class: Some(CommandClass::Automation),
         runs: true,
         access: DefaultAccess::Everyone,
-        typed_as: Some("create_shared_functions"),
+        typed_as: Some("create_shared_functions".into()),
     }
 }
 

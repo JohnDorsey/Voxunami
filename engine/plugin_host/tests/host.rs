@@ -2754,6 +2754,9 @@ mod script_function_loans;
 #[path = "host_parts/script_help.rs"]
 mod script_help;
 
+#[path = "host_parts/commands_on_players.rs"]
+mod commands_on_players;
+
 /// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]
 struct Kept {

@@ -2,6 +2,8 @@
 //! into those arguments, so that a handler never parses text and every command answers a malformed
 //! call the same way.
 
+use std::borrow::Cow;
+
 use line_language::{CommandValue, Item};
 use namespaced_id::NamespacedId;
 
@@ -194,7 +196,7 @@ pub struct CommandNode {
     /// Whom it is for until an administrator says otherwise.
     pub access: DefaultAccess,
     /// How it is typed when that is not `/` and its name: code is run by `>`, and its permission is shown as `code`.
-    pub typed_as: Option<&'static str>,
+    pub typed_as: Option<Cow<'static, str>>,
 }
 
 /// What a check of permissions is asked about: one command or subcommand.
@@ -217,8 +219,8 @@ impl CommandNode {
 
     /// The node as a player types it: `/ship push`.
     pub(crate) fn typed(&self) -> String {
-        if let Some(typed_as) = self.typed_as {
-            return typed_as.to_owned();
+        if let Some(typed_as) = &self.typed_as {
+            return typed_as.clone().into_owned();
         }
         format!("/{}", self.id.path().join(" "))
     }
@@ -235,6 +237,26 @@ fn is_clean_name(name: &str) -> bool {
         })
 }
 
+/// The word, in permissions, for doing a command to another player than oneself: `voxunami_cave:tp.others`.
+pub(crate) const OTHERS: &str = "others";
+
+/// What a word that names the player a command is about begins with: `player=Alex`.
+const PLAYER_PREFIX: &str = "player=";
+
+/// The words of a line without those that name a player, and who they name. Only a word that was typed to begin so names
+/// anyone: what a hole gives is never taken for it.
+pub(crate) fn split_the_player(items: &[Item]) -> (Vec<Item>, Vec<String>) {
+    let mut words = Vec::new();
+    let mut named = Vec::new();
+    for item in items {
+        match item.text.strip_prefix(PLAYER_PREFIX) {
+            Some(name) if item.typed_start >= PLAYER_PREFIX.len() => named.push(name.to_owned()),
+            _ => words.push(item.clone()),
+        }
+    }
+    (words, named)
+}
+
 /// A command: its name, what it does, and either the arguments it takes or the subcommands it has. The usage line, `/help`
 /// and the permission ids are made from this tree, so they cannot disagree with what the command accepts.
 #[derive(Clone, Debug)]
@@ -248,6 +270,7 @@ pub struct CommandSpec {
     class: Option<CommandClass>,
     default_access: Option<DefaultAccess>,
     prefix: char,
+    names_a_player: bool,
 }
 
 impl CommandSpec {
@@ -262,6 +285,7 @@ impl CommandSpec {
             class: None,
             default_access: None,
             prefix: '/',
+            names_a_player: false,
         }
     }
 
@@ -277,6 +301,95 @@ impl CommandSpec {
     pub fn default_access(mut self, access: DefaultAccess) -> Self {
         self.default_access = Some(access);
         self
+    }
+
+    /// The command may be told which player it is about (`/tp 0 64 0 player=Alex`, `commands.tp(0, 64, 0, player=them)`):
+    /// its handler is then handed that player in place of the one who typed it, and needs no code of its own for it. Doing it
+    /// to another is a permission of its own, `command.others`, for ops until an administrator says otherwise, which neither
+    /// a grant of the command nor a mark of it gives. For a command, or a subcommand, with no subcommands.
+    pub fn can_name_a_player(mut self) -> Self {
+        assert!(
+            self.subcommands.is_empty(),
+            "{}{}: only a command without subcommands can name a player",
+            self.prefix,
+            self.name
+        );
+        assert!(
+            self.arguments
+                .iter()
+                .all(|argument| argument.name != "player"),
+            "{}{}: an argument is called player already",
+            self.prefix,
+            self.name
+        );
+        self.names_a_player = true;
+        self
+    }
+
+    /// The node the words name: as far down as they name subcommands.
+    fn node_at(&self, words: &[&str]) -> &CommandSpec {
+        words.iter().fold(self, |node, word| {
+            node.subcommands
+                .iter()
+                .find(|child| child.name == *word)
+                .unwrap_or(node)
+        })
+    }
+
+    /// Whether the command or subcommand the words name can name a player.
+    pub(crate) fn names_a_player_at(&self, words: &[&str]) -> bool {
+        self.node_at(words).names_a_player
+    }
+
+    /// Whether anything of the command can, so that a word that begins `player=` is looked at.
+    pub(crate) fn names_a_player_anywhere(&self) -> bool {
+        self.names_a_player
+            || self
+                .subcommands
+                .iter()
+                .any(CommandSpec::names_a_player_anywhere)
+    }
+
+    /// The commands and subcommands, at the words or below them, that can name a player: the path of each from the command.
+    pub(crate) fn paths_that_name_a_player(&self, words: &[&str]) -> Vec<Vec<&'static str>> {
+        fn walk(
+            node: &CommandSpec,
+            path: &mut Vec<&'static str>,
+            found: &mut Vec<Vec<&'static str>>,
+        ) {
+            if node.names_a_player {
+                found.push(path.clone());
+            }
+            for child in &node.subcommands {
+                path.push(child.name);
+                walk(child, path, found);
+                path.pop();
+            }
+        }
+        let mut path = vec![self.name];
+        let mut node = self;
+        for word in words {
+            let Some(child) = node.subcommands.iter().find(|child| child.name == *word) else {
+                return Vec::new();
+            };
+            path.push(child.name);
+            node = child;
+        }
+        let mut found = Vec::new();
+        walk(node, &mut path, &mut found);
+        found
+    }
+
+    /// What a check is asked about for doing the command or subcommand the words name to another player.
+    pub(crate) fn asked_of_another(&self, pack: &str, words: &[&str]) -> Asked {
+        let own = self.asked(pack, words);
+        let mut path: Vec<&str> = own.id.path().iter().map(String::as_str).collect();
+        path.push(OTHERS);
+        Asked {
+            id: CommandId::new(pack, &path),
+            class: own.class,
+            access: DefaultAccess::Ops,
+        }
     }
 
     /// The node the words name, as a check asks about it: this command if there are none (the words are those of
@@ -373,6 +486,11 @@ impl CommandSpec {
             self.name
         );
         assert!(
+            !self.names_a_player,
+            "{}{}: only a command without subcommands can name a player",
+            self.prefix, self.name
+        );
+        assert!(
             is_clean_name(child.name),
             "{}{}: the subcommand {:?} is not a lowercase identifier",
             self.prefix,
@@ -444,6 +562,18 @@ impl CommandSpec {
             access,
             typed_as: None,
         });
+        if self.names_a_player {
+            let typed = format!("/{} on another player", path.join(" "));
+            path.push(OTHERS);
+            nodes.push(CommandNode {
+                id: CommandId::new(pack, path),
+                class,
+                runs: true,
+                access: DefaultAccess::Ops,
+                typed_as: Some(typed.into()),
+            });
+            path.pop();
+        }
         for child in &self.subcommands {
             path.push(child.name);
             child.collect_nodes(pack, path, class, access, nodes);
@@ -618,6 +748,7 @@ impl CommandSpec {
                 has_hole: false,
                 whole: None,
                 first_hole: None,
+                typed_start: word.len(),
             })
             .collect();
         let given = |value: &CommandValue| Item {
@@ -625,10 +756,24 @@ impl CommandSpec {
             has_hole: true,
             whole: Some(value.clone()),
             first_hole: None,
+            typed_start: 0,
         };
+        // the player the call names is not one of the arguments: it goes with the words as `player=` typed would
+        let mut player = None;
         // each keyword's argument, which no positional value has filled
         let mut named: Vec<Option<&CommandValue>> = vec![None; node.arguments.len()];
         for (name, value) in keywords {
+            if name == "player" && node.names_a_player {
+                let text = format!("{PLAYER_PREFIX}{}", value.to_text());
+                player = Some(Item {
+                    typed_start: text.len(),
+                    text,
+                    has_hole: false,
+                    whole: None,
+                    first_hole: None,
+                });
+                continue;
+            }
             let upper = name.to_uppercase();
             let Some(position) = node
                 .arguments
@@ -662,6 +807,7 @@ impl CommandSpec {
                 value => items.push(given(value)),
             }
         }
+        items.extend(player);
         Ok(items)
     }
 
@@ -1051,6 +1197,7 @@ mod tests {
             has_hole: true,
             whole: Some(value),
             first_hole: None,
+            typed_start: 0,
         }
     }
 
@@ -1060,6 +1207,7 @@ mod tests {
             has_hole: false,
             whole: None,
             first_hole: None,
+            typed_start: 0,
         }
     }
 
@@ -1268,6 +1416,7 @@ mod tests {
                 has_hole: true,
                 whole: Some(CommandValue::Text("go".to_owned())),
                 first_hole: None,
+                typed_start: 0,
             },
             text_item("moon"),
         ];

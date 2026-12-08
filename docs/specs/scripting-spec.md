@@ -603,6 +603,16 @@ The owner asked for it after the box. `script_host::highlight` says which parts 
 - **Only Python's names**, not the game's (`server`, `commands`): a colour for those would need the list of what a server offers.
 - A name is coloured as Python's own only if the interpreter has it (a test asks it for each).
 
+### As built (commands that name a player, 2026-12-08)
+
+For the screens (`screens-spec.md` 5.2), where the owner chose that a button's command must name the player it is about.
+
+- **`player=NAME`** on a typed line, anywhere among the words (`/tp 0 200 0 player=Alex`), and the keyword `player=` from code (`commands.tp(0, 200, 0, player=get_calling_player())`). NAME is a connected player's nickname or key. `/tp`, `/fly`, `/thrusters` and `/level go` take it; the console may use them so.
+- **Doing it to another is its own permission,** `tp.others` and so on, for ops until an administrator says otherwise. A grant or a mark of `tp` does not give it; a deny or a ban of `tp` takes it too. Naming oneself is the command itself. So a mark given before this reaches nobody it did not.
+- **Only a word typed to begin `player=` names anyone.** A value out of a hole never does, so text from elsewhere cannot turn a command on somebody.
+- The command is handed the named player in place of the one who typed: it replies to them, the typer hears the same after their name (`Alex: you are flying`) or why it failed, and the named player is told whose doing it was.
+- A command says it can with `CommandSpec::can_name_a_player()`; its handler needs nothing else. `/ship` and `/joint` act on what the typer is aboard or looks at and do not take it.
+
 ### 9.4a Gaps and regularity (found 2026-12-06; nothing here is decided)
 
 When the owner asked what a player might want to do that they cannot, and how the design could be more regular, this is what I found from the code and the commands that exist (**read, not an exhaustive audit**). In my order of importance:

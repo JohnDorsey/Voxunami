@@ -1,6 +1,6 @@
 # Screens that scripts and packs write: a specification
 
-**Status: a draft for the owner's review (2026-12-08). Nothing here is built.** It is the first phase of the proposal in `docs/history/interface-survey.md` ("scripts reach the screen"). Names that scripts, packs or players see are proposals until the owner says otherwise.
+**Status: approved by the owner 2026-12-08, with the safer rule for buttons (5.2); being built (section 8).** It is the first phase of the proposal in `docs/history/interface-survey.md` ("scripts reach the screen"). The owner approved the names (section 9).
 
 ## 1. What is decided
 
@@ -81,19 +81,19 @@ The press runs your function **in your own session, as if you had typed the call
 
 Each action must be **a shared function of yours** (`server.shared_functions`), and `show` refuses anything else at once, not at the first press.
 
-**A press is a kind of run of its own, and not today's marked call.** Today an unmarked function runs with its caller's rights, may use `eval`, and a function it calls inside does the same; a function also uses its caller's grants on shared variables before anything it was lent, and may read its caller's own things. None of that is acceptable for a press. So, **for the whole run, whatever calls what:**
+**A press runs that function as if you had typed it, cut to its mark** (owner, 2026-12-08: the safer rule). So it can do to the one who pressed only what you could do to them yourself.
 
-- **Permissions are yours, cut to the function's mark.** Nothing falls back to the presser. A function with no mark may use **no command at all**.
-- **It calls no other shared function.**
-- **Shared variables: only what the function was lent.** None of the presser's grants, and no `create` or `delete`.
-- **The presser's own things** (inventory, place, ship, what they may do) are read as another player's.
-- No `eval` or `exec`, and **every press is in the log** of calls (`/shared_function calls`), marked or not.
+- **A command acts on you** unless it names somebody: `commands.tp(0, 200, 0, player=get_calling_player())` moves the presser, and needs `tp.others`, held by you and in the mark (`scripting-spec.md`, "commands that name a player"). `get_calling_player()` is the presser.
+- **Permissions are yours, cut to the mark.** Nothing is taken from the presser. A function with no mark may use **no command at all**.
+- **What it reads, you read:** the presser's place or inventory only if you may observe other players and the mark says so.
+- **Shared variables: only what the function was lent,** and no `create` or `delete`.
+- **It calls no other shared function,** has no `eval` or `exec`, and **every press is in the log** of calls (`/shared_function calls`), marked or not.
 - **Screens: this one only.** The server holds which function each action is, and checks every screen call against the function's owner and the pressed screen. (A script can reach anything in its own session, so nothing there is trusted.)
 - **The function is the one that was shown.** If it has since been changed or deleted, the press is refused and the screen closed. Somebody you let `write` it cannot put their code behind your button.
 
-`get_calling_player()` is the presser, **and a command acts on them**, as for any marked function. What the function prints, the presser sees. The presser needs no grant to press: opening the screen and pressing is the consent.
+A travel menu is then: `/shared_function mark go_up tp tp.others`. What the function prints, the presser sees. The presser needs no grant to press: opening the screen and pressing is the consent.
 
-**Under the screen the client writes whose it is and what its buttons may use** (`From Alex. Its buttons may use: /tp`), outside the tree, where the screen cannot cover or imitate it. A change of a mark resends it.
+**Under the screen the client writes whose it is and what its buttons may use** (`From Alex. Its buttons may use: /tp, /tp on another player`), outside the tree, where the screen cannot cover or imitate it. A change of a mark resends it.
 
 ## 6. Other people's screens
 
@@ -114,23 +114,23 @@ Rust plugins keep `show_ui`, `update_ui` and `close_ui`; their events name the a
 
 ## 8. Build steps
 
-Each ends with its tests, clippy and rustfmt, and a commit.
+Each ends with its tests, clippy and rustfmt, and a commit. **Built first (2026-12-08):** commands that name a player.
 
 1. The `ui` crate's new tree, with the pinned pictures unchanged. Cave moved to it.
 2. The reader from plain data: every refusal with its place; any tree it accepts survives the wire unchanged (a property test).
 3. Server screens with owners and limits, the messages, the client's line and waiting screens, `/screen dismiss`.
 4. `server.screens` for your own screens.
-5. Screens for others: the permission and the rules of 5.2, with a test for each thing a press must not do: use the presser's command, variable or inventory; run a command with no mark; reach the presser through a second function; `eval`; run code that changed after `show`; touch another screen.
+5. Screens for others: the permission and the rules of 5.2, with a test for each thing a press must not do: use the presser's command, variable or inventory; run a command with no mark; reach the presser with a command that does not name them or without `.others`; call a second function; `eval`; run code that changed after `show`; touch another screen.
 
 A button press is **the first thing that makes code run without a line being typed**. The rule here (an event runs a function its owner wired, with that owner's marked power and nothing of anyone else's) is meant to be what the review of triggers builds on for events, timers and command blocks (`scripting-spec.md`, gap 1).
 
-## 9. For the owner
+## 9. The owner's answers (2026-12-08)
 
-1. **The names:** `server.screens.show`, `get_all`; `set`, `replace`, `close`, `is_open`, `viewer`, `owner`; `actions=` and `values=`; the keys and styles of section 3; `/screen dismiss`; `engine:script.show_screens_to_others`. (The key that opens a waiting screen is still to be picked from the free ones.)
-2. **When Bob presses Alex's button, should a command act on Bob?** As written it does, which is what lets a travel menu move him (`/tp` takes no player to move). It also means a button labelled "Claim prize" can do to Bob, or to the ship he is aboard, whatever Alex marked; the line under the screen is the guard. The safer alternative, where a press can only do what Alex could do to Bob by typing, needs commands that can name a player first. My recommendation: keep it as written.
-3. **On your own screen, may a button run any function of yours** without sharing it (5.1)? I recommend yes.
+1. **The names are approved:** `server.screens.show`, `get_all`; `set`, `replace`, `close`, `is_open`, `viewer`, `owner`; `actions=` and `values=`; the keys and styles of section 3; `/screen dismiss`; `engine:script.show_screens_to_others`.
+2. **The safer rule for buttons:** a press does only what the screen's owner could do to the presser by typing, so commands learned to name a player (5.2). The draft had a press act on the presser.
+3. **On your own screen a button may run any function of yours** (5.1).
 
-Choices of mine to overrule if wanted: other players' screens wait to be opened; style names and no colour numbers (adding numbers later is easy, taking them away is not); screens close when their owner leaves; whole screens resent for now; the numbers in sections 5 and 6.
+Choices of mine to overrule if wanted: other players' screens wait to be opened; style names and no colour numbers (adding numbers later is easy, taking them away is not); screens close when their owner leaves; whole screens resent for now; the numbers in sections 5 and 6; `player=` and `.others` as the words for naming a player; which commands take it.
 
 ## 10. What was checked
 

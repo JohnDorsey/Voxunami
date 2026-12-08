@@ -94,7 +94,8 @@ impl Plugin for PlayersPlugin {
                         "moves you to a level, named by its identifier or by the part after the colon",
                     )
                     .class(CommandClass::Change)
-                    .argument(Argument::word("name")),
+                    .argument(Argument::word("name"))
+                    .can_name_a_player(),
                 ),
             move |context, client, arguments| {
                 // (`level_command` takes the words as they were typed, after the name)
