@@ -339,4 +339,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // Moved again on 2026-12-06 by the declaration of `engine:restitution`: 153 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
 // The graphics branch merged into `main` (2026-12-08; protocol 21): the length predicted before the run as what each side had added to their common base,
 // 59,210 + 59,470 - 59,203 = 59,477; the stream's hash is measured.
-const PINNED: (u64, usize, u64) = (690_689_210_566_136_657, 59_477, 15_563_235_043_056_448_435);
+// Looks by name (2026-12-08; protocol 22): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
+const PINNED: (u64, usize, u64) = (
+    16_928_495_795_129_106_885,
+    59_477,
+    15_563_235_043_056_448_435,
+);

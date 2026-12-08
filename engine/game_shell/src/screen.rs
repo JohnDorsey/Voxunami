@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 
 use namespaced_id::NamespacedId;
 use plugin_host::{FormId, Prompt, PromptId, Sender, UiAction, UiShow};
-use ui::{Anchor, Color, Direction, Layout, MAXIMUM_TEXT_CHARACTERS, Node, Panel, Ui, next_button};
+use ui::{
+    Anchor, Color, Direction, Layout, MAXIMUM_TEXT_CHARACTERS, Node, Panel, Styles, Ui, next_button,
+};
 
 const STATUS_COLOR: Color = Color([20, 20, 30]);
 const COMMAND_COLOR: Color = Color([10, 10, 10]);
@@ -45,8 +47,13 @@ pub struct ShownForm {
 }
 
 impl ShownForm {
-    /// A screen seen for the first time. `block_color` says what colour a block is drawn in.
-    pub fn new(show: UiShow, block_color: &dyn Fn(&NamespacedId) -> Color) -> Self {
+    /// A screen seen for the first time. `styles` says what its looks are, and `block_color` what colour a block is
+    /// drawn in.
+    pub fn new(
+        show: UiShow,
+        styles: &Styles,
+        block_color: &dyn Fn(&NamespacedId) -> Color,
+    ) -> Self {
         let mut form = Self {
             id: show.id,
             version: 0,
@@ -57,6 +64,8 @@ impl ShownForm {
                 root: Panel {
                     title: None,
                     color: Color::BLACK,
+                    title_color: Color::WHITE,
+                    border: Color::BORDER,
                     direction: Direction::Column,
                     children: Vec::new(),
                 },
@@ -65,15 +74,20 @@ impl ShownForm {
             opened: false,
             next_button: 0,
         };
-        form.replace(show, block_color);
+        form.replace(show, styles, block_color);
         form
     }
 
     /// A new edition of it.
-    pub fn replace(&mut self, show: UiShow, block_color: &dyn Fn(&NamespacedId) -> Color) {
+    pub fn replace(
+        &mut self,
+        show: UiShow,
+        styles: &Styles,
+        block_color: &dyn Fn(&NamespacedId) -> Color,
+    ) {
         let before = std::mem::take(&mut self.actions);
         let (actions, next_button) = (&mut self.actions, &mut self.next_button);
-        self.ui = show.screen.drawn(block_color, &mut |action| {
+        self.ui = show.screen.drawn(styles, block_color, &mut |action| {
             let kept = before
                 .iter()
                 .find(|(_, other)| *other == action)
@@ -169,6 +183,8 @@ fn lines(anchor: Anchor, color: Color, text_color: Color, lines: &[String]) -> U
         root: Panel {
             title: None,
             color,
+            title_color: Color::WHITE,
+            border: Color::BORDER,
             direction: Direction::Column,
             children: lines
                 .iter()
@@ -209,6 +225,8 @@ fn question_ui(question: &Prompt, waiting: usize) -> Ui {
                 shortened(&question.title)
             }),
             color: QUESTION_COLOR,
+            title_color: Color::WHITE,
+            border: Color::BORDER,
             direction: Direction::Column,
             children,
         },
@@ -493,6 +511,8 @@ mod tests {
             root: Panel {
                 title: Some("menu".to_owned()),
                 color: Color::BLACK,
+                title_color: Color::WHITE,
+                border: Color::BORDER,
                 direction: Way::Column,
                 children: buttons
                     .iter()
@@ -865,6 +885,8 @@ mod tests {
             root: Panel {
                 title: None,
                 color: Color::BLACK,
+                title_color: Color::WHITE,
+                border: Color::BORDER,
                 direction: Way::Row,
                 children: vec![Node::Button {
                     id: 4,
@@ -945,7 +967,11 @@ mod tests {
 
     #[test]
     fn another_players_screen_waits_behind_a_line_until_it_is_opened() {
-        let mut form = ShownForm::new(show(1, 1, &["go"], Some("Alex")), &black);
+        let mut form = ShownForm::new(
+            show(1, 1, &["go"], Some("Alex")),
+            &Styles::default(),
+            &black,
+        );
         assert!(form.waits());
         let screen = build(
             &[],
@@ -962,7 +988,7 @@ mod tests {
         assert_eq!(screen.key(&mut None, ScreenKey::Number(1)), None);
         let two = [
             form.clone(),
-            ShownForm::new(show(2, 1, &["x"], Some("Sam")), &black),
+            ShownForm::new(show(2, 1, &["x"], Some("Sam")), &Styles::default(), &black),
         ];
         let screen = build(&[], &two, &[], &ScreenText::default());
         assert_eq!(
@@ -996,26 +1022,38 @@ mod tests {
 
     #[test]
     fn a_screen_with_nothing_to_press_and_ones_own_do_not_wait() {
-        let quiet = ShownForm::new(show(1, 1, &[], Some("Alex")), &black);
+        let quiet = ShownForm::new(show(1, 1, &[], Some("Alex")), &Styles::default(), &black);
         assert!(!quiet.waits());
-        let own = ShownForm::new(show(2, 1, &["go"], None), &black);
+        let own = ShownForm::new(show(2, 1, &["go"], None), &Styles::default(), &black);
         assert!(!own.waits());
         // one that grows a button waits then, though it was on the screen before
         let mut grown = quiet.clone();
-        grown.replace(show(1, 2, &["go"], Some("Alex")), &black);
+        grown.replace(
+            show(1, 2, &["go"], Some("Alex")),
+            &Styles::default(),
+            &black,
+        );
         assert!(grown.waits());
         // and one that was opened stays open while it takes input, and is not once it has stopped
         grown.opened = true;
-        grown.replace(show(1, 3, &["go", "stop"], Some("Alex")), &black);
+        grown.replace(
+            show(1, 3, &["go", "stop"], Some("Alex")),
+            &Styles::default(),
+            &black,
+        );
         assert!(!grown.waits());
-        grown.replace(show(1, 4, &[], Some("Alex")), &black);
-        grown.replace(show(1, 5, &["go"], Some("Alex")), &black);
+        grown.replace(show(1, 4, &[], Some("Alex")), &Styles::default(), &black);
+        grown.replace(
+            show(1, 5, &["go"], Some("Alex")),
+            &Styles::default(),
+            &black,
+        );
         assert!(grown.waits());
     }
 
     #[test]
     fn the_keyboards_place_stays_on_what_a_button_asks_for_through_a_new_edition() {
-        let mut form = ShownForm::new(show(1, 1, &["a", "b"], None), &black);
+        let mut form = ShownForm::new(show(1, 1, &["a", "b"], None), &Styles::default(), &black);
         let mut focus = None;
         let screen = build(
             &[],
@@ -1026,7 +1064,11 @@ mod tests {
         screen.key(&mut focus, ScreenKey::Next);
         screen.key(&mut focus, ScreenKey::Next);
         // a button comes before the two, and the one with the focus keeps it
-        form.replace(show(1, 2, &["new", "a", "b"], None), &black);
+        form.replace(
+            show(1, 2, &["new", "a", "b"], None),
+            &Styles::default(),
+            &black,
+        );
         let screen = build(
             &[],
             std::slice::from_ref(&form),
@@ -1042,7 +1084,7 @@ mod tests {
             })
         );
         // a button that has gone takes the focus with it, and no other inherits it
-        form.replace(show(1, 3, &["new", "a"], None), &black);
+        form.replace(show(1, 3, &["new", "a"], None), &Styles::default(), &black);
         let screen = build(
             &[],
             std::slice::from_ref(&form),
@@ -1064,7 +1106,7 @@ mod tests {
         }
         for place in ui::Place::ALL {
             message.screen.place = place;
-            let mut form = ShownForm::new(message.clone(), &black);
+            let mut form = ShownForm::new(message.clone(), &Styles::default(), &black);
             form.opened = true;
             let screen = build(
                 &[],
@@ -1098,7 +1140,7 @@ mod tests {
 
     #[test]
     fn another_players_readout_is_under_what_the_player_types() {
-        let readout = ShownForm::new(show(1, 1, &[], Some("Alex")), &black);
+        let readout = ShownForm::new(show(1, 1, &[], Some("Alex")), &Styles::default(), &black);
         let screen = build(
             &[],
             std::slice::from_ref(&readout),

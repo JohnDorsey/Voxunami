@@ -86,7 +86,9 @@ fn labels(screen: &Screen, given: &[(&str, Data)]) -> Vec<String> {
     }
     let mut found = Vec::new();
     collect(
-        &filled.drawn(&|_| Color::BLACK, &mut |_| 0).root,
+        &filled
+            .drawn(&ui::Styles::default(), &|_| Color::BLACK, &mut |_| 0)
+            .root,
         &mut found,
     );
     found
@@ -286,6 +288,7 @@ fn a_swatch_takes_its_block_its_count_and_whether_it_is_chosen_from_values() {
     survives_the_wire(&filled);
     let stone: NamespacedId = "pack:stone".parse().unwrap();
     let drawn = filled.drawn(
+        &ui::Styles::default(),
         &|block| Color([u8::from(*block == stone), 0, 0]),
         &mut |_| 0,
     );

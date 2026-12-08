@@ -141,6 +141,8 @@ fn a_whole_interface_paints_its_rectangles_and_its_text_in_the_order_it_is_drawn
         root: Panel {
             title: None,
             color: Color([20, 20, 40]),
+            title_color: Color::WHITE,
+            border: Color::BORDER,
             direction: Direction::Column,
             children: vec![Node::Label {
                 text: "Hi".to_owned(),

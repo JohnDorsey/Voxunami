@@ -1085,6 +1085,8 @@ mod tests {
             root: ui::Panel {
                 title: None,
                 color: ui::Color::BLACK,
+                title_color: ui::Color::WHITE,
+                border: ui::Color::BORDER,
                 direction: ui::Direction::Row,
                 children: vec![ui::Node::Label {
                     text: text.to_owned(),

@@ -15,6 +15,7 @@ use crate::model::{
     MAXIMUM_TEXT_CHARACTERS, Node, Panel, Ui,
 };
 use crate::reader::{Data, keyed_text};
+use crate::styles::Styles;
 
 /// How many letters the name of a part, an action or a value may have.
 pub const MAXIMUM_NAME: usize = 32;
@@ -30,8 +31,9 @@ pub enum Slot<T> {
     Value(String),
 }
 
-/// A look, by name. What each is drawn with is the client's (and later a pack's) to say.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A look, by name: one of the engine's five, or one that files give a name of their own. What each is drawn with is
+/// the client's to say ([`Styles`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Style {
     #[default]
     Default,
@@ -39,9 +41,11 @@ pub enum Style {
     Good,
     Warning,
     Bad,
+    Named(NamespacedId),
 }
 
 impl Style {
+    /// The engine's own.
     pub const ALL: [Self; 5] = [
         Self::Default,
         Self::Muted,
@@ -50,35 +54,14 @@ impl Style {
         Self::Bad,
     ];
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Default => "default",
             Self::Muted => "muted",
             Self::Good => "good",
             Self::Warning => "warning",
             Self::Bad => "bad",
-        }
-    }
-
-    /// The colour of a panel of this look.
-    const fn panel(self) -> Color {
-        match self {
-            Self::Default => Color([20, 20, 30]),
-            Self::Muted => Color([45, 45, 45]),
-            Self::Good => Color([20, 60, 30]),
-            Self::Warning => Color([75, 58, 10]),
-            Self::Bad => Color([75, 22, 20]),
-        }
-    }
-
-    /// The colour of a label, or of what fills a bar, of this look.
-    const fn mark(self) -> Color {
-        match self {
-            Self::Default => Color::WHITE,
-            Self::Muted => Color([170, 170, 170]),
-            Self::Good => Color([120, 220, 120]),
-            Self::Warning => Color([240, 200, 80]),
-            Self::Bad => Color([240, 110, 100]),
+            Self::Named(name) => name.as_str(),
         }
     }
 }
@@ -778,7 +761,7 @@ impl<'a> Filling<'a> {
         Ok(Section {
             title,
             direction: section.direction,
-            style: section.style,
+            style: section.style.clone(),
             children,
         })
     }
@@ -859,7 +842,7 @@ impl<'a> Filling<'a> {
             }
             PartKind::Label { text, style } => PartKind::Label {
                 text: self.text(&under(path, "text"), text)?,
-                style: *style,
+                style: style.clone(),
             },
             PartKind::Button { text, action } => PartKind::Button {
                 text: self.text(&under(path, "text"), text)?,
@@ -882,7 +865,7 @@ impl<'a> Filling<'a> {
                 PartKind::Bar {
                     fraction: Fraction::Permille(permille),
                     width: *width,
-                    style: *style,
+                    style: style.clone(),
                 }
             }
             PartKind::Swatch {
@@ -1000,7 +983,7 @@ impl Screen {
         } else {
             Section {
                 direction: self.root.direction,
-                style: self.root.style,
+                style: self.root.style.clone(),
                 ..Section::default()
             }
         };
@@ -1054,11 +1037,13 @@ impl Screen {
     /// when a screen changes.
     pub fn drawn(
         &self,
+        styles: &Styles,
         block_color: &dyn Fn(&NamespacedId) -> Color,
         button: &mut dyn FnMut(&str) -> u32,
     ) -> Ui {
         fn panel(
             section: &Section,
+            styles: &Styles,
             button: &mut dyn FnMut(&str) -> u32,
             block_color: &dyn Fn(&NamespacedId) -> Color,
         ) -> Panel {
@@ -1068,10 +1053,12 @@ impl Screen {
                 // (a repeat or a condition that was not filled in has nothing to show)
                 .filter(|part| !matches!(part.kind, PartKind::Each { .. } | PartKind::When { .. }))
                 .map(|part| match &part.kind {
-                    PartKind::Panel(inner) => Node::Panel(panel(inner, button, block_color)),
+                    PartKind::Panel(inner) => {
+                        Node::Panel(panel(inner, styles, button, block_color))
+                    }
                     PartKind::Label { text, style } => Node::Label {
                         text: text.shown(),
-                        color: style.mark(),
+                        color: styles.look(style).text,
                     },
                     PartKind::Button { text, action } => Node::Button {
                         id: button(action),
@@ -1087,7 +1074,7 @@ impl Screen {
                             Fraction::Value(_) => 0,
                         },
                         cells: *width,
-                        color: style.mark(),
+                        color: styles.look(style).text,
                     },
                     PartKind::Swatch {
                         block,
@@ -1108,9 +1095,12 @@ impl Screen {
                     PartKind::Each { .. } | PartKind::When { .. } => unreachable!("left out above"),
                 })
                 .collect();
+            let look = styles.look(&section.style);
             Panel {
                 title: section.title.as_ref().map(Text::shown),
-                color: section.style.panel(),
+                color: look.panel,
+                title_color: look.title,
+                border: look.border,
                 direction: match section.direction {
                     Flow::Row => Direction::Row,
                     Flow::Column => Direction::Column,
@@ -1121,7 +1111,7 @@ impl Screen {
         Ui {
             modal: self.wants_input(),
             anchor: self.place.anchor(),
-            root: panel(&self.root, button, block_color),
+            root: panel(&self.root, styles, button, block_color),
         }
     }
 }

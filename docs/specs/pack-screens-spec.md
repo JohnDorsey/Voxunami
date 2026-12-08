@@ -150,3 +150,5 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 - The values of one screen are made of at most 1000 things (a list and each thing in it among them), 8 deep, so that what the server holds is bounded. **[my numbers]**
 - A screen whose own condition fails is filled with nothing and takes no input.
 - **Checked:** a property test fills repeats of up to 300 rows and the screen is within the limits every time, and what follows the rows is still there.
+
+**Step 2 (2026-12-08):** looks are names, the engine's five or a pack's own; `ui::Styles` holds what files say of them (`panel`, `text`, `border`), and a screen is drawn with it. `text` also colours titles, which stay white until a file says otherwise. Protocol 22 (a look on the wire may be a name). The byte form of the drawn tree (`ui::Ui`), which nothing had sent since phase 1, is gone. **Checked:** the five looks pinned to their old colours; the golden sessions pass with the version put back to 21.

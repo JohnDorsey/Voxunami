@@ -25,7 +25,7 @@ pub enum Data {
 
 impl Data {
     /// What it is, for a message that says what was found in place of what was wanted.
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Nothing => "None",
             Self::Truth(_) => "True or False",
@@ -158,8 +158,21 @@ impl<'data> Fields<'data> {
         }
     }
 
+    /// A look: one of the engine's, or a name like `pack:name`.
     fn style(&self) -> Result<Style, ReadError> {
-        self.one_of("style", &Style::ALL.map(|style| (style.name(), style)))
+        let Some(typed) = self.string("style")? else {
+            return Ok(Style::Default);
+        };
+        if let Some(style) = Style::ALL.into_iter().find(|style| style.name() == typed) {
+            return Ok(style);
+        }
+        if let Ok(name) = typed.parse() {
+            return Ok(Style::Named(name));
+        }
+        wrong(
+            &self.at("style"),
+            format!("{typed:?} is not one of default, muted, good, warning, bad"),
+        )
     }
 
     fn identifier(&self, key: &str) -> Result<NamespacedId, ReadError> {

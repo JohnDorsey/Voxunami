@@ -98,7 +98,7 @@ fn everything() -> Screen {
 /// The screen drawn with every block black and each button numbered by its place.
 fn drawn(screen: &Screen) -> ui::Ui {
     let actions = screen.actions();
-    screen.drawn(&|_| Color::BLACK, &mut |action| {
+    screen.drawn(&ui::Styles::default(), &|_| Color::BLACK, &mut |action| {
         actions.iter().position(|other| *other == action).unwrap() as u32
     })
 }
@@ -288,6 +288,7 @@ fn it_is_drawn_with_the_colours_of_its_looks_and_its_buttons_numbered_in_order()
     assert_eq!(screen.button_text("inner").as_deref(), Some("Inner"));
     assert_eq!(screen.button_text("absent"), None);
     let drawn = screen.drawn(
+        &ui::Styles::default(),
         &|block| {
             assert_eq!(*block, id("pack:stone"));
             Color([1, 2, 3])
@@ -425,6 +426,19 @@ proptest! {
             prop_assert_eq!(encoded(&screen), bytes);
         }
     }
+}
+
+#[test]
+fn bytes_nested_thousands_deep_are_refused_without_building_them() {
+    // The header of a screen, then a panel whose only part is a panel, and so on: without a guard while reading, this is
+    // as deep as the message is long and overflows the stack.
+    let mut bytes = vec![0u8, 0, 0];
+    for _ in 0..5_000 {
+        // a section: no title, a column, the default look, one part; which has no name and is a panel
+        bytes.extend([0, 0, 0, 1, 0, 0]);
+    }
+    bytes.extend([0, 0, 0, 0]);
+    assert!(decoded(&bytes).is_err());
 }
 
 // ---- reading plain data ----

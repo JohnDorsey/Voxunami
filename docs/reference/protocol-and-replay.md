@@ -1,4 +1,4 @@
-# The message stream and replays (protocol version 21)
+# The message stream and replays (protocol version 22)
 
 Implemented by `engine/protocol` (messages), `engine/transport` (carrying frames), `engine/server`, `engine/client`
 and `engine/replay`; scenarios that run them together are in `engine/end_to_end_tests`.

@@ -428,6 +428,8 @@ impl ClientPlugin for ClientBlockEditing {
                 root: Panel {
                     title: None,
                     color: Color([15, 15, 20]),
+                    title_color: Color::WHITE,
+                    border: Color::BORDER,
                     direction: Direction::Row,
                     children: placeable
                         .iter()
@@ -472,6 +474,8 @@ impl ClientPlugin for ClientBlockEditing {
                     Node::Panel(Panel {
                         title: None,
                         color: Color([25, 25, 35]),
+                        title_color: Color::WHITE,
+                        border: Color::BORDER,
                         direction: Direction::Row,
                         children: vec![
                             Node::Swatch {
@@ -499,6 +503,8 @@ impl ClientPlugin for ClientBlockEditing {
                 root: Panel {
                     title: Some("Inventory".to_owned()),
                     color: Color([15, 15, 20]),
+                    title_color: Color::WHITE,
+                    border: Color::BORDER,
                     direction: Direction::Column,
                     children,
                 },

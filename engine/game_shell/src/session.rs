@@ -238,6 +238,8 @@ pub struct Session<C: Connection, G: GameDefinition> {
     prompts: Vec<Prompt>,
     /// The forms the server has shown and not closed, in the order they were first shown: what the screen has besides the world.
     forms: Vec<crate::screen::ShownForm>,
+    /// What the looks of screens are drawn with.
+    styles: ui::Styles,
     mode: Mode,
     view_radius_bricks: i128,
     /// The level the player is in, and so the one they ask to watch.
@@ -408,6 +410,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             players: BTreeMap::new(),
             prompts: Vec::new(),
             forms: Vec::new(),
+            styles: ui::Styles::default(),
             mode,
             view_radius_bricks,
             level: LevelIndex::MAIN,
@@ -494,8 +497,10 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             ui::Color([byte(red), byte(green), byte(blue)])
         };
         match self.forms.iter_mut().find(|form| form.id == show.id) {
-            Some(form) => form.replace(show, &color),
-            None => self.forms.push(crate::screen::ShownForm::new(show, &color)),
+            Some(form) => form.replace(show, &self.styles, &color),
+            None => self
+                .forms
+                .push(crate::screen::ShownForm::new(show, &self.styles, &color)),
         }
     }
 
