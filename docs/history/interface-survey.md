@@ -196,6 +196,8 @@ The existing editor becomes a screen part. **Players can write books, notes and 
 
 ## Six questions for you
 
+*Answered in part on 2026-12-08: the owner accepted the recommendations on questions 2 to 6. Question 1 is still being discussed.*
+
 **1. Should screens be files in packs, things scripts build, or both?** I recommend both, as one kind of tree, filled in by the server. Files alone would leave players' scripts without screens; code alone would leave non-programmers unable to change anything.
 
 **2. Should the game's own hotbar, inventory and menus be ordinary files that a pack may restyle or replace?** I recommend yes. It is the largest opening for player content, and moving our own screens exposes weak spots in the format early. Keep a few engine screens fixed: leaving, settings, and "who made this".
