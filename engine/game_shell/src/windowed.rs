@@ -38,7 +38,7 @@ use crate::options::{PlayOptions, ReplayOptions, ViewOptions};
 use crate::paint_bridge::{Buttons, Painter};
 use crate::pointer_hold::PointerHold;
 use crate::reload::{DiskSource, DiskSources, Reloadable, Reloads, Watcher};
-use crate::screen::{Screen, ScreenKey, ScreenText, Source};
+use crate::screen::{ConfirmGuard, Screen, ScreenAction, ScreenKey, ScreenText, Source};
 use crate::session::{Mode, Session, ViewMode};
 use crate::view::{
     apply_occupancy, apply_shader_pack, apply_updates, camera_at, configure_renderer,
@@ -242,6 +242,8 @@ struct Viewer<G: GameDefinition> {
     paint_buttons: Buttons,
     /// What is owed to the capture of the mouse: Left Alt gave it back, or the window was left with it captured.
     pointer_hold: PointerHold,
+    /// Keeps a stray yes from sending a screen's command.
+    confirm_guard: ConfirmGuard,
     session: GameSession<G>,
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
@@ -377,6 +379,7 @@ impl<G: GameDefinition> Viewer<G> {
             painter: None,
             paint_buttons: Buttons::default(),
             pointer_hold: PointerHold::default(),
+            confirm_guard: ConfirmGuard::default(),
             session,
             keys: HashSet::new(),
             mouse_captured: false,
@@ -589,6 +592,10 @@ impl<G: GameDefinition> Viewer<G> {
         }
         self.focus = None;
         self.modal_source = source;
+        match source {
+            Some(Source::Confirm) => self.confirm_guard.asked(Instant::now()),
+            _ => self.confirm_guard.gone(),
+        }
     }
 
     /// Whether an interface has the player's input in a game being played (a recording takes none).
@@ -600,8 +607,19 @@ impl<G: GameDefinition> Viewer<G> {
     fn press_on_the_screen(&mut self, key: ScreenKey) {
         let screen = self.screen();
         if let Some(action) = screen.key(&mut self.focus, key) {
-            self.session.apply_screen_action(action);
+            self.do_on_the_screen(action);
         }
+    }
+
+    /// Acts on what the player did to the interface that has the input, and notices at once what has the input after it,
+    /// so that a second press that came with this one finds nothing chosen.
+    fn do_on_the_screen(&mut self, action: ScreenAction) {
+        if !self.confirm_guard.takes(&action, Instant::now()) {
+            return;
+        }
+        self.session.apply_screen_action(action);
+        let screen = self.screen();
+        self.follow_the_modal(&screen);
     }
 
     /// What a click on the left button does to the interface that has the input.
@@ -615,7 +633,7 @@ impl<G: GameDefinition> Viewer<G> {
             &[],
         );
         if let Some(action) = screen.click(&laid, self.cursor.0 as i32, self.cursor.1 as i32) {
-            self.session.apply_screen_action(action);
+            self.do_on_the_screen(action);
         }
     }
 
@@ -1303,7 +1321,11 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                     match event.state {
                         // An interface that takes the input takes every key: the world hears none.
                         ElementState::Pressed if viewer.modal_has_the_input() => {
-                            if let Some(key) = screen_key(code, viewer.modifiers.shift) {
+                            // (a key held down moves among the buttons, and presses nothing again)
+                            if let Some(key) = screen_key(code, viewer.modifiers.shift)
+                                && (!event.repeat
+                                    || matches!(key, ScreenKey::Next | ScreenKey::Previous))
+                            {
                                 viewer.press_on_the_screen(key);
                             }
                             if code == KeyCode::Escape {

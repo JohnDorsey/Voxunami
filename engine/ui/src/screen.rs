@@ -21,6 +21,9 @@ use crate::styles::Styles;
 pub const MAXIMUM_NAME: usize = 32;
 /// How many things a keyed text may be given to put into itself.
 pub const MAXIMUM_PARAMETERS: usize = 8;
+/// How much work filling a screen in may be: the written parts looked at and the rows of its repeats. A repeat that
+/// makes nothing costs as much to go through as one that does.
+const MAXIMUM_FILLING_STEPS: usize = 10_000;
 /// How many names a value may have with its dots: the value and the fields reached through it.
 pub const MAXIMUM_FIELDS: usize = 4;
 
@@ -663,6 +666,8 @@ struct Filling<'a> {
     items: Vec<(&'a str, &'a Data)>,
     /// The parts made so far.
     parts: usize,
+    /// The written parts looked at and rows begun so far.
+    steps: usize,
     /// The parts the screen was written with: room that rows of a repeat leave for what comes after them.
     reserved: usize,
 }
@@ -789,6 +794,7 @@ impl<'a> Filling<'a> {
         repeated: bool,
         made: &mut Vec<Part>,
     ) -> Result<(), ScreenError> {
+        self.steps += 1;
         let kind = match &part.kind {
             PartKind::When {
                 value,
@@ -816,6 +822,12 @@ impl<'a> Filling<'a> {
                     return self.parts_of(path, "empty", empty, repeated, made);
                 }
                 for (index, data) in items.iter().enumerate() {
+                    if self.steps >= MAXIMUM_FILLING_STEPS {
+                        self.parts += 1;
+                        made.push(rows_left_out(items.len() - index));
+                        break;
+                    }
+                    self.steps += 1;
                     let before = self.parts;
                     let mut row = Vec::new();
                     self.items.push((item, data));
@@ -969,6 +981,7 @@ impl Screen {
             values,
             items: Vec::new(),
             parts: 0,
+            steps: 0,
             reserved,
         };
         let shown = match &self.shown_if {

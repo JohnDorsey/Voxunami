@@ -137,3 +137,21 @@ fn a_key_is_one_the_engine_leaves_free() {
         "key: the engine uses KeyW"
     );
 }
+
+/// The window draws only ASCII, and a no-break space as a space: anything else would not be what the player is shown.
+#[test]
+fn a_command_is_only_letters_the_window_can_show_as_they_are() {
+    for line in [
+        "/say caf\u{e9}",
+        "/tp\u{a0}0 0 0",
+        "/say a\u{200b}b",
+        "/say \u{202e}x",
+    ] {
+        let refused = file(&[], vec![button("command", text(line))]).unwrap_err();
+        assert_eq!(
+            refused,
+            "children[0].command: a button's command is plain ASCII, so that the player is shown exactly what is sent",
+            "{line:?}"
+        );
+    }
+}

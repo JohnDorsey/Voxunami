@@ -2164,7 +2164,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         let opened = self.with_client_context(|host, context| {
             let name = context.settings().opened_screen.clone()?;
             let file = context.openable_screen(&name)?;
-            host.package_screen(&name, &file, context)
+            host.package_screen(&name, &file, context, &mut BTreeMap::new())
         });
         let mut screen = crate::screen::build(&self.prompts, &self.forms, &overlays, text);
         match opened {

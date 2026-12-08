@@ -10,6 +10,7 @@
 //! nothing while there is one.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use namespaced_id::NamespacedId;
 use plugin_host::{FormId, Prompt, PromptId, Sender, UiAction, UiShow};
@@ -158,6 +159,36 @@ pub enum ScreenAction {
     CloseOpened,
     /// Said whether the command a button asked for is to be sent.
     Confirm { send: bool },
+}
+
+/// How long the question before a command has to have been up before a yes is taken: longer than a double click.
+const CONFIRM_ARMS_AFTER: Duration = Duration::from_millis(500);
+
+/// Keeps a yes that was meant for something else from answering the question before a command: one that comes with the
+/// question, as the second half of a double click does. (This is the window's handling of input, by its own clock.)
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConfirmGuard {
+    asked: Option<Instant>,
+}
+
+impl ConfirmGuard {
+    /// The question has appeared.
+    pub fn asked(&mut self, now: Instant) {
+        self.asked = Some(now);
+    }
+
+    /// It is gone.
+    pub fn gone(&mut self) {
+        self.asked = None;
+    }
+
+    /// Whether the window is to act on this.
+    pub fn takes(&self, action: &ScreenAction, now: Instant) -> bool {
+        !matches!(action, ScreenAction::Confirm { send: true })
+            || self
+                .asked
+                .is_some_and(|asked| now.duration_since(asked) >= CONFIRM_ARMS_AFTER)
+    }
 }
 
 /// The interfaces to draw, in order (later over earlier), and where each came from.
@@ -388,7 +419,8 @@ impl Screen {
     }
 
     /// Asks, over everything, whether `line` is to be sent: a button of a screen asked for it, and the player sees exactly
-    /// what it would send. The first button is the one that does nothing, so that a number pressed twice sends nothing.
+    /// what it would send. No number says yes: the key that pressed the button under it, held or pressed again, sends
+    /// nothing. Yes is clicked, or chosen with the keyboard and pressed.
     pub fn ask_to_send(&mut self, line: &str) {
         self.sources.push(Source::Confirm);
         self.uis.push(Ui {
@@ -411,7 +443,7 @@ impl Screen {
                     },
                     Node::Button {
                         id: SEND_BUTTON,
-                        text: "2) Yes, send it".to_owned(),
+                        text: "Yes, send it".to_owned(),
                     },
                 ],
             },
@@ -448,7 +480,32 @@ impl Screen {
                 [Anchor::TopLeft, Anchor::Top, Anchor::TopRight].map(|anchor| (anchor, area)),
             );
         }
-        let mut laid = ui::layout_beside(&self.uis, size, scale, focus, &taken);
+        // A question of the engine's that has the input is laid out by itself, so that nothing else in the middle of the
+        // window can push it out of sight, and over everything.
+        let question = self.modal().filter(|&index| {
+            matches!(
+                self.sources.get(index),
+                Some(Source::Question(_) | Source::Confirm)
+            )
+        });
+        let mut rest = self.uis.clone();
+        if let Some(index) = question {
+            // (left in its place as nothing, so that every other button still says which interface it is of)
+            rest[index] = Ui {
+                modal: false,
+                anchor: Anchor::Center,
+                root: Panel {
+                    title: None,
+                    color: Color::BLACK,
+                    title_color: Color::WHITE,
+                    border: Color::BORDER,
+                    direction: Direction::Column,
+                    children: Vec::new(),
+                },
+            };
+            rest.truncate(index);
+        }
+        let mut laid = ui::layout_beside(&rest, size, scale, focus, &taken);
         laid.buttons.retain(|button| {
             let button = button.area;
             !areas.iter().any(|area| {
@@ -459,6 +516,18 @@ impl Screen {
             })
         });
         laid.draws.extend(banner.draws);
+        if let Some(index) = question {
+            let alone = ui::layout(std::slice::from_ref(&self.uis[index]), size, scale, focus);
+            laid.draws.extend(alone.draws);
+            laid.buttons = alone
+                .buttons
+                .into_iter()
+                .map(|button| ui::ButtonArea {
+                    ui: index,
+                    ..button
+                })
+                .collect();
+        }
         laid
     }
 
@@ -512,6 +581,9 @@ impl Screen {
                 self.pressed(modal, button)
             }
             ScreenKey::Number(number) => {
+                if self.sources[modal] == Source::Confirm && number != 1 {
+                    return None;
+                }
                 let button = *ids.get(number.checked_sub(1)?)?;
                 *focus = Some(button);
                 self.pressed(modal, button)
@@ -536,6 +608,125 @@ mod tests {
     use ui::{Direction as Way, Draw, layout};
 
     use super::*;
+
+    /// A screen of the middle of the window, as tall as a hostile file would make it.
+    fn tall(buttons: u32) -> Ui {
+        let mut children: Vec<Node> = (0..4).map(|_| Node::Space(64)).collect();
+        children.extend((1..=buttons).map(|id| Node::Button {
+            id,
+            text: "go".to_owned(),
+        }));
+        Ui {
+            modal: true,
+            anchor: Anchor::Center,
+            root: Panel {
+                title: Some("Tall".to_owned()),
+                color: Color::BLACK,
+                title_color: Color::WHITE,
+                border: Color::BORDER,
+                direction: Way::Column,
+                children,
+            },
+        }
+    }
+
+    #[test]
+    fn the_question_before_a_command_is_whole_on_the_window_whatever_else_is_in_the_middle() {
+        let line = format!("/say {}", "a".repeat(190));
+        for size in [(1280, 720), (320, 180)] {
+            let questions = [Prompt {
+                id: Id::new(1),
+                title: "A question of the server's".to_owned(),
+                options: vec!["a".to_owned(); 8],
+            }];
+            let mut screen = build(
+                &questions,
+                &[],
+                std::slice::from_ref(&tall(0)),
+                &ScreenText::default(),
+            );
+            screen.show_opened(
+                tall(2),
+                BTreeMap::from([(1, "a".to_owned()), (2, "b".to_owned())]),
+            );
+            screen.ask_to_send(&line);
+            let confirm = screen.modal().expect("the question has the input");
+            assert_eq!(screen.sources[confirm], Source::Confirm);
+            let laid = screen.layout(size, ui::scale_for_height(size.1 as u32), None, &[]);
+            assert_eq!(
+                laid.buttons.len(),
+                2,
+                "{size:?}: nothing under it can be clicked"
+            );
+            for button in &laid.buttons {
+                assert_eq!(button.ui, confirm);
+                let area = button.area;
+                assert!(
+                    area.x >= 0
+                        && area.y >= 0
+                        && area.x + area.width <= size.0
+                        && area.y + area.height <= size.1,
+                    "{size:?}: {area:?}"
+                );
+            }
+            // every letter of the line is drawn, and inside the window
+            let drawn: String = laid
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Text { text, y, .. } if *y >= 0 && *y < size.1 => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                drawn.matches('a').count() >= 190,
+                "{size:?}: the whole line is there to read"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_key_says_no_to_the_question_and_never_yes() {
+        let mut screen = Screen::default();
+        screen.ask_to_send("/fly");
+        let mut focus = None;
+        assert_eq!(
+            screen.key(&mut focus, ScreenKey::Number(1)),
+            Some(ScreenAction::Confirm { send: false })
+        );
+        assert_eq!(screen.key(&mut None, ScreenKey::Number(2)), None);
+        assert_eq!(
+            screen.key(&mut None, ScreenKey::Activate),
+            None,
+            "nothing is chosen yet"
+        );
+        // moving to it and pressing it is a thing done on purpose
+        let mut focus = None;
+        screen.key(&mut focus, ScreenKey::Next);
+        screen.key(&mut focus, ScreenKey::Next);
+        assert_eq!(
+            screen.key(&mut focus, ScreenKey::Activate),
+            Some(ScreenAction::Confirm { send: true })
+        );
+    }
+
+    #[test]
+    fn a_yes_that_comes_as_soon_as_the_question_does_is_not_taken() {
+        let start = std::time::Instant::now();
+        let later = |milliseconds| start + std::time::Duration::from_millis(milliseconds);
+        let yes = ScreenAction::Confirm { send: true };
+        let no = ScreenAction::Confirm { send: false };
+        let mut guard = ConfirmGuard::default();
+        assert!(!guard.takes(&yes, start), "no question has been seen");
+        guard.asked(start);
+        assert!(!guard.takes(&yes, later(100)), "a double click");
+        assert!(guard.takes(&no, later(100)), "no is always taken");
+        assert!(guard.takes(&yes, later(600)));
+        guard.gone();
+        assert!(!guard.takes(&yes, later(700)));
+        // anything but the question's answer is none of its business
+        assert!(guard.takes(&ScreenAction::CloseOpened, start));
+    }
 
     fn build_without_overlays(
         questions: &[Prompt],

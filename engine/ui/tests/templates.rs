@@ -593,3 +593,41 @@ proptest! {
         }
     }
 }
+
+/// Rows that make nothing are still rows: without a limit on them, a few repeats nested over a long list run for longer
+/// than the world will last, on the server that fills a script's screen.
+#[test]
+fn repeats_that_make_nothing_are_still_counted_and_stop() {
+    let nested = each("l", "a", vec![each("l", "b", vec![each("l", "c", vec![])])]);
+    let screen = read(&of(vec![nested, part("label", &[("text", text("after"))])]));
+    let long = list(vec![number(0); 999]);
+    let filled = screen.filled(&values(&[("l", long)])).unwrap();
+    filled.check().unwrap();
+    let shown = labels(&screen, &[("l", list(vec![number(0); 999]))]);
+    assert!(
+        shown.iter().any(|word| word.ends_with(" more")),
+        "it says that it stopped: {shown:?}"
+    );
+    assert_eq!(shown.last().map(String::as_str), Some("after"));
+
+    // nor do parts that a condition hides go uncounted
+    let hidden = each(
+        "l",
+        "a",
+        vec![each(
+            "l",
+            "b",
+            vec![part("label", &[("text", text("x")), ("if", value("no"))])],
+        )],
+    );
+    let screen = read(&of(vec![hidden]));
+    let given = [
+        ("l", list(vec![number(0); 999])),
+        ("no", Data::Truth(false)),
+    ];
+    assert!(
+        labels(&screen, &given)
+            .iter()
+            .any(|word| word.ends_with(" more"))
+    );
+}

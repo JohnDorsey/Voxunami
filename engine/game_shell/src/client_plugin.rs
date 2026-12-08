@@ -567,6 +567,9 @@ fn translated(screen: ui::Screen, context: &ClientContext<'_>) -> ui::Screen {
     }
 }
 
+/// How many screens that are always shown a window draws at once, the first by name: more than a window has room for.
+const MOST_SCREENS_ALWAYS_SHOWN: usize = 32;
+
 /// The live values every game has.
 fn engine_values(registrar: &mut ClientRegistrar<'_>) {
     registrar.value("engine:position", |context| {
@@ -682,10 +685,16 @@ impl ClientHost {
             .iter_mut()
             .filter_map(|hook| hook(context))
             .collect();
-        for (name, file) in &context.view.interface.screens {
-            if file.shown_always
-                && let Some((panel, _)) = self.package_screen(name, file, context)
-            {
+        let mut values = BTreeMap::new();
+        let shown = context
+            .view
+            .interface
+            .screens
+            .iter()
+            .filter(|(_, file)| file.shown_always)
+            .take(MOST_SCREENS_ALWAYS_SHOWN);
+        for (name, file) in shown {
+            if let Some((panel, _)) = self.package_screen(name, file, context, &mut values) {
                 panels.push(panel);
             }
         }
@@ -706,17 +715,17 @@ impl ClientHost {
         name: &NamespacedId,
         file: &ui::ScreenFile,
         context: &ClientContext<'_>,
+        values: &mut BTreeMap<String, ui::Data>,
     ) -> Option<(ui::Ui, BTreeMap<u32, String>)> {
-        let values = file
-            .screen
-            .wanted_values()
-            .into_iter()
-            .filter_map(|wanted| {
-                let value = self.values.get_mut(&wanted)?(context);
-                Some((wanted, value))
-            })
-            .collect();
-        match file.screen.filled(&values) {
+        for wanted in file.screen.wanted_values() {
+            if !values.contains_key(&wanted)
+                && let Some(hook) = self.values.get_mut(&wanted)
+            {
+                let value = hook(context);
+                values.insert(wanted, value);
+            }
+        }
+        match file.screen.filled(values) {
             Ok(filled) if filled.is_empty() => None,
             Ok(filled) => {
                 let mut buttons = BTreeMap::new();

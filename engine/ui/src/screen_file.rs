@@ -86,6 +86,12 @@ fn command(path: &str, line: &str) -> Result<Does, ReadError> {
             "a button's command has no holes ({...}) and no line breaks: the player is shown exactly what is sent",
         );
     }
+    if !line.chars().all(|letter| (' '..='~').contains(&letter)) {
+        return wrong(
+            path,
+            "a button's command is plain ASCII, so that the player is shown exactly what is sent",
+        );
+    }
     if line.chars().count() > MAXIMUM_BUTTON_COMMAND {
         return wrong(
             path,

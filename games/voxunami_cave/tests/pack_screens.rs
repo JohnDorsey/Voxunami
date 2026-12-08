@@ -95,6 +95,18 @@ fn press(player: &mut Player, number: usize) {
     player.apply_screen_action(action);
 }
 
+/// Chooses the second button of the question with the keyboard and presses it.
+fn say_yes(player: &mut Player) {
+    let screen = screen(player);
+    let mut focus = None;
+    screen.key(&mut focus, ScreenKey::Next);
+    screen.key(&mut focus, ScreenKey::Next);
+    let action = screen
+        .key(&mut focus, ScreenKey::Activate)
+        .expect("the button that sends it is chosen");
+    player.apply_screen_action(action);
+}
+
 fn escape(player: &mut Player) {
     let screen = screen(player);
     let action = screen
@@ -138,8 +150,13 @@ fn a_key_opens_a_packs_screen_and_a_command_is_sent_only_after_the_player_has_se
     tick(&mut rig, &mut player, 3);
     assert!(!in_survival(&mut player));
 
+    // no number says yes: the key that pressed the button, pressed again, sends nothing
     press(&mut player, 1);
-    press(&mut player, 2);
+    assert_eq!(
+        screen(&mut player).key(&mut None, ScreenKey::Number(2)),
+        None
+    );
+    say_yes(&mut player);
     tick(&mut rig, &mut player, 3);
     assert!(
         in_survival(&mut player),

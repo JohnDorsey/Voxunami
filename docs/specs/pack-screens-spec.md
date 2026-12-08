@@ -159,10 +159,10 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 
 **Step 4 (2026-12-08):** `screen_additions` (applied after every pack's replacements, so one pack's addition outlives another's replacement) and `languages` (`.language CODE`); the game declares its live values with samples, and a screen file is checked against them as it loads (a misspelt value or field, or live and given values mixed, is an error); `check-pack` counts screen files; `draw-screen`; the flight's numbers (a game message beside the readout lines); the guide in `pack-format.md`, whose examples the launcher's test loads and draws. **Not built:** `pack-schema` does not yet write schemas for screen, style or language files, so editors cannot complete them; `check-pack` is what checks them.
 
-**Step 5 (2026-12-08):** a file's `key`, `command`, `open` and `close`; `.screen [NAME|close]`; the window's own question before a command ("Send this command?", with *No* as button 1, so a number pressed twice sends nothing; Escape is no); `server.screens.show(player, "pack:name", ...)`. Where it differs or adds:
+**Step 5 (2026-12-08):** a file's `key`, `command`, `open` and `close`; `.screen [NAME|close]`; the window's own question before a command ("Send this command?"; *No* is button 1 and Escape is no; **no number says yes**: it is clicked, or chosen with Tab or the arrows and pressed); `server.screens.show(player, "pack:name", ...)`. Where it differs or adds:
 - A file is a window's or a script's, never both: `command`, `open`, `close`, `key` and `shown` on one side, `action` on the other.
 - What a window's buttons do is held by the file and is not in the screen format, so nothing a server or a script sends can carry a command.
-- A command is a `/` line of at most 200 letters with no `{`, `}` or line break.
+- A command is a `/` line of at most 200 plain ASCII letters with no `{` or `}`.
 - A key is a letter, a digit or F1 to F12, not one the engine takes (W, A, S, D, T, O). **[my list]**
 - One screen of a pack's is open at a time. `open` must name a screen a player can open, checked when the packs load.
 - **Checked** in a Cave session: key, question (no, Escape, yes), pages, `.screen`, the game's key winning, a script showing a pack's screen and the refusals.
@@ -172,3 +172,10 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 **Step 8 (2026-12-08):** `/reload` and `--watch` on a server already carried the screens, being part of the package; a script can show a screen that a reload added. A window's `.reload interface` (and `--watch`) reads the player's own folder again. **Checked** through a real server thread for the server's half; the window's own reload was not tried (it needs a window).
 
 **Step 7 (pictures and lettering): not built.** It needs textured drawing in the renderer, which today draws every letter and panel as flat rectangles; it is held for the owner to ask for after trying the rest.
+
+**A second reader (2026-12-08)** attacked steps 1 to 8 and found what the tests had not; each now has a test that failed first, but for the two noted.
+- A tall pack screen pushed the question below the window, where a pack could then have it answered unseen. The engine's questions are now laid out by themselves, over everything, and nothing under them can be clicked.
+- The question could be answered by the key or click meant for the button under it. Numbers no longer say yes, a held key presses nothing again, and a yes within half a second of the question is dropped. (The held key is the window's, not tested.)
+- Repeats nested over long lists that made nothing ran for hours, **on the server** for any script that shows a screen. Filling a screen is now at most 10,000 steps.
+- The same froze a client; also a window now draws at most 32 always-shown screens and works each live value out once a frame. **[my numbers]** (The 32 is not tested.)
+- Non-ASCII in a command did not draw as what was sent. Commands are ASCII.
