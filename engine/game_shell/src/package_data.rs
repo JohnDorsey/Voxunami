@@ -14,7 +14,7 @@ use block_models::{
     MOST_TILES_OF_A_SIZE, PropertyError, PropertySchema, TileRef,
 };
 use content_registry::IdentifierRegistry;
-use data_packs::{Tile, is_tile_size};
+use data_packs::{InterfaceFiles, MAXIMUM_SCREENS, Tile, is_tile_size};
 use namespaced_id::NamespacedId;
 use voxel_grid::GridLayout;
 use world_view::ViewChannels;
@@ -32,6 +32,8 @@ pub enum PackageError {
     NoBlockRegistry(NamespacedId),
     #[error("the blocks need {materials} colours and at most {limit} can be drawn")]
     TooManyMaterials { materials: usize, limit: usize },
+    #[error("the package's screens cannot be read: {0}")]
+    Screens(String),
 }
 
 /// Whether the renderer can draw a table's colours (a block each, and the colours of states): it draws at most
@@ -70,6 +72,8 @@ pub struct PackageData {
     /// The pictures of the blocks, by size, smallest first: each size's pictures in the order of their places (the pictures of a block name them by size number and
     /// place), the sizes all different, each picture as big as its size says. Raw pixels: a client never decodes an image it was sent.
     pub tile_classes: Vec<Vec<Tile>>,
+    /// The screens and looks, as their files say them: what a client reads and draws.
+    pub interface: InterfaceFiles,
     /// Values of properties that blocks have **on the server alone** (such as what a generated material weighs): they are in the tables made of this package and **not
     /// in its bytes** ([`PackageData::encode`]), so no client and no recording is given them. A decoded package has none.
     pub server_only: ServerOnly,
@@ -92,6 +96,7 @@ impl PackageData {
             orientation_channel: None,
             light_channel: None,
             ambient_light: 0,
+            interface: Default::default(),
             tile_classes: Vec::new(),
             server_only: ServerOnly::new(),
         }
@@ -115,6 +120,18 @@ impl PackageData {
 
     /// The blocks whose definitions give a true value for the property `key` (a flag a game reads, such as which blocks a player
     /// can place), in the order of the blocks. A block with no definition is not among them.
+    /// The colour a block is drawn in on a screen: its definition's, or magenta for one there is none of.
+    pub fn swatch_color(&self, block: &NamespacedId) -> ui::Color {
+        let [red, green, blue] = self
+            .blocks
+            .iter()
+            .find(|(identifier, _)| identifier == block)
+            .and_then(|(_, definition)| definition.as_ref())
+            .map_or([1.0, 0.0, 1.0], |definition| definition.color);
+        let byte = |component: f32| (component.clamp(0.0, 1.0) * 255.0).round() as u8;
+        ui::Color([byte(red), byte(green), byte(blue)])
+    }
+
     pub fn blocks_with(&self, key: &block_models::PropertyKey<bool>) -> Vec<NamespacedId> {
         let key: NamespacedId = key
             .id()
@@ -270,6 +287,15 @@ impl PackageData {
             }
         }
         writer.write_u8(self.ambient_light);
+        writer.write_varint(self.interface.screens.len() as u64);
+        for (identifier, text) in &self.interface.screens {
+            writer.write_identifier(identifier);
+            writer.write_string(text);
+        }
+        writer.write_varint(self.interface.styles.len() as u64);
+        for text in &self.interface.styles {
+            writer.write_string(text);
+        }
         writer.write_varint(self.tile_classes.len() as u64);
         for class in &self.tile_classes {
             let first = class.first().expect("a size of pictures has a picture");
@@ -324,6 +350,27 @@ impl PackageData {
         let light_channel = optional_channel(&mut reader)?;
         let orientation_channel = optional_channel(&mut reader)?;
         let ambient_light = reader.read_u8()?;
+        let mut interface = InterfaceFiles::default();
+        let count = reader.read_count(2)?;
+        if count > MAXIMUM_SCREENS {
+            return Err(DecodeError::Invalid("the package has too many screens"));
+        }
+        for _ in 0..count {
+            let identifier = reader.read_identifier()?;
+            // in order and each once, so that a package has one byte string
+            if interface
+                .screens
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= identifier)
+            {
+                return Err(DecodeError::Invalid("the screens are not in order"));
+            }
+            let text = reader.read_string()?.to_owned();
+            interface.screens.insert(identifier, text);
+        }
+        for _ in 0..reader.read_count(1)? {
+            interface.styles.push(reader.read_string()?.to_owned());
+        }
         let class_count = reader.read_count(2)?;
         if class_count > MOST_TILE_SIZES {
             return Err(DecodeError::Invalid(
@@ -406,6 +453,7 @@ impl PackageData {
             light_channel,
             ambient_light,
             tile_classes,
+            interface,
             server_only: ServerOnly::new(),
         })
     }
@@ -420,6 +468,30 @@ mod tests {
 
     fn id(text: &str) -> NamespacedId {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_screens_and_looks_survive_the_bytes_and_are_in_order_there() {
+        let mut package = sample();
+        package.interface.screens = [
+            (id("a:one"), "{\"type\":\"screen\"}".to_owned()),
+            (id("b:two"), "{}".to_owned()),
+        ]
+        .into();
+        package.interface.styles = vec!["{}".to_owned(), "{\"good\":{}}".to_owned()];
+        let bytes = package.encode();
+        assert_eq!(PackageData::decode(&bytes), Ok(package.clone()));
+        // the first screen renamed so that the two are out of order: the bytes are of the same length
+        let at = bytes
+            .windows(5)
+            .position(|found| found == b"a:one")
+            .expect("the name is in the bytes");
+        let mut swapped = bytes.clone();
+        swapped[at] = b'c';
+        assert_eq!(
+            PackageData::decode(&swapped),
+            Err(DecodeError::Invalid("the screens are not in order"))
+        );
     }
 
     fn sample() -> PackageData {
@@ -446,6 +518,7 @@ mod tests {
             orientation_channel: None,
             light_channel: Some(id("test_game:light")),
             ambient_light: 90,
+            interface: Default::default(),
             tile_classes: Vec::new(),
             server_only: ServerOnly::new(),
         }

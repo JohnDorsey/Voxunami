@@ -282,3 +282,110 @@ fn in_survival_the_hotbar_counts_what_the_player_has_and_the_inventory_panel_lis
     player.key_pressed(KeyCode::KeyE);
     assert_eq!(overlays(&mut player).len(), 1);
 }
+
+/// A panel as Cave's screens draw one: the border and the title colour are those of every panel.
+fn cave_panel(
+    title: Option<&str>,
+    color: [u8; 3],
+    direction: Direction,
+    children: Vec<Node>,
+) -> Panel {
+    Panel {
+        title: title.map(str::to_owned),
+        color: Color(color),
+        title_color: Color::WHITE,
+        border: Color::BORDER,
+        direction,
+        children,
+    }
+}
+
+/// Everything of both screens, to the colour: what the files that describe them must come to.
+#[test]
+fn the_hotbar_and_the_inventory_are_drawn_exactly_so() {
+    let mut rig = Rig::new();
+    let (mut player, _) = hovering(&mut rig);
+    tick(&mut rig, &mut player, 2);
+    let package = voxunami_cave::content::CaveContent::new().package_data();
+    let color_of = |block: &str| {
+        let wanted: namespaced_id::NamespacedId = block.parse().unwrap();
+        let definition = package
+            .blocks
+            .iter()
+            .find(|(identifier, _)| *identifier == wanted)
+            .and_then(|(_, definition)| definition.as_ref())
+            .expect("the package has the block");
+        byte_color(definition.color)
+    };
+    let placeable = package.blocks_with(&voxunami_cave::items::PLACEABLE);
+    let hotbar = |count: &dyn Fn(usize) -> Option<u32>| Ui {
+        modal: false,
+        anchor: Anchor::Bottom,
+        root: cave_panel(
+            None,
+            [15, 15, 20],
+            Direction::Row,
+            placeable
+                .iter()
+                .enumerate()
+                .map(|(index, block)| Node::Swatch {
+                    color: color_of(block.as_str()),
+                    count: count(index),
+                    selected: index == 0,
+                })
+                .collect(),
+        ),
+    };
+    let inventory = |rows: Vec<Node>| Ui {
+        modal: false,
+        anchor: Anchor::Right,
+        root: cave_panel(Some("Inventory"), [15, 15, 20], Direction::Column, rows),
+    };
+    let on_screen = |player: &mut Player| -> Vec<Ui> {
+        overlays(player).into_iter().map(|(_, ui)| ui).collect()
+    };
+    assert_eq!(on_screen(&mut player), [hotbar(&|_| None)]);
+
+    player.send_command("/gamemode survival");
+    tick(&mut rig, &mut player, 2);
+    player.key_pressed(KeyCode::KeyE);
+    let nothing = Node::Label {
+        text: "nothing".to_owned(),
+        color: Color([180, 180, 180]),
+    };
+    assert_eq!(
+        on_screen(&mut player),
+        [hotbar(&|_| Some(0)), inventory(vec![nothing])]
+    );
+
+    // The ground under the player is grass: breaking it puts one in the inventory.
+    player.mouse_pressed(MouseButton::Primary);
+    tick(&mut rig, &mut player, 20);
+    let grass = placeable
+        .iter()
+        .position(|block| block.as_str() == "base_blocks:grass")
+        .unwrap();
+    let row = Node::Panel(cave_panel(
+        None,
+        [25, 25, 35],
+        Direction::Row,
+        vec![
+            Node::Swatch {
+                color: color_of("base_blocks:grass"),
+                count: Some(1),
+                selected: false,
+            },
+            Node::Label {
+                text: "grass".to_owned(),
+                color: Color::WHITE,
+            },
+        ],
+    ));
+    assert_eq!(
+        on_screen(&mut player),
+        [
+            hotbar(&|index| Some(u32::from(index == grass))),
+            inventory(vec![row])
+        ]
+    );
+}

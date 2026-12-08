@@ -70,6 +70,8 @@ fn pack(
     };
     RawPack {
         textures: Vec::new(),
+        screens: Vec::new(),
+        styles: Vec::new(),
         folder: folder.to_owned(),
         manifest: format!(r#"{{ "id": "{folder}", "depends_on": [{dependencies}] }}"#),
         blocks: files(blocks),
@@ -79,8 +81,15 @@ fn pack(
 }
 
 fn load(packs: &[RawPack]) -> Result<Loaded, Vec<String>> {
-    load_packs(packs, &base(), &[], &schema(), &BodyContext::NONE)
-        .map_err(|errors| errors.0.iter().map(ToString::to_string).collect())
+    load_packs(
+        packs,
+        &base(),
+        &[],
+        &Default::default(),
+        &schema(),
+        &BodyContext::NONE,
+    )
+    .map_err(|errors| errors.0.iter().map(ToString::to_string).collect())
 }
 
 fn names(loaded: &Loaded) -> Vec<String> {
@@ -296,8 +305,15 @@ fn with_pictures(mut pack: RawPack, pictures: Vec<RawTexture>) -> RawPack {
 }
 
 fn load_with_game_pictures(packs: &[RawPack], game: &[GameTexture]) -> Result<Loaded, Vec<String>> {
-    load_packs(packs, &base(), game, &schema(), &BodyContext::NONE)
-        .map_err(|errors| errors.0.iter().map(ToString::to_string).collect())
+    load_packs(
+        packs,
+        &base(),
+        game,
+        &Default::default(),
+        &schema(),
+        &BodyContext::NONE,
+    )
+    .map_err(|errors| errors.0.iter().map(ToString::to_string).collect())
 }
 
 fn close(found: [f32; 3], wanted: [f32; 3]) {

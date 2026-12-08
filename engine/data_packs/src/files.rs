@@ -12,7 +12,9 @@ pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
 /// The folders of a pack that are read. Anything else is an error: a pack with a `recipes` folder that nothing reads would be reported as fine and then do
 /// nothing, which is the worst thing a checker can say.
-const READ_FOLDERS: [&str; 4] = ["blocks", "patches", "bodies", "textures"];
+const READ_FOLDERS: [&str; 6] = [
+    "blocks", "patches", "bodies", "textures", "screens", "styles",
+];
 
 pub(crate) fn problem(file: String, message: impl Into<String>) -> PackError {
     PackError {
@@ -105,6 +107,32 @@ fn textures(files: &Files, pack: &str, errors: &mut Vec<PackError>) -> Vec<RawTe
     textures
 }
 
+/// The `.json` files of `screens`, named `name`, and those in a folder of it named for a namespace, named
+/// `namespace/name`: the screens of another pack that this one replaces.
+fn screen_files(files: &Files, pack: &str, errors: &mut Vec<PackError>) -> Vec<RawFile> {
+    let mut found = json_files(files, pack, "screens", errors);
+    for (path, bytes) in files.range("screens/".to_owned()..) {
+        let Some(rest) = path.strip_prefix("screens/") else {
+            break;
+        };
+        let Some(name) = rest
+            .strip_suffix(".json")
+            .filter(|name| name.matches('/').count() == 1)
+        else {
+            continue;
+        };
+        match text_of(bytes, &format!("{pack}/screens/{rest}")) {
+            Ok(text) => found.push(RawFile {
+                name: name.to_owned(),
+                text,
+            }),
+            Err(error) => errors.push(error),
+        }
+    }
+    found.sort_by(|first, second| first.name.cmp(&second.name));
+    found
+}
+
 fn unread_folders(files: &Files, pack: &str, errors: &mut Vec<PackError>) {
     let names: BTreeSet<&str> = files
         .keys()
@@ -121,7 +149,7 @@ fn unread_folders(files: &Files, pack: &str, errors: &mut Vec<PackError>) {
         errors.push(problem(
             format!("{pack}/{name}"),
             format!(
-                "nothing reads this folder{hint}; a pack's folders are \"blocks\", \"patches\", \"bodies\" and \"textures\""
+                "nothing reads this folder{hint}; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\" and \"styles\""
             ),
         ));
     }
@@ -157,6 +185,8 @@ pub(crate) fn raw_pack(pack: &str, files: &Files, errors: &mut Vec<PackError>) -
     let patches = json_files(&files, pack, "patches", errors);
     let bodies = json_files(&files, pack, "bodies", errors);
     let textures = textures(&files, pack, errors);
+    let screens = screen_files(&files, pack, errors);
+    let styles = json_files(&files, pack, "styles", errors);
     Some(RawPack {
         folder: pack.to_owned(),
         manifest,
@@ -164,5 +194,7 @@ pub(crate) fn raw_pack(pack: &str, files: &Files, errors: &mut Vec<PackError>) -
         patches,
         bodies,
         textures,
+        screens,
+        styles,
     })
 }

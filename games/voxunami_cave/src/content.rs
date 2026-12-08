@@ -69,8 +69,8 @@ pub fn dev_docking_port_id() -> NamespacedId {
         .expect("constant identifier is valid")
 }
 
-/// Cave's own pack, as the canonical archive `build.rs` makes of the `data` folder (`pack.json`, `blocks/*.json`, `bodies/*.json`; `docs/specs/pack-archive-spec.md`,
-/// step 3).
+/// Cave's own pack, as the canonical archive `build.rs` makes of the `data` folder (`pack.json`, `blocks/*.json`, `bodies/*.json`, `screens/*.json`, `styles/*.json`;
+/// `docs/specs/pack-archive-spec.md`, step 3).
 const PACK_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/voxunami_cave.pack.zip"));
 
 /// The id of Cave's pack, which is its namespace.
@@ -365,6 +365,7 @@ impl CaveContent {
             default_generator: rolling_hills_generator_identifier(),
             assignment_cube_level: ASSIGNMENT_CUBE_LEVEL,
             ambient_light: AMBIENT_LIGHT,
+            interface: data_packs::builtin_interface(pack()),
         };
         Self {
             blocks: ids,

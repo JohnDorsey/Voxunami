@@ -1,0 +1,22 @@
+{
+  "type": "screen",
+  "shown": "always",
+  "place": "bottom",
+  "direction": "row",
+  "style": "voxunami_cave:panel",
+  "children": [
+    {
+      "type": "each",
+      "list": {"value": "voxunami_cave:placeable"},
+      "as": "slot",
+      "children": [
+        {
+          "type": "swatch",
+          "block": {"value": "slot.block"},
+          "count": {"value": "slot.count"},
+          "selected": {"value": "slot.selected"}
+        }
+      ]
+    }
+  ]
+}

@@ -340,8 +340,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // The graphics branch merged into `main` (2026-12-08; protocol 21): the length predicted before the run as what each side had added to their common base,
 // 59,210 + 59,470 - 59,203 = 59,477; the stream's hash is measured.
 // Looks by name (2026-12-08; protocol 22): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
+// Screen files in the package (2026-12-08): a game with no screens says so in 2 bytes, predicted from the files before the run: the stream is 59,477 to 59,479. The saved world's hash did not move.
 const PINNED: (u64, usize, u64) = (
-    16_928_495_795_129_106_885,
-    59_477,
+    4_504_939_674_239_035_411,
+    59_479,
     15_563_235_043_056_448_435,
 );

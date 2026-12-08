@@ -31,6 +31,8 @@ fn pack(
     };
     RawPack {
         textures: Vec::new(),
+        screens: Vec::new(),
+        styles: Vec::new(),
         folder: folder.to_owned(),
         manifest: format!(r#"{{ "id": "{folder}", "depends_on": [{dependencies}] }}"#),
         blocks: blocks.iter().map(|(name, text)| file(name, text)).collect(),
@@ -47,6 +49,7 @@ fn load(packs: &[RawPack]) -> Result<Loaded, Vec<String>> {
         &[(id("base:stone"), BlockDefinition::cube([0.5; 3]))]
             as &[(NamespacedId, BlockDefinition)],
         &[],
+        &Default::default(),
         &PropertySchema::new(),
         &BodyContext {
             families: &families,

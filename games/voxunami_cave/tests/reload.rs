@@ -23,6 +23,8 @@ fn file(name: &str, text: &str) -> RawFile {
 /// A pack with a block of the colour `marble`, and the lamps of the game made as bright as `lamp` says.
 fn the_pack(marble: &str, lamp: u32) -> Vec<RawPack> {
     vec![RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),

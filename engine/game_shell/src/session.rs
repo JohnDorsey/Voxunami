@@ -238,8 +238,8 @@ pub struct Session<C: Connection, G: GameDefinition> {
     prompts: Vec<Prompt>,
     /// The forms the server has shown and not closed, in the order they were first shown: what the screen has besides the world.
     forms: Vec<crate::screen::ShownForm>,
-    /// What the looks of screens are drawn with.
-    styles: ui::Styles,
+    /// The screens and looks of the package.
+    interface: ui::Interface,
     mode: Mode,
     view_radius_bricks: i128,
     /// The level the player is in, and so the one they ask to watch.
@@ -356,6 +356,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         let view_channels =
             package.view_channels(client.world().world().main().overrides.layout())?;
         let settings = ClientSettings::new(package.ambient_light);
+        let interface =
+            data_packs::read_interface(&package.interface).map_err(PackageError::Screens)?;
         let worker_count = std::thread::available_parallelism()
             .map_or(2, |count| count.get().saturating_sub(1).max(2));
         let view_settings = ViewSettings {
@@ -410,7 +412,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             players: BTreeMap::new(),
             prompts: Vec::new(),
             forms: Vec::new(),
-            styles: ui::Styles::default(),
+            interface,
             mode,
             view_radius_bricks,
             level: LevelIndex::MAIN,
@@ -486,21 +488,15 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
 
     /// Takes in a screen the server shows, or a new edition of one.
     fn screen_shown(&mut self, show: UiShow) {
-        let blocks = &self.package.blocks;
-        let color = |block: &namespaced_id::NamespacedId| {
-            let [red, green, blue] = blocks
-                .iter()
-                .find(|(identifier, _)| identifier == block)
-                .and_then(|(_, definition)| definition.as_ref())
-                .map_or([1.0, 0.0, 1.0], |definition| definition.color);
-            let byte = |component: f32| (component.clamp(0.0, 1.0) * 255.0).round() as u8;
-            ui::Color([byte(red), byte(green), byte(blue)])
-        };
+        let package = &self.package;
+        let color = |block: &namespaced_id::NamespacedId| package.swatch_color(block);
         match self.forms.iter_mut().find(|form| form.id == show.id) {
-            Some(form) => form.replace(show, &self.styles, &color),
-            None => self
-                .forms
-                .push(crate::screen::ShownForm::new(show, &self.styles, &color)),
+            Some(form) => form.replace(show, &self.interface.styles, &color),
+            None => self.forms.push(crate::screen::ShownForm::new(
+                show,
+                &self.interface.styles,
+                &color,
+            )),
         }
     }
 
@@ -1272,7 +1268,11 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .view_channels(self.client.world().world().main().overrides.layout())
             .map_err(|error| refuse(error.to_string()))?;
 
+        let interface = data_packs::read_interface(&package.interface)
+            .map_err(|error| refuse(PackageError::Screens(error).to_string()))?;
+
         // All of it is good: swap.
+        self.interface = interface;
         self.package = package;
         let keeps_the_meshes =
             view_channels == self.view_channels && table.keeps_the_meshes_of(&self.block_table);
@@ -1978,6 +1978,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             camera: &drawn,
             block_table: &self.block_table,
             package: &self.package,
+            interface: &self.interface,
             players: &self.players,
             entities: self.client.world().entities(),
             prompts: &self.prompts,

@@ -254,6 +254,7 @@ mod tests {
             orientation_channel: None,
             light_channel: None,
             ambient_light: 0,
+            interface: Default::default(),
             tile_classes: Vec::new(),
             server_only: Default::default(),
         }

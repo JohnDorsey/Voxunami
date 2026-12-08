@@ -622,6 +622,7 @@ mod tests {
         let camera = camera_at([0.0; 3], 0.0, 0.0);
         let table = BlockTable::of_cubes(&[false]);
         let package = crate::package_data::PackageData::for_tests();
+        let interface = ui::Interface::default();
         let players = BTreeMap::new();
         let entities = client::ClientEntities::default();
         let mut host = ClientHost::new(&[]).expect("the shell's commands register");
@@ -629,6 +630,7 @@ mod tests {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts,

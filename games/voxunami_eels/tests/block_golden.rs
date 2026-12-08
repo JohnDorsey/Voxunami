@@ -67,7 +67,8 @@ const PINNED_NAMES: &[&str] = &[
 /// `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the
 /// three games was the old one again.
 /// Bounce (2026-12-06): the engine declares `engine:restitution`, so the package is 153 bytes longer, 1,761 to 1,914, and so is the stream of `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the three games was the old one again.
-const PINNED_PACKAGE: (usize, u64) = (1914, 3_262_745_825_408_275_030);
+/// Screen files in the package (2026-12-08): a game with no screens says so in 2 bytes, predicted from the files before the run: the package is 1,914 to 1,916. The saved world's hash did not move.
+const PINNED_PACKAGE: (usize, u64) = (1916, 9_220_152_217_153_860_038);
 
 /// Moved on 2026-11-09 by the new word `joint none` in every line (the dev ball joint, `decisions/joints-and-cars.md`, step 2): the behaviour digests are of text that has the word, and
 /// the control is that the old text, with the word taken out, has the old digest for every block (5 of 5) and the palette line is as it was.

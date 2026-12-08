@@ -10,6 +10,7 @@ mod error;
 mod face_colors;
 mod family;
 mod files;
+mod interface;
 mod load;
 mod manifest;
 mod patch;
@@ -31,6 +32,7 @@ pub use directory::{
 };
 pub use error::{PackError, PackErrors};
 pub use family::{FamilyData, FamilyParameters, FamilyProblem};
+pub use interface::{InterfaceFiles, MAXIMUM_SCREENS, builtin_interface, read_interface};
 pub use load::{Loaded, RawFile, RawPack, RawTexture, load_packs};
 pub use manifest::{PackManifest, read_manifest};
 pub use patch::{Operation, Patch, PatchValue, Place, PropertyValue, read_patch};

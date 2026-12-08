@@ -650,6 +650,8 @@ mod tests {
             blocks: Vec::new(),
             patches: Vec::new(),
             bodies: Vec::new(),
+            screens: Vec::new(),
+            styles: Vec::new(),
             textures: textures
                 .iter()
                 .map(|(name, size, rgba)| RawTexture {

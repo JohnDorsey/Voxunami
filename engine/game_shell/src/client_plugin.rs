@@ -120,6 +120,8 @@ pub(crate) struct SessionView<'a> {
     pub block_table: &'a BlockTable,
     /// What the server said the world looks like (the table above is made from it).
     pub package: &'a PackageData,
+    /// The screens and looks the package has.
+    pub interface: &'a ui::Interface,
     pub players: &'a BTreeMap<ClientId, PlayerState>,
     /// Every entity the client has been told of.
     pub entities: &'a ClientEntities,
@@ -272,6 +274,8 @@ pub enum ClientRegistrationError {
     BadMessage(String),
     #[error("the entity kind {0} is given an appearance twice")]
     DuplicateAppearance(NamespacedId),
+    #[error("the live value {0} is offered twice")]
+    DuplicateValue(NamespacedId),
 }
 
 /// How an entity is drawn until it has a model: as a box. The box is centred `centre_offset` voxels from the
@@ -291,6 +295,7 @@ type MessageHook = Box<dyn FnMut(&[u8]) -> bool + Send>;
 type ViewHook = Box<dyn FnMut(ViewChannels) -> ViewChannels + Send>;
 type HudHook = Box<dyn FnMut(&ClientContext<'_>) -> Option<String> + Send>;
 type OverlayHook = Box<dyn FnMut(&ClientContext<'_>) -> Option<ui::Ui> + Send>;
+type ValueHook = Box<dyn FnMut(&ClientContext<'_>) -> ui::Data + Send>;
 type AppearanceHook = Box<dyn Fn(&ClientEntity) -> Option<Appearance> + Send>;
 type ActionHook = Box<dyn FnMut(&mut ClientContext<'_>) + Send>;
 type CommandHook =
@@ -321,6 +326,10 @@ pub(crate) struct ClientHost {
     views: Vec<ViewHook>,
     huds: Vec<HudHook>,
     overlays: Vec<OverlayHook>,
+    /// The live values screen files may ask for, by name.
+    values: BTreeMap<String, ValueHook>,
+    /// The screens that could not be filled, which has been said once.
+    broken_screens: std::collections::BTreeSet<NamespacedId>,
     appearances: BTreeMap<NamespacedId, AppearanceHook>,
     keys: Vec<KeyBinding>,
     mice: Vec<MouseBinding>,
@@ -418,6 +427,32 @@ impl ClientRegistrar<'_> {
         self.host.overlays.push(Box::new(run));
     }
 
+    /// A live value that screen files may ask for by this name (`voxunami_cave:carried`), as plain data. Like an
+    /// overlay it runs while a screen that asks for it is drawn, so it must be a pure function of the stream and the
+    /// plugin's own state.
+    ///
+    /// # Panics
+    /// If the name is not an identifier.
+    pub fn value(
+        &mut self,
+        name: &str,
+        run: impl FnMut(&ClientContext<'_>) -> ui::Data + Send + 'static,
+    ) {
+        let id: NamespacedId = name
+            .parse()
+            .unwrap_or_else(|error| panic!("the value name {name:?} is not valid: {error}"));
+        if self
+            .host
+            .values
+            .insert(id.as_str().to_owned(), Box::new(run))
+            .is_some()
+        {
+            self.host
+                .errors
+                .push(ClientRegistrationError::DuplicateValue(id));
+        }
+    }
+
     /// An action that is by default on a key. Any number of actions may be on one key; they all run, in
     /// order of plugin identifier and then registration. Runs while playing only.
     pub fn key(
@@ -492,6 +527,18 @@ impl ClientRegistrar<'_> {
     }
 }
 
+/// The live values every game has.
+fn engine_values(registrar: &mut ClientRegistrar<'_>) {
+    registrar.value("engine:position", |context| {
+        ui::Data::Text(crate::view::hexadecimal_voxel_coordinates(
+            context.camera().position,
+        ))
+    });
+    registrar.value("engine:players", |context| {
+        ui::Data::Integer(context.players().len().max(1) as i64)
+    });
+}
+
 /// Runs the commands of the window that a line reaches: the line's own, if it is one, and its `{.}` holes. A server command or
 /// code is not run here: the window cannot wait for the server's answer in the middle of a line.
 struct WindowRunner<'host, 'view> {
@@ -544,6 +591,7 @@ impl ClientHost {
     pub(crate) fn new(plugins: &[Box<dyn ClientPlugin>]) -> Result<Self, ClientRegistrationError> {
         let mut host = Self::default();
         crate::client_commands::register(&mut ClientRegistrar { host: &mut host });
+        engine_values(&mut ClientRegistrar { host: &mut host });
         let mut order: Vec<usize> = (0..plugins.len()).collect();
         order.sort_by_key(|&index| plugins[index].id());
         for index in order {
@@ -586,11 +634,44 @@ impl ClientHost {
             .fold(base, |channels, hook| hook(channels))
     }
 
-    /// The panels the plugins want on the screen, in order: those within the limits, made not modal.
+    /// The panels the plugins want on the screen, in order, then the screens of the package that are always shown, in
+    /// order of name: those within the limits, made not modal.
     pub(crate) fn overlays(&mut self, context: &ClientContext<'_>) -> Vec<ui::Ui> {
-        self.overlays
+        let mut panels: Vec<ui::Ui> = self
+            .overlays
             .iter_mut()
             .filter_map(|hook| hook(context))
+            .collect();
+        for (name, file) in &context.view.interface.screens {
+            if !file.shown_always {
+                continue;
+            }
+            let values = file
+                .screen
+                .wanted_values()
+                .into_iter()
+                .filter_map(|wanted| {
+                    let value = self.values.get_mut(&wanted)?(context);
+                    Some((wanted, value))
+                })
+                .collect();
+            match file.screen.filled(&values) {
+                // (one with nothing in it is not drawn)
+                Ok(filled) if filled.is_empty() => {}
+                Ok(filled) => panels.push(filled.drawn(
+                    &context.view.interface.styles,
+                    &|block| context.view.package.swatch_color(block),
+                    &mut |_| 0,
+                )),
+                Err(error) => {
+                    if self.broken_screens.insert(name.clone()) {
+                        eprintln!("the screen {name} cannot be shown: {error}");
+                    }
+                }
+            }
+        }
+        panels
+            .into_iter()
             .map(|mut panel| {
                 panel.modal = false;
                 panel
@@ -866,11 +947,13 @@ mod tests {
         let players = BTreeMap::new();
         let entities = ClientEntities::default();
         let mut settings = ClientSettings::new(0);
+        let interface = ui::Interface::default();
         let mut host = ClientHost::new(&plugins).expect("the plugins register");
         let mut context = ClientContext::new(SessionView {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts,
@@ -1138,10 +1221,12 @@ mod tests {
         let table = BlockTable::of_cubes(&[false]);
         let (players, entities) = (BTreeMap::new(), ClientEntities::default());
         let mut settings = ClientSettings::new(0);
+        let interface = ui::Interface::default();
         let context = ClientContext::new(SessionView {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts: &[],
@@ -1540,10 +1625,12 @@ mod tests {
         let table = BlockTable::of_cubes(&[false]);
         let (players, entities) = (BTreeMap::new(), ClientEntities::default());
         let mut settings = ClientSettings::new(0);
+        let interface = ui::Interface::default();
         let context = ClientContext::new(SessionView {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts: &[],
