@@ -329,8 +329,8 @@ proptest! {
         if let (Some(found), Some((_, distance))) = (found, expected) {
             prop_assert!((found.distance - distance).abs() < 1e-9, "{} against {}", found.distance, distance);
             // The point is on the ray, and inside or on the voxel.
-            for axis in 0..3 {
-                prop_assert!((-1e-9..=1.0 + 1e-9).contains(&found.point[axis]));
+            for coordinate in found.point {
+                prop_assert!((-1e-9..=1.0 + 1e-9).contains(&coordinate));
             }
         }
     }
