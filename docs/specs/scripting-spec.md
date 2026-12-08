@@ -592,7 +592,16 @@ The owner approved the three choices of step 6 and the name `is_marked()`, and a
 - **A script may be 8,192 bytes** (`MAXIMUM_SCRIPT_LENGTH`; it was a command's 1,024, which is about twenty lines). **My choice, protocol version 15.** `/` and `.` lines are as they were.
 - **Errors of a script of several lines say the line** (`line 3: NameError: ...`), as the box numbers them. For a function of an earlier run it is the line that called it.
 - **A comment of code is left to the interpreter** by the scanner of holes: an apostrophe in a comment opened a string, which in one line of code did no harm and in many would have. Empty lines at the start of code are kept, so that the numbers are right.
-- **Not built:** syntax highlighting; books, notes and files; paste into the chat line; double-click to select a word; a sideways-scrolling mode (long lines wrap). **Not run:** the box in a real window (computer use could not be set up from the owner's other device); Linux.
+- **Not built:** books, notes and files; paste into the chat line; double-click to select a word; a sideways-scrolling mode (long lines wrap). **Not run:** the box in a real window (computer use could not be set up from the owner's other device); Linux. (Syntax highlighting is built: see below.)
+
+### As built (syntax highlighting, 2026-12-07)
+
+The owner asked for it after the box. `script_host::highlight` says which parts of code are keywords, `True`/`False`/`None`, Python's own names, the name a `def` or `class` gives, decorators, strings, numbers and comments; the window colours them, and each `{.}` hole in a colour of its own.
+
+- **The tokens are the interpreter's own** (`ruff_python_parser`, at the version Monty uses), **the tokenizer alone**: it does not recurse, so no typed code can overflow the window's stack, and it reads code that is half typed.
+- **`match`, `case` and `type`** are coloured as keywords only where they are used as such. That is judged from the words around them, so a contrived line can be coloured wrongly.
+- **Only Python's names**, not the game's (`server`, `commands`): a colour for those would need the list of what a server offers.
+- A name is coloured as Python's own only if the interpreter has it (a test asks it for each).
 
 ### 9.4a Gaps and regularity (found 2026-12-06; nothing here is decided)
 

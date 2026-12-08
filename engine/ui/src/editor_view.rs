@@ -2,6 +2,8 @@
 //! cursor and a bar for where the view is in the whole, with a title above and a footer below. As with the rest of this
 //! crate it is rectangles and text at whole pixels, and [`EditorDrawing::cell_at`] says what a press of the mouse is on.
 
+use std::ops::Range;
+
 use crate::editor::{Row, TextEditor};
 use crate::layout::{BORDER, BORDER_COLOR, Draw, GAP, GLYPH, MARGIN, PADDING, Rect, slot_of};
 use crate::model::{Anchor, Color};
@@ -32,6 +34,39 @@ pub struct EditorLook<'a> {
     /// How many rows are shown whatever the text, and at the most; fewer on a screen too low.
     pub fewest_rows: usize,
     pub most_rows: usize,
+    /// Parts of the text in colors of their own, in the order they stand in it; the rest is white. What the parts are
+    /// (the words of a programming language, a heading of a book) is for whoever has the editor to say.
+    pub colors: &'a [ColoredRange],
+}
+
+/// A part of a text, in bytes, and the color of its letters. One that starts or ends inside a letter, or starts before
+/// the one before it has ended, is drawn only as far as it can be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColoredRange {
+    pub range: Range<usize>,
+    pub color: Color,
+}
+
+/// The pieces a row (the bytes `row` of `text`) is drawn in, each in one color.
+fn pieces_of(text: &str, row: Range<usize>, colors: &[ColoredRange]) -> Vec<(Range<usize>, Color)> {
+    let mut pieces = Vec::new();
+    let mut at = row.start;
+    for colored in colors {
+        let from = colored.range.start.max(at);
+        let to = colored.range.end.min(row.end);
+        if from >= to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+            continue;
+        }
+        if from > at {
+            pieces.push((at..from, Color::WHITE));
+        }
+        pieces.push((from..to, colored.color));
+        at = to;
+    }
+    if row.end > at {
+        pieces.push((at..row.end, Color::WHITE));
+    }
+    pieces
 }
 
 /// A drawn editor.
@@ -204,13 +239,14 @@ pub fn draw_editor(
                 NUMBER_COLOR,
             );
         }
-        if end > start {
+        for (piece, color) in pieces_of(editor.text(), start..end, look.colors) {
+            let column = letters(&editor.text()[start..piece.start]);
             text(
                 &mut draws,
-                text_left,
+                text_left + column * GLYPH * scale,
                 row_top + scale,
-                &editor.text()[start..end],
-                Color::WHITE,
+                &editor.text()[piece],
+                color,
             );
         }
     }

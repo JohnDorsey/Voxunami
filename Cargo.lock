@@ -3855,6 +3855,9 @@ dependencies = [
  "monty",
  "monty-types",
  "num-bigint",
+ "proptest",
+ "ruff_python_ast",
+ "ruff_python_parser",
 ]
 
 [[package]]

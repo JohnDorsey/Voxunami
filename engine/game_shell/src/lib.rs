@@ -33,6 +33,7 @@ mod planet_view_tests;
 mod player_identity;
 pub mod prepare;
 pub mod screen;
+mod script_colors;
 pub mod serve;
 pub mod session;
 pub mod shader_pack_settings;

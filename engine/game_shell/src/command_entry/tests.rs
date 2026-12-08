@@ -416,19 +416,49 @@ fn the_box_is_drawn_at_the_bottom_left_with_where_the_cursor_is() {
     named(&mut entry, NamedKey::Enter, "a");
     let editor = entry.script_mut().unwrap();
     let drawn = draw_script_box(editor, (1280, 720));
-    let texts: Vec<&str> = drawn
+    let placed: Vec<(i32, i32, &str)> = drawn
         .draws
         .iter()
         .filter_map(|draw| match draw {
-            ui::Draw::Text { text, .. } => Some(text.as_str()),
+            ui::Draw::Text { x, y, text, .. } => Some((*x, *y, text.as_str())),
             _ => None,
         })
         .collect();
-    assert!(texts.contains(&"x = 1"), "{texts:?}");
+    // the row is in two pieces, the number in its own color four letters after the start
+    let (x, y, _) = *placed
+        .iter()
+        .find(|(_, _, text)| *text == "x = ")
+        .unwrap_or_else(|| panic!("{placed:?}"));
+    let letter = 8 * ui::scale_for_height(720);
+    assert!(placed.contains(&(x + 4 * letter, y, "1")), "{placed:?}");
+    let texts: Vec<&str> = placed.iter().map(|(_, _, text)| *text).collect();
     assert!(
         texts.contains(&"line 2, column 1  6/8191 bytes  Ctrl+Enter: run"),
         "{texts:?}"
     );
     assert_eq!(drawn.area.x, 16);
     assert_eq!(drawn.area.y + drawn.area.height, 720 - 16);
+}
+
+#[test]
+fn the_code_in_the_box_is_colored() {
+    let mut entry = script("if {.flag}: return 'a'");
+    let editor = entry.script_mut().unwrap();
+    let drawn = draw_script_box(editor, (1280, 720));
+    let color_of = |wanted: &str| {
+        drawn
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                ui::Draw::Text { text, color, .. } if text == wanted => Some(*color),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{wanted:?} is drawn on its own"))
+    };
+    let plain = Color::WHITE;
+    let (keyword, hole, string) = (color_of("if"), color_of("{.flag}"), color_of("'a'"));
+    assert_eq!(color_of(": "), plain);
+    assert_eq!(color_of("return"), keyword);
+    assert!(keyword != plain && hole != plain && string != plain);
+    assert!(keyword != hole && keyword != string && hole != string);
 }

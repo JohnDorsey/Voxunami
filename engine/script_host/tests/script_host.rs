@@ -9,6 +9,8 @@ use script_host::{
 mod asking_inside;
 #[path = "script_host_parts/copying.rs"]
 mod copying;
+#[path = "script_host_parts/highlighting.rs"]
+mod highlighting;
 #[path = "script_host_parts/keeping.rs"]
 mod keeping;
 #[path = "script_host_parts/offers_and_data.rs"]

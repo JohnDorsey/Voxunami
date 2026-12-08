@@ -3080,3 +3080,13 @@ Phase 7, step 7; what is built and my choices are in `scripting-spec.md` ("As bu
 - **New dependency:** `arboard` 3 (MIT or Apache-2.0, no picture features), for the system clipboard.
 - **Broken on purpose 26 ways** in the editor, its drawing, the box's keys, the line numbers, the scanner, `is_marked` and the length limit: all noticed.
 - **Looked at** as pictures drawn off-screen. **Not run:** keys and mouse in a real window (computer use could not be set up over Remote Control), the system clipboard, Linux.
+
+## Scripting: syntax highlighting in the script box (2026-12-07, branch `scripting-integration`)
+
+What is built is in `scripting-spec.md` ("As built (syntax highlighting)"). Tests first for the tokens and the drawing.
+
+- **Checked before choosing:** the interpreter refuses to parse code nested too deeply before it parses (8,191 brackets of nine shapes, on a 1 MiB stack, about 10 microseconds), so the Enter key's question "does this line want more?" cannot overflow. The highlighter uses the tokenizer alone and needs no such guard.
+- **Cost:** colouring a script of 8,162 bytes (742 coloured parts) took 0.11 to 0.15 ms, and drawing the whole box 0.13 to 0.2 ms, in a shared machine's dev and release builds. It is done again each frame.
+- **New direct dependencies** of `script_host`: `ruff_python_parser` and `ruff_python_ast` 0.0.21, already built for the interpreter.
+- **Broken on purpose 19 ways:** 16 noticed at once; for the other three (`if match(a):`, a slice in a call of `match`, a quote inside a hole) tests were missing and were added, and then all were noticed.
+- **Looked at** as a picture drawn off-screen. **Not run:** in a real window; Linux.

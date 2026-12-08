@@ -10,6 +10,8 @@ use protocol::{MAXIMUM_COMMAND_LENGTH, MAXIMUM_SCRIPT_LENGTH};
 use ui::{Anchor, Color, EditorDrawing, EditorLook, Motion, TextEditor, Writing};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 
+use crate::script_colors::script_colors;
+
 /// What a line typed on the command line is, from its first character (after any blanks): `/` a command
 /// for the server, `.` a command for the window, `>` code for the server's interpreter,
 /// and anything else, even `{` or a lone `\`, chat.
@@ -445,12 +447,14 @@ pub fn draw_script_box(editor: &mut TextEditor, size: (u32, u32)) -> EditorDrawi
         editor.text().len(),
         editor.maximum_bytes()
     );
+    let colors = script_colors(editor.text());
     let look = EditorLook {
         title: Some("script   Esc: close   Ctrl+Up: earlier scripts"),
         footer: Some(&footer),
         line_numbers: true,
         background: Color([12, 12, 18]),
         columns: 72,
+        colors: &colors,
         fewest_rows: 3,
         most_rows: 18,
     };

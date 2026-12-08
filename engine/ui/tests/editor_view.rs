@@ -1,8 +1,8 @@
 //! How a text editor is drawn: its panel, rows, line numbers, selection and cursor, and which letter a pixel is on.
 
 use ui::{
-    Anchor, CURSOR_COLOR, Color, Draw, EditorDrawing, EditorLook, Rect, SELECTION_COLOR,
-    TextEditor, Ui, Writing, draw_editor, layout, layout_beside,
+    Anchor, CURSOR_COLOR, Color, ColoredRange, Draw, EditorDrawing, EditorLook, Rect,
+    SELECTION_COLOR, TextEditor, Ui, Writing, draw_editor, layout, layout_beside,
 };
 
 const SCREEN: (i32, i32) = (800, 600);
@@ -16,6 +16,7 @@ fn look() -> EditorLook<'static> {
         columns: 40,
         fewest_rows: 3,
         most_rows: 8,
+        colors: &[],
     }
 }
 
@@ -256,4 +257,109 @@ fn other_panels_of_the_same_anchor_stack_above_the_editor() {
         "another corner is as it was"
     );
     assert_eq!(y_of(&beside, 1), y_of(&alone, 1) - drawn.area.height - 4);
+}
+
+const RED: Color = Color([200, 0, 0]);
+const GREEN: Color = Color([0, 200, 0]);
+
+fn colored(range: std::ops::Range<usize>, color: Color) -> ColoredRange {
+    ColoredRange { range, color }
+}
+
+/// The pieces drawn of the text itself (what is right of the numbers and between the title and the footer): the column
+/// and the row each starts at, the text, and its color.
+fn pieces(text: &str, colors: &[ColoredRange], columns: usize) -> Vec<(i32, i32, String, Color)> {
+    let mut text = editor(text);
+    let look = EditorLook {
+        title: None,
+        footer: None,
+        line_numbers: false,
+        columns,
+        colors,
+        ..look()
+    };
+    let drawn = draw_editor(&mut text, &look, Anchor::TopLeft, SCREEN, 1);
+    let mut first = None;
+    drawn
+        .draws
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Text {
+                x, y, text, color, ..
+            } => {
+                let (left, top) = *first.get_or_insert((*x, *y));
+                Some(((x - left) / 8, (y - top) / 10, text.clone(), *color))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn piece(column: i32, row: i32, text: &str, color: Color) -> (i32, i32, String, Color) {
+    (column, row, text.to_owned(), color)
+}
+
+#[test]
+fn colored_ranges_of_the_text_are_drawn_in_their_colors_where_they_stand() {
+    // (an é is two bytes and one column)
+    let text = "é = 'cd' # e";
+    assert_eq!(
+        pieces(text, &[colored(0..2, RED), colored(5..9, GREEN)], 40),
+        [
+            piece(0, 0, "é", RED),
+            piece(1, 0, " = ", Color::WHITE),
+            piece(4, 0, "'cd'", GREEN),
+            piece(8, 0, " # e", Color::WHITE),
+        ]
+    );
+}
+
+#[test]
+fn a_color_goes_on_from_row_to_row() {
+    // over the end of a line, and over the place where a long line goes on
+    assert_eq!(
+        pieces(
+            "a bb
+cc d",
+            &[colored(2..7, RED)],
+            40
+        ),
+        [
+            piece(0, 0, "a ", Color::WHITE),
+            piece(2, 0, "bb", RED),
+            piece(0, 1, "cc", RED),
+            piece(2, 1, " d", Color::WHITE),
+        ]
+    );
+    assert_eq!(
+        pieces("aaaa bbbb", &[colored(2..7, RED)], 6),
+        [
+            piece(0, 0, "aa", Color::WHITE),
+            piece(2, 0, "aa ", RED),
+            piece(0, 1, "bb", RED),
+            piece(2, 1, "bb", Color::WHITE),
+        ]
+    );
+}
+
+#[test]
+fn ranges_that_cannot_be_drawn_are_left_out_and_every_letter_is_drawn_once() {
+    // beyond the end, inside a letter, empty, over one another and out of order
+    let colors = [
+        colored(40..50, RED),
+        colored(1..3, RED),
+        colored(3..3, RED),
+        colored(4..6, RED),
+        colored(5..7, GREEN),
+        colored(0..2, GREEN),
+    ];
+    assert_eq!(
+        pieces("é2345678", &colors, 40),
+        [
+            piece(0, 0, "é23", Color::WHITE),
+            piece(3, 0, "45", RED),
+            piece(5, 0, "6", GREEN),
+            piece(6, 0, "78", Color::WHITE),
+        ]
+    );
 }

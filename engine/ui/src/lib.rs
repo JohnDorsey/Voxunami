@@ -16,7 +16,8 @@ mod wrap;
 
 pub use editor::{Motion, Row, TAB_WIDTH, TextEditor, Writing};
 pub use editor_view::{
-    CURSOR_COLOR, EditorDrawing, EditorLook, SCROLL_BAR_COLOR, SELECTION_COLOR, draw_editor,
+    CURSOR_COLOR, ColoredRange, EditorDrawing, EditorLook, SCROLL_BAR_COLOR, SELECTION_COLOR,
+    draw_editor,
 };
 pub use layout::{
     BACKDROP_COLOR, BAR_BACKGROUND, BORDER_COLOR, BUTTON_COLOR, ButtonArea, Draw,

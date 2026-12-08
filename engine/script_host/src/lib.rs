@@ -14,6 +14,7 @@
 //!   The world never leaves the calling thread: the interpreter's thread asks, and the caller answers.
 
 mod engine;
+mod highlighting;
 mod kept;
 mod value;
 mod world;
@@ -23,6 +24,7 @@ pub use engine::{
     RunOutcome, RunSettings, ScriptEngine, ScriptFailure, ScriptLimits, ScriptSession,
     needs_more_lines,
 };
+pub use highlighting::{HIGHLIGHTED_BUILTINS, Highlight, HighlightKind, highlight};
 pub use kept::{
     Kept, KeptGlobal, KeptReference, KeptSession, KeptValue, MAXIMUM_KEPT_NAMES, NotRestored,
     Unkept, Unrestored,
