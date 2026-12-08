@@ -9,7 +9,7 @@ use crate::flight::{
     ENGINE_THRUST, Engine, FlightKeys, OrbitSummary, Readout, SeatFrame,
     distance_speed_and_speed_away, engine_at, throttle_after, turning,
 };
-use crate::messages::FlightReadoutIs;
+use crate::messages::{FlightNumbersAre, FlightReadoutIs};
 use protocol::Message;
 use voxel_space::{LatticeTransform, LocalVoxelIndex};
 use world_storage::MovingGrid;
@@ -63,12 +63,17 @@ impl Ships {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Tells a player the lines to show, or (with none) that there are none now.
-    fn send_readout(world: &mut ServerWorld, client: ClientId, lines: Vec<String>) {
+    /// Tells a player the lines to show and the numbers behind them, or that there are none now.
+    fn send_readout(world: &mut ServerWorld, client: ClientId, readout: Option<&Readout>) {
         world.send(
             Audience::Client(client),
             FlightReadoutIs::kind(),
-            FlightReadoutIs(lines).encode(),
+            FlightReadoutIs(readout.map_or_else(Vec::new, Readout::lines)).encode(),
+        );
+        world.send(
+            Audience::Client(client),
+            FlightNumbersAre::kind(),
+            FlightNumbersAre(readout.map(Readout::numbers)).encode(),
         );
     }
 
@@ -84,7 +89,7 @@ impl Ships {
                 // (Let go of the seat: they stand in the ship again.)
                 movement.unbuckle(client);
             }
-            Self::send_readout(world, client, Vec::new());
+            Self::send_readout(world, client, None);
             return Ok(format!(
                 "you get up from the command seat of ship {}; the engines stop",
                 number(seated.ship)
@@ -269,14 +274,14 @@ impl Ships {
             } else if turn.torque != [0.0; 3] {
                 let _ = world.apply_grid_torque(ship, pose.direction_to_world(turn.torque));
             }
-            Self::send_readout(world, client, readout.lines());
+            Self::send_readout(world, client, Some(&readout));
         }
         for client in up {
             seats.remove(&client);
             pilots.remove(&client);
             movement.set_piloting(client, false);
             movement.unbuckle(client);
-            Self::send_readout(world, client, Vec::new());
+            Self::send_readout(world, client, None);
         }
     }
 

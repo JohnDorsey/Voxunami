@@ -259,6 +259,8 @@ fn reading_the_packs_again_leaves_the_materials_there_are() {
     let marble = RawPack {
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -463,6 +465,8 @@ fn a_reload_that_changes_how_a_block_is_drawn_makes_the_meshes_again() {
     let glassy = RawPack {
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),

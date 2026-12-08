@@ -25,6 +25,8 @@ fn the_pack(marble: &str, lamp: u32) -> Vec<RawPack> {
     vec![RawPack {
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),

@@ -997,6 +997,35 @@ impl Screen {
         })
     }
 
+    /// The screen with the fallback of every keyed text that `translations` has a word for replaced by it. What a
+    /// translation does not cover stays as it was written.
+    pub fn translated(&self, translations: &BTreeMap<NamespacedId, String>) -> Screen {
+        fn text(it: &mut Text, translations: &BTreeMap<NamespacedId, String>) {
+            if let Text::Keyed { key, fallback, .. } = it
+                && let Some(word) = translations.get(key)
+            {
+                fallback.clone_from(word);
+            }
+        }
+        fn section(it: &mut Section, translations: &BTreeMap<NamespacedId, String>) {
+            if let Some(title) = &mut it.title {
+                text(title, translations);
+            }
+            for part in &mut it.children {
+                match &mut part.kind {
+                    PartKind::Panel(inner) => section(inner, translations),
+                    PartKind::Label { text: words, .. } | PartKind::Button { text: words, .. } => {
+                        text(words, translations);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut screen = self.clone();
+        section(&mut screen.root, translations);
+        screen
+    }
+
     /// Whether there is nothing of it to show: no title and no part.
     pub fn is_empty(&self) -> bool {
         self.root.title.is_none() && self.root.children.is_empty()

@@ -255,7 +255,36 @@ fn grouped(value: f64) -> String {
     text
 }
 
+/// The numbers of a flight, written for a screen: with a comma between thousands, and no units.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightNumbers {
+    /// From 0 to 1,000.
+    pub throttle_permille: u16,
+    /// Against the planet that pulls most, in metres a second; nothing if none pulls.
+    pub speed: String,
+    /// From the middle of that planet, in metres.
+    pub distance: String,
+    /// Away from it (negative toward it), in metres a second.
+    pub speed_away: String,
+}
+
 impl Readout {
+    pub fn numbers(&self) -> FlightNumbers {
+        let near = |text: String| {
+            if self.body.is_some() {
+                text
+            } else {
+                String::new()
+            }
+        };
+        FlightNumbers {
+            throttle_permille: (self.throttle.clamp(0.0, 1.0) * 1000.0).round() as u16,
+            speed: near(grouped(self.speed)),
+            distance: near(grouped(self.distance)),
+            speed_away: near(format!("{:.1}", self.speed_away)),
+        }
+    }
+
     /// The lines to show a pilot, one for each thing.
     pub fn lines(&self) -> Vec<String> {
         let engines = match self.engines {

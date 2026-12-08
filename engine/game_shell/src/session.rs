@@ -240,6 +240,10 @@ pub struct Session<C: Connection, G: GameDefinition> {
     forms: Vec<crate::screen::ShownForm>,
     /// The screens and looks of the package.
     interface: ui::Interface,
+    /// The screens the server shows as they came, to be drawn again in another language or with other looks.
+    shown: BTreeMap<FormId, UiShow>,
+    /// The language the shown screens were last drawn in.
+    drawn_language: Option<String>,
     mode: Mode,
     view_radius_bricks: i128,
     /// The level the player is in, and so the one they ask to watch.
@@ -413,6 +417,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             prompts: Vec::new(),
             forms: Vec::new(),
             interface,
+            shown: BTreeMap::new(),
+            drawn_language: None,
             mode,
             view_radius_bricks,
             level: LevelIndex::MAIN,
@@ -486,8 +492,24 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         waiting.map(|form| form.opened = true).is_some()
     }
 
+    /// Draws the screens the server shows again, as they came: in another language, or with other looks.
+    fn draw_screens_again(&mut self) {
+        self.drawn_language.clone_from(&self.settings.language);
+        for show in self.shown.clone().into_values() {
+            self.screen_shown(show);
+        }
+    }
+
     /// Takes in a screen the server shows, or a new edition of one.
-    fn screen_shown(&mut self, show: UiShow) {
+    fn screen_shown(&mut self, mut show: UiShow) {
+        self.shown.insert(show.id, show.clone());
+        let language = &self.settings.language;
+        if let Some(words) = language
+            .as_ref()
+            .and_then(|language| self.interface.languages.get(language))
+        {
+            show.screen = show.screen.translated(words);
+        }
         let package = &self.package;
         let color = |block: &namespaced_id::NamespacedId| package.swatch_color(block);
         match self.forms.iter_mut().find(|form| form.id == show.id) {
@@ -959,6 +981,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 ClientEvent::GameMessage { kind, payload } if kind == UiClose::kind() => {
                     if let Ok(UiClose(id)) = UiClose::decode(&payload) {
                         self.forms.retain(|form| form.id != id);
+                        self.shown.remove(&id);
                     }
                 }
                 ClientEvent::GameMessage { kind, payload } if kind == PromptClosed::kind() => {
@@ -1274,6 +1297,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         // All of it is good: swap.
         self.interface = interface;
         self.package = package;
+        self.draw_screens_again();
         let keeps_the_meshes =
             view_channels == self.view_channels && table.keeps_the_meshes_of(&self.block_table);
         self.block_table = Arc::new(table);
@@ -2098,9 +2122,22 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         &self.prompts
     }
 
+    /// The names of the live values screen files may ask this window for.
+    pub fn live_value_names(&self) -> Vec<String> {
+        self.client_host.value_names()
+    }
+
+    /// A live value as it is now.
+    pub fn live_value(&mut self, name: &str) -> Option<ui::Data> {
+        self.with_client_context(|host, context| host.value_of(name, context))
+    }
+
     /// What is on the screen besides the world: see [`crate::screen`]. `text` is what the window knows (where the player is,
     /// what they are typing).
     pub fn screen(&mut self, text: &crate::screen::ScreenText) -> crate::screen::Screen {
+        if self.drawn_language != self.settings.language {
+            self.draw_screens_again();
+        }
         let overlays = self.with_client_context(|host, context| host.overlays(context));
         crate::screen::build(&self.prompts, &self.forms, &overlays, text)
     }

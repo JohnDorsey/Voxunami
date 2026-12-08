@@ -50,6 +50,11 @@ pub trait GameContent: Debug + Send {
             .unwrap_or_else(|error| panic!("the game's blocks cannot be used: {error}"))
     }
 
+    /// The live values the game's client offers to screen files, with a sample of each.
+    fn live_values(&self) -> Vec<data_packs::LiveValue> {
+        Vec::new()
+    }
+
     /// Adds the blocks of data packs and applies their patches, before a world is loaded. Returns what was skipped on
     /// purpose, one line each. A game that does not take packs says so.
     fn apply_packs(&mut self, _packs: &[RawPack]) -> Result<Vec<String>, PackErrors> {

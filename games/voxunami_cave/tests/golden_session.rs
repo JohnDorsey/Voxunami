@@ -451,8 +451,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // 7,223,205 + 7,228,334 - 7,222,906 = 7,228,633; the stream's hash is measured.
 // Looks by name (2026-12-08; protocol 22): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
 // Screen files in the package (2026-12-08): Cave's two screens and its looks are 1,103 bytes, predicted from the files before the run: the stream is 7,228,633 to 7,229,736. The saved world's hash did not move.
+// Languages in the package (2026-12-08): the count of them is one byte more (none yet).
 const PINNED: (u64, usize, u64) = (
-    7_797_033_486_171_829_202,
-    7_229_736,
+    2_249_424_869_635_323_135,
+    7_229_737,
     10_072_587_723_607_525_272,
 );

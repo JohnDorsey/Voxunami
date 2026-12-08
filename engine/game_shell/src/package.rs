@@ -29,8 +29,9 @@ use world_view::ViewChannels;
 use crate::definition::GameContent;
 use crate::package_data::{PackageData, ServerOnly, check_materials};
 use data_packs::{
-    Around, Body, BodyRail, BodySupport, GameTexture, InterfaceFiles, OrbitData, PackErrors,
-    RawPack, Textures, Weight, load_packs, read_body, read_family_parameters, settle_game_pictures,
+    Around, Body, BodyRail, BodySupport, GameInterface, GameTexture, InterfaceFiles, OrbitData,
+    PackErrors, RawPack, Textures, Weight, load_packs, read_body, read_family_parameters,
+    settle_game_pictures,
 };
 use server::ServedPack;
 
@@ -84,8 +85,8 @@ pub struct PackageSpec {
     pub assignment_cube_level: u8,
     /// How bright a face is that no light reaches, 0 to 255.
     pub ambient_light: u8,
-    /// The game's own screens and looks, which packs may replace and add to.
-    pub interface: InterfaceFiles,
+    /// The game's own screens and looks, which packs may replace and add to, and the live values its client offers.
+    pub interface: GameInterface,
 }
 
 impl fmt::Debug for PackageSpec {
@@ -162,7 +163,7 @@ impl ContentPackage {
     /// Panics if one of the game's own bodies is not a good body file, which is a mistake in the game's declaration.
     pub fn new(blocks: Registry<BlockDefinition>, spec: PackageSpec) -> Self {
         let (blocks, textures) = settle_pictures(blocks, &spec.textures);
-        let interface = spec.interface.clone();
+        let interface = spec.interface.files.clone();
         let bodies: Vec<(NamespacedId, Body)> = spec
             .builtin_bodies
             .iter()
@@ -569,7 +570,7 @@ impl ContentPackage {
     /// number. Returns what was skipped on purpose, one line each. Nothing changes if there is an error.
     pub fn reload_packs(&mut self, packs: &[RawPack]) -> Result<Vec<String>, PackErrors> {
         let base = self.base.clone();
-        let interface = self.spec.interface.clone();
+        let interface = self.spec.interface.files.clone();
         let (candidate, warnings) =
             self.with_packs(&base.blocks, base.bodies, &interface, packs)?;
         *self = candidate;
@@ -589,7 +590,10 @@ impl ContentPackage {
             packs,
             base,
             &self.spec.textures,
-            interface,
+            &GameInterface {
+                files: interface.clone(),
+                live_values: self.spec.interface.live_values.clone(),
+            },
             &package.properties,
             &self.spec.body_support.context(),
         )?;
@@ -700,6 +704,10 @@ fn pack_problem(message: String) -> PackErrors {
 }
 
 impl GameContent for ContentPackage {
+    fn live_values(&self) -> Vec<data_packs::LiveValue> {
+        self.spec.interface.live_values.clone()
+    }
+
     fn keep_on_the_server(&mut self, values: ServerOnly) {
         ContentPackage::keep_on_the_server(self, values);
     }
@@ -1081,6 +1089,8 @@ mod tests {
         let pack = RawPack {
             screens: Vec::new(),
             styles: Vec::new(),
+            screen_additions: Vec::new(),
+            languages: Vec::new(),
             textures: vec![data_packs::RawTexture {
                 name: "path".to_owned(),
                 bytes: picture_bytes(32, [200, 100, 50, 255]),
@@ -1345,6 +1355,8 @@ mod tests {
             .apply_packs(&[RawPack {
                 screens: Vec::new(),
                 styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1386,6 +1398,8 @@ mod tests {
             .apply_packs(&[RawPack {
                 screens: Vec::new(),
                 styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1455,6 +1469,8 @@ mod tests {
             .apply_packs(&[RawPack {
                 screens: Vec::new(),
                 styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1496,6 +1512,8 @@ mod tests {
             .apply_packs(&[RawPack {
                 screens: Vec::new(),
                 styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1529,6 +1547,8 @@ mod tests {
         RawPack {
             screens: Vec::new(),
             styles: Vec::new(),
+            screen_additions: Vec::new(),
+            languages: Vec::new(),
             textures: Vec::new(),
             folder: "my_pack".to_owned(),
             manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1941,6 +1961,8 @@ mod tests {
             .apply_packs(&[RawPack {
                 screens: Vec::new(),
                 styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "test_game".to_owned(),
                 manifest: r#"{ "id": "test_game" }"#.to_owned(),
@@ -2010,6 +2032,8 @@ mod tests {
         RawPack {
             screens: Vec::new(),
             styles: Vec::new(),
+            screen_additions: Vec::new(),
+            languages: Vec::new(),
             textures: Vec::new(),
             folder: folder.to_owned(),
             manifest: format!(r#"{{ "id": "{folder}", "depends_on": [{depends_on}] }}"#),

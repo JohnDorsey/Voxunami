@@ -39,6 +39,9 @@ pub struct ClientSettings {
     pub reload_requested: Option<Option<String>>,
     /// What `.paint` asked for and the window has not done yet (`crate::paint_bridge`).
     pub paint_requested: Option<PaintRequest>,
+    /// The language screens are shown in (`.language`), if the player chose one: what a pack has no word for stays as it
+    /// was written.
+    pub language: Option<String>,
 }
 
 /// What `.paint` asks of the window.
@@ -69,6 +72,7 @@ impl ClientSettings {
             pack_settings: std::collections::BTreeMap::new(),
             reload_requested: None,
             paint_requested: None,
+            language: None,
         }
     }
 
@@ -438,6 +442,44 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
                 }
                 _ => Err("usage: .maprelease [on|off]".to_owned()),
             }
+        },
+    );
+    registrar.command(
+        CommandSpec::new(
+            "language",
+            "shows screens in a language that the world's packs have words for: .language de, .language off for the words as written, .language alone says which there are",
+        )
+        .with_prefix('.')
+        .argument(Argument::word("code").optional()),
+        |context, arguments| {
+            let there = context.languages();
+            let listed = if there.is_empty() {
+                "this world has no translations".to_owned()
+            } else {
+                format!("this world has {}", there.join(", "))
+            };
+            if !arguments.present(0) {
+                let chosen = context.settings().language.clone();
+                return Ok(match chosen {
+                    Some(chosen) => format!("screens are in {chosen}; {listed}"),
+                    None => format!("screens are as written; {listed}"),
+                });
+            }
+            let code = arguments.word(0);
+            if code == "off" {
+                context.settings_mut().language = None;
+                return Ok("screens are as written".to_owned());
+            }
+            if !data_packs::is_language(code) {
+                return Err(format!("{code:?} is not a language, as de or pt_br is"));
+            }
+            // (one this world has no words for is still the player's choice, for the next world)
+            context.settings_mut().language = Some(code.to_owned());
+            Ok(if there.iter().any(|one| one == code) {
+                format!("screens are in {code}")
+            } else {
+                format!("screens are in {code}, but {listed}")
+            })
         },
     );
     registrar.command(
@@ -1201,18 +1243,18 @@ mod tests {
         assert!(run(".help", &mut settings).starts_with("client commands: .ambient"));
         assert_eq!(
             run(".dance", &mut settings),
-            "unknown client command .dance; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "unknown client command .dance; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .language [CODE], .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         assert_eq!(
             run(".", &mut settings),
-            "client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .language [CODE], .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         assert!(
             run(".help ambient", &mut settings).starts_with(".ambient [LEVEL]: sets how bright")
         );
         assert_eq!(
             run(".help nothing", &mut settings),
-            "there is no client command .nothing; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "there is no client command .nothing; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .language [CODE], .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         // Spaces round the words do not matter.
         assert_eq!(

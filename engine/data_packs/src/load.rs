@@ -9,7 +9,7 @@ use namespaced_id::NamespacedId;
 use crate::block::read_block;
 use crate::body::{Body, BodyContext, read_body};
 use crate::error::{PackError, PackErrors};
-use crate::interface::{self, InterfaceFiles};
+use crate::interface::{self, GameInterface, InterfaceFiles};
 use crate::manifest::{PackManifest, read_manifest};
 use crate::patch::{Operation, Patch, PatchValue, Place, PropertyValue, read_patch};
 use crate::pictures::{Available, GameTexture, Textures, settle};
@@ -49,6 +49,10 @@ pub struct RawPack {
     pub screens: Vec<RawFile>,
     /// The files of `styles/`.
     pub styles: Vec<RawFile>,
+    /// The files of `screen_additions/`.
+    pub screen_additions: Vec<RawFile>,
+    /// The files of `languages/`, each named for its language.
+    pub languages: Vec<RawFile>,
 }
 
 /// Every block there is after the packs are in, and what was left undone on purpose.
@@ -86,7 +90,7 @@ pub fn load_packs(
     packs: &[RawPack],
     base: &[(NamespacedId, BlockDefinition)],
     game_textures: &[GameTexture],
-    game_interface: &InterfaceFiles,
+    game_interface: &GameInterface,
     schema: &PropertySchema,
     bodies: &BodyContext<'_>,
 ) -> Result<Loaded, PackErrors> {
@@ -113,7 +117,10 @@ pub fn load_packs(
     let mut available = Available::of_the_game(game_textures, &mut errors);
     let mut labels: HashMap<NamespacedId, String> = HashMap::new();
     let mut loaded_bodies = Vec::new();
-    let mut screens = game_interface.clone();
+    let mut screens = game_interface.files.clone();
+    let live = &game_interface.live_values;
+    // The additions wait until every pack's screens are in, so that what one pack adds outlives another's replacement.
+    let mut additions = Vec::new();
     // For each pack, the namespaces whose blocks it may patch: its own, and the ones it names as needs, and
     // what those packs name in turn.
     let mut named: HashMap<&str, BTreeSet<String>> = HashMap::new();
@@ -130,7 +137,16 @@ pub fn load_packs(
         named.insert(id, allowed.clone());
         if let Some(raw) = packs.iter().find(|raw| raw.folder == pack.manifest.id) {
             available.add_pack(raw, &allowed, &mut warnings, &mut errors);
-            interface::add_pack(&mut screens, id, raw, &allowed, &mut warnings, &mut errors);
+            interface::add_pack(
+                &mut screens,
+                id,
+                raw,
+                &allowed,
+                live,
+                &mut warnings,
+                &mut errors,
+            );
+            additions.push((raw, allowed.clone()));
         }
 
         let mut blocks: Vec<&(String, NamespacedId, BlockDefinition)> =
@@ -185,6 +201,9 @@ pub fn load_packs(
         &mut warnings,
         &mut errors,
     );
+    for (raw, allowed) in &additions {
+        interface::add_additions(&mut screens, raw, allowed, live, &mut warnings, &mut errors);
+    }
     if !errors.is_empty() {
         return Err(PackErrors(errors));
     }

@@ -401,6 +401,7 @@ impl Plugin for ShipCommandsPlugin {
         // of who is where, so that the ship finds only the others who are aboard.)
         let ships = Arc::clone(&self.ships);
         registrar.declares_message::<crate::messages::FlightReadoutIs>();
+        registrar.declares_message::<crate::messages::FlightNumbersAre>();
         registrar.on::<PlayerLeft>(
             HandlerSpec::new("voxunami_cave:a_player_who_leaves_stops_piloting")
                 .after("player_presence:hide_players_who_leave"),

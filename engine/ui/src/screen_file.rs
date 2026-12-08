@@ -23,6 +23,8 @@ pub struct ScreenFile {
 pub struct Interface {
     pub screens: BTreeMap<NamespacedId, ScreenFile>,
     pub styles: Styles,
+    /// By language, the translation of each key.
+    pub languages: BTreeMap<String, BTreeMap<NamespacedId, String>>,
 }
 
 impl ScreenFile {

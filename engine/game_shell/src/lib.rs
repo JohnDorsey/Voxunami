@@ -15,6 +15,7 @@ mod coarse_overrides;
 mod coarse_view_tests;
 mod command_entry;
 mod definition;
+mod draw_screen;
 #[cfg(test)]
 mod engine_shader_reload_tests;
 #[cfg(test)]
@@ -77,6 +78,7 @@ pub use shared_package::{ReplaceError, SharedPackage};
 pub use sun::{Sky, Sun, SunView};
 pub use winit::keyboard::KeyCode;
 
+pub use draw_screen::run_draw_screen;
 pub use pack_check::PackCheck;
 pub use packs::{content_with_packs, run_check_packs, run_pack_schemas};
 pub use shader_packs::run_check_shader_packs;

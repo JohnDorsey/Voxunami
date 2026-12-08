@@ -9,10 +9,20 @@ use serde_json::Value;
 use ui::{Data, Interface, ScreenFile, Style, Styles};
 
 use crate::error::PackError;
+use crate::live_values::{self, LiveValue};
 use crate::load::{RawFile, RawPack};
 
-/// The most screens one world may have.
+/// The most screens one world may have, the most languages, and the most translations in all of them together.
 pub const MAXIMUM_SCREENS: usize = 256;
+pub const MAXIMUM_LANGUAGES: usize = 64;
+pub const MAXIMUM_TRANSLATIONS: usize = 20_000;
+
+/// What a game itself has of an interface: its own files, and the live values its client offers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GameInterface {
+    pub files: InterfaceFiles,
+    pub live_values: Vec<LiveValue>,
+}
 
 /// The files of the interface as they were understood, written compactly.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,6 +30,8 @@ pub struct InterfaceFiles {
     pub screens: BTreeMap<NamespacedId, String>,
     /// The files of looks, in the order they apply: a later one changes what an earlier one said.
     pub styles: Vec<String>,
+    /// By language, the translation of each key.
+    pub languages: BTreeMap<String, BTreeMap<NamespacedId, String>>,
 }
 
 /// The JSON of a file as the plain data a screen is read from.
@@ -53,10 +65,28 @@ fn json(text: &str) -> Result<Value, (String, String)> {
 }
 
 /// A screen file's text understood, and written compactly.
-fn screen(text: &str) -> Result<(ScreenFile, String), (String, String)> {
-    let value = json(text)?;
+fn screen(text: &str, live: &[LiveValue]) -> Result<(ScreenFile, String), (String, String)> {
+    screen_of_value(json(text)?, live)
+}
+
+fn screen_of_value(
+    value: Value,
+    live: &[LiveValue],
+) -> Result<(ScreenFile, String), (String, String)> {
     let file = ScreenFile::read(&data_of(&value)).map_err(|error| (error.path, error.problem))?;
+    live_values::check(&file, live)?;
     Ok((file, value.to_string()))
+}
+
+/// A JSON object of values by name, as `draw-screen --values` is given.
+pub fn values_from_json(text: &str) -> Result<BTreeMap<String, Data>, String> {
+    match json(text).map_err(|(_, problem)| problem)? {
+        Value::Object(entries) => Ok(entries
+            .iter()
+            .map(|(name, value)| (name.clone(), data_of(value)))
+            .collect()),
+        _ => Err("a dictionary of values by name".to_owned()),
+    }
 }
 
 fn styles(text: &str) -> Result<(Styles, String), (String, String)> {
@@ -71,13 +101,19 @@ pub fn read_interface(files: &InterfaceFiles) -> Result<Interface, String> {
     let said = |what: &str, (path, problem): (String, String)| format!("{what}: {path} {problem}");
     let mut interface = Interface::default();
     for (id, text) in &files.screens {
-        let (file, _) = screen(text).map_err(|error| said(id.as_str(), error))?;
+        // (a client takes the server's word for which values there are)
+        let file = json(text)
+            .and_then(|value| {
+                ScreenFile::read(&data_of(&value)).map_err(|error| (error.path, error.problem))
+            })
+            .map_err(|error| said(id.as_str(), error))?;
         interface.screens.insert(id.clone(), file);
     }
     for text in &files.styles {
         let (more, _) = styles(text).map_err(|error| said("a file of looks", error))?;
         interface.styles.extend(&more);
     }
+    interface.languages = files.languages.clone();
     Ok(interface)
 }
 
@@ -85,6 +121,138 @@ pub fn read_interface(files: &InterfaceFiles) -> Result<Interface, String> {
 fn screen_id(pack: &str, name: &str) -> Option<NamespacedId> {
     let (namespace, name) = name.split_once('/').unwrap_or((pack, name));
     NamespacedId::new(namespace, name).ok()
+}
+
+/// Whether a text can name a language, as `de` or `pt_br` does.
+pub fn is_language(name: &str) -> bool {
+    (1..=16).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// The part named `name` that is a panel, anywhere in the screen.
+fn panel_named<'a>(part: &'a mut Value, name: &str) -> Option<&'a mut Value> {
+    let is_it = part.get("type").and_then(Value::as_str) == Some("panel")
+        && part.get("name").and_then(Value::as_str) == Some(name);
+    if is_it {
+        return Some(part);
+    }
+    let Value::Object(entries) = part else {
+        return None;
+    };
+    entries
+        .iter_mut()
+        .filter(|(key, _)| *key == "children" || *key == "empty")
+        .filter_map(|(_, parts)| parts.as_array_mut())
+        .flatten()
+        .find_map(|part| panel_named(part, name))
+}
+
+/// What one addition file did: `Ok` with a line to warn of, or the place and what is wrong.
+fn apply_addition(
+    interface: &mut InterfaceFiles,
+    text: &str,
+    allowed: &BTreeSet<String>,
+    live: &[LiveValue],
+) -> Result<Option<String>, (String, String)> {
+    let wrong = |path: &str, problem: String| Err((path.to_owned(), problem));
+    let Value::Object(entries) = json(text)? else {
+        return wrong("", "an addition is a dictionary".to_owned());
+    };
+    const KEYS: [&str; 4] = ["to", "into", "children", "optional"];
+    if let Some(unknown) = entries.keys().find(|key| !KEYS.contains(&key.as_str())) {
+        return wrong(
+            "",
+            format!(
+                "an addition has no {unknown:?} (it has {})",
+                KEYS.join(", ")
+            ),
+        );
+    }
+    let optional = match entries.get("optional") {
+        None => false,
+        Some(Value::Bool(optional)) => *optional,
+        Some(_) => return wrong("optional", "true or false".to_owned()),
+    };
+    let Some(Ok(to)) = entries
+        .get("to")
+        .and_then(Value::as_str)
+        .map(str::parse::<NamespacedId>)
+    else {
+        return wrong("to", "the screen to add to, as pack:name".to_owned());
+    };
+    if !allowed.contains(to.namespace()) {
+        return wrong("to", not_allowed(to.namespace()));
+    }
+    let Some(Value::Array(children)) = entries.get("children") else {
+        return wrong("children", "the parts to add, as a list".to_owned());
+    };
+    let missing = |path: &str, problem: String| {
+        if optional {
+            Ok(Some(format!("skipped: {problem}")))
+        } else {
+            wrong(path, problem)
+        }
+    };
+    let Some(written) = interface.screens.get(&to) else {
+        return missing("to", format!("there is no screen {to}"));
+    };
+    let mut screen = json(written)?;
+    let target = match entries.get("into") {
+        None => &mut screen,
+        Some(Value::String(name)) => match panel_named(&mut screen, name) {
+            Some(panel) => panel,
+            None => {
+                return missing(
+                    "into",
+                    format!("the screen {to} has no panel named {name:?}"),
+                );
+            }
+        },
+        Some(_) => return wrong("into", "the name of a panel".to_owned()),
+    };
+    let Value::Object(target) = target else {
+        return wrong("into", "there is no place to add to".to_owned());
+    };
+    match target
+        .entry("children")
+        .or_insert_with(|| Value::Array(Vec::new()))
+    {
+        Value::Array(there) => there.extend(children.iter().cloned()),
+        _ => return wrong("into", "there is no list to add to".to_owned()),
+    }
+    let (_, compact) = screen_of_value(screen, live)?;
+    interface.screens.insert(to, compact);
+    Ok(None)
+}
+
+/// Applies a pack's additions, once every pack's screens are in.
+pub(crate) fn add_additions(
+    interface: &mut InterfaceFiles,
+    raw: &RawPack,
+    allowed: &BTreeSet<String>,
+    live: &[LiveValue],
+    warnings: &mut Vec<String>,
+    errors: &mut Vec<PackError>,
+) {
+    for (label, file) in files_of(&raw.screen_additions, &raw.folder, "screen_additions") {
+        match apply_addition(interface, &file.text, allowed, live) {
+            Ok(None) => {}
+            Ok(Some(warning)) => warnings.push(format!("{label}: {warning}")),
+            Err((path, message)) => errors.push(PackError {
+                file: label,
+                path,
+                message,
+            }),
+        }
+    }
+}
+
+fn not_allowed(namespace: &str) -> String {
+    format!(
+        "\"{namespace}\" is a namespace this pack does not depend on (add it to \"depends_on\" in pack.json)"
+    )
 }
 
 fn files_of<'a>(raw: &'a [RawFile], pack: &str, folder: &str) -> Vec<(String, &'a RawFile)> {
@@ -103,6 +271,7 @@ pub(crate) fn add_pack(
     pack_id: &str,
     raw: &RawPack,
     allowed: &BTreeSet<String>,
+    live: &[LiveValue],
     warnings: &mut Vec<String>,
     errors: &mut Vec<PackError>,
 ) {
@@ -113,11 +282,6 @@ pub(crate) fn add_pack(
             message,
         });
     };
-    let not_allowed = |namespace: &str| {
-        format!(
-            "\"{namespace}\" is a namespace this pack does not depend on (add it to \"depends_on\" in pack.json)"
-        )
-    };
     for (label, file) in files_of(&raw.screens, &raw.folder, "screens") {
         let Some(id) = screen_id(pack_id, &file.name) else {
             problem(&label, String::new(), "the name of this file is not the name of a screen: lowercase letters, digits and _".to_owned());
@@ -127,7 +291,7 @@ pub(crate) fn add_pack(
             problem(&label, String::new(), not_allowed(id.namespace()));
             continue;
         }
-        match screen(&file.text) {
+        match screen(&file.text, live) {
             Ok((_, compact)) => {
                 if interface.screens.insert(id.clone(), compact).is_some() {
                     warnings.push(format!("{label}: replaces the screen {id}"));
@@ -161,13 +325,86 @@ pub(crate) fn add_pack(
             Err((path, message)) => problem(&label, path, message),
         }
     }
+    add_languages(interface, raw, allowed, errors);
+}
+
+/// Adds a pack's translations to what is there: a later pack's word for a key replaces an earlier one's.
+fn add_languages(
+    interface: &mut InterfaceFiles,
+    raw: &RawPack,
+    allowed: &BTreeSet<String>,
+    errors: &mut Vec<PackError>,
+) {
+    for (label, file) in files_of(&raw.languages, &raw.folder, "languages") {
+        let mut problem = |path: &str, message: String| {
+            errors.push(PackError {
+                file: label.clone(),
+                path: path.to_owned(),
+                message,
+            });
+        };
+        if !is_language(&file.name) {
+            problem(
+                "",
+                "the name of this file is not a language, as de or pt_br is".to_owned(),
+            );
+            continue;
+        }
+        let entries = match json(&file.text) {
+            Ok(Value::Object(entries)) => entries,
+            Ok(_) => {
+                problem("", "a dictionary of translations by key".to_owned());
+                continue;
+            }
+            Err((path, message)) => {
+                problem(&path, message);
+                continue;
+            }
+        };
+        for (key, translation) in &entries {
+            let Ok(key_id) = key.parse::<NamespacedId>() else {
+                problem(key, "a key is an identifier like pack:name".to_owned());
+                continue;
+            };
+            if !allowed.contains(key_id.namespace()) {
+                problem(key, not_allowed(key_id.namespace()));
+                continue;
+            }
+            match translation.as_str() {
+                Some(translation) if translation.chars().count() <= ui::MAXIMUM_TEXT_CHARACTERS => {
+                    interface
+                        .languages
+                        .entry(file.name.clone())
+                        .or_default()
+                        .insert(key_id, translation.to_owned());
+                }
+                _ => problem(
+                    key,
+                    format!(
+                        "a translation is a text of at most {} letters",
+                        ui::MAXIMUM_TEXT_CHARACTERS
+                    ),
+                ),
+            }
+        }
+    }
+    let translations: usize = interface.languages.values().map(BTreeMap::len).sum();
+    if interface.languages.len() > MAXIMUM_LANGUAGES || translations > MAXIMUM_TRANSLATIONS {
+        errors.push(PackError {
+            file: raw.folder.clone(),
+            path: String::new(),
+            message: format!(
+                "there are more translations than a world may have: at most {MAXIMUM_LANGUAGES} languages and {MAXIMUM_TRANSLATIONS} translations"
+            ),
+        });
+    }
 }
 
 /// The screens and looks of the pack a game carries in itself. A fault in them is the program's own and stops it.
 ///
 /// # Panics
 /// On any fault.
-pub fn builtin_interface(raw: &RawPack) -> InterfaceFiles {
+pub fn builtin_interface(raw: &RawPack, live_values: &[LiveValue]) -> InterfaceFiles {
     let mut interface = InterfaceFiles::default();
     let (mut warnings, mut errors) = (Vec::new(), Vec::new());
     let own = BTreeSet::from([raw.folder.clone()]);
@@ -176,6 +413,15 @@ pub fn builtin_interface(raw: &RawPack) -> InterfaceFiles {
         &raw.folder,
         raw,
         &own,
+        live_values,
+        &mut warnings,
+        &mut errors,
+    );
+    add_additions(
+        &mut interface,
+        raw,
+        &own,
+        live_values,
         &mut warnings,
         &mut errors,
     );

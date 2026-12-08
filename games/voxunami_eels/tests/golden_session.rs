@@ -256,8 +256,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // 89,395 + 89,655 - 89,388 = 89,662; the stream's hash is measured.
 // Looks by name (2026-12-08; protocol 22): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
 // Screen files in the package (2026-12-08): a game with no screens says so in 2 bytes, predicted from the files before the run: the stream is 89,662 to 89,664. The saved world's hash did not move.
+// Languages in the package (2026-12-08): the count of them is one byte more (none yet).
 const PINNED: (u64, usize, u64) = (
-    16_529_862_626_197_222_938,
-    89_664,
+    10_372_510_089_709_034_471,
+    89_665,
     9_505_268_344_403_703_823,
 );

@@ -85,8 +85,8 @@ fn a_folder_in_a_pack_that_nothing_reads_is_an_error_not_a_silence() {
     let errors = read_directory(scratch.path()).unwrap_err();
     assert_eq!(
         errors.to_string(),
-        "mine/recipes: nothing reads this folder; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\" and \"styles\"\n\
-         mine/sounds: nothing reads this folder; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\" and \"styles\""
+        "mine/recipes: nothing reads this folder; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\", \"styles\", \"screen_additions\" and \"languages\"\n\
+         mine/sounds: nothing reads this folder; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\", \"styles\", \"screen_additions\" and \"languages\""
     );
 }
 
@@ -98,7 +98,7 @@ fn a_misspelt_folder_gets_a_suggestion() {
     let errors = read_directory(scratch.path()).unwrap_err();
     assert_eq!(
         errors.to_string(),
-        "mine/block: nothing reads this folder (did you mean \"blocks\"?); a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\" and \"styles\""
+        "mine/block: nothing reads this folder (did you mean \"blocks\"?); a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\", \"styles\", \"screen_additions\" and \"languages\""
     );
 }
 

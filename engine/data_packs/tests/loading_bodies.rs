@@ -33,6 +33,8 @@ fn pack(
         textures: Vec::new(),
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         folder: folder.to_owned(),
         manifest: format!(r#"{{ "id": "{folder}", "depends_on": [{dependencies}] }}"#),
         blocks: blocks.iter().map(|(name, text)| file(name, text)).collect(),

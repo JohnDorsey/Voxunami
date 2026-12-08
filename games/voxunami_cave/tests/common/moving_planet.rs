@@ -14,6 +14,8 @@ pub fn wanderer_pack(motion: &str, extent_bricks: u32, surface_gravity: f64) -> 
     vec![RawPack {
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "sky".to_owned(),
         manifest: r#"{ "id": "sky" }"#.to_owned(),

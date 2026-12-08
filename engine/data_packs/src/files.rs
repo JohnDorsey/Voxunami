@@ -12,8 +12,15 @@ pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
 /// The folders of a pack that are read. Anything else is an error: a pack with a `recipes` folder that nothing reads would be reported as fine and then do
 /// nothing, which is the worst thing a checker can say.
-const READ_FOLDERS: [&str; 6] = [
-    "blocks", "patches", "bodies", "textures", "screens", "styles",
+const READ_FOLDERS: [&str; 8] = [
+    "blocks",
+    "patches",
+    "bodies",
+    "textures",
+    "screens",
+    "styles",
+    "screen_additions",
+    "languages",
 ];
 
 pub(crate) fn problem(file: String, message: impl Into<String>) -> PackError {
@@ -149,7 +156,7 @@ fn unread_folders(files: &Files, pack: &str, errors: &mut Vec<PackError>) {
         errors.push(problem(
             format!("{pack}/{name}"),
             format!(
-                "nothing reads this folder{hint}; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\" and \"styles\""
+                "nothing reads this folder{hint}; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\", \"styles\", \"screen_additions\" and \"languages\""
             ),
         ));
     }
@@ -187,6 +194,8 @@ pub(crate) fn raw_pack(pack: &str, files: &Files, errors: &mut Vec<PackError>) -
     let textures = textures(&files, pack, errors);
     let screens = screen_files(&files, pack, errors);
     let styles = json_files(&files, pack, "styles", errors);
+    let screen_additions = json_files(&files, pack, "screen_additions", errors);
+    let languages = json_files(&files, pack, "languages", errors);
     Some(RawPack {
         folder: pack.to_owned(),
         manifest,
@@ -196,5 +205,7 @@ pub(crate) fn raw_pack(pack: &str, files: &Files, errors: &mut Vec<PackError>) -
         textures,
         screens,
         styles,
+        screen_additions,
+        languages,
     })
 }

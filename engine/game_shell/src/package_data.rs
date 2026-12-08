@@ -14,7 +14,10 @@ use block_models::{
     MOST_TILES_OF_A_SIZE, PropertyError, PropertySchema, TileRef,
 };
 use content_registry::IdentifierRegistry;
-use data_packs::{InterfaceFiles, MAXIMUM_SCREENS, Tile, is_tile_size};
+use data_packs::{
+    InterfaceFiles, MAXIMUM_LANGUAGES, MAXIMUM_SCREENS, MAXIMUM_TRANSLATIONS, Tile, is_language,
+    is_tile_size,
+};
 use namespaced_id::NamespacedId;
 use voxel_grid::GridLayout;
 use world_view::ViewChannels;
@@ -296,6 +299,15 @@ impl PackageData {
         for text in &self.interface.styles {
             writer.write_string(text);
         }
+        writer.write_varint(self.interface.languages.len() as u64);
+        for (language, translations) in &self.interface.languages {
+            writer.write_string(language);
+            writer.write_varint(translations.len() as u64);
+            for (key, translation) in translations {
+                writer.write_identifier(key);
+                writer.write_string(translation);
+            }
+        }
         writer.write_varint(self.tile_classes.len() as u64);
         for class in &self.tile_classes {
             let first = class.first().expect("a size of pictures has a picture");
@@ -370,6 +382,38 @@ impl PackageData {
         }
         for _ in 0..reader.read_count(1)? {
             interface.styles.push(reader.read_string()?.to_owned());
+        }
+        let languages = reader.read_count(2)?;
+        if languages > MAXIMUM_LANGUAGES {
+            return Err(DecodeError::Invalid("the package has too many languages"));
+        }
+        let mut translations = 0;
+        for _ in 0..languages {
+            let language = reader.read_string()?.to_owned();
+            if !is_language(&language)
+                || interface
+                    .languages
+                    .last_key_value()
+                    .is_some_and(|(last, _)| *last >= language)
+            {
+                return Err(DecodeError::Invalid("the languages are not in order"));
+            }
+            let count = reader.read_count(2)?;
+            translations += count;
+            if translations > MAXIMUM_TRANSLATIONS {
+                return Err(DecodeError::Invalid(
+                    "the package has too many translations",
+                ));
+            }
+            let mut words = BTreeMap::new();
+            for _ in 0..count {
+                let key = reader.read_identifier()?;
+                if words.last_key_value().is_some_and(|(last, _)| *last >= key) {
+                    return Err(DecodeError::Invalid("the translations are not in order"));
+                }
+                words.insert(key, reader.read_string()?.to_owned());
+            }
+            interface.languages.insert(language, words);
         }
         let class_count = reader.read_count(2)?;
         if class_count > MOST_TILE_SIZES {

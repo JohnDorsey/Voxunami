@@ -44,6 +44,11 @@ pub fn run_replay(arguments: impl IntoIterator<Item = String>) -> Result<(), Str
     game_shell::run_replay::<Eels>(arguments)
 }
 
+/// Draws a screen into a picture. `arguments` are the command line after the game's name.
+pub fn run_draw_screen(arguments: impl IntoIterator<Item = String>) -> Result<(), String> {
+    game_shell::run_draw_screen::<Eels>(arguments)
+}
+
 /// Checks data packs against the game. `arguments` are the command line after the game's name.
 pub fn run_check_packs(arguments: impl IntoIterator<Item = String>) -> Result<(), String> {
     game_shell::run_check_packs::<Eels>(arguments)

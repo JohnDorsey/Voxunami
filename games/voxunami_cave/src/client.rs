@@ -21,8 +21,11 @@ use voxel_space::{GridId, VoxelCoordinate};
 use world_view::{BulkLight, RayHit};
 
 use crate::content::{CaveContent, dev_axle_joint_id, dev_ball_joint_id, dev_hinge_joint_id};
+use crate::flight::FlightNumbers;
 use crate::items::{GameMode, PLACEABLE, dropped_item_kind, state_for, state_name};
-use crate::messages::{FlightReadoutIs, GameModeIs, LightSchemeChanged, SetBlock};
+use crate::messages::{
+    FlightNumbersAre, FlightReadoutIs, GameModeIs, LightSchemeChanged, SetBlock,
+};
 use crate::multiscale_light::{LEVEL_FORMAT, LightScheme, MAXIMUM_SCALES, full_brightness};
 use crate::placement::face_between;
 use crate::scaled_light::{MultiScaleView, ScaledLight};
@@ -194,14 +197,36 @@ impl ClientPlugin for ClientFlight {
             let readout = self.readout.clone();
             registrar.hud_line(move |_| readout.line(index));
         }
+        let numbers = Arc::new(Mutex::new(None));
+        let latest = Arc::clone(&numbers);
+        registrar.on_message::<FlightNumbersAre>(move |FlightNumbersAre(said)| {
+            *locked(&latest) = said;
+        });
         let readout = self.readout.clone();
         registrar.value("voxunami_cave:flight", move |_| {
             let lines = locked(&readout.lines);
+            let numbers = locked(&numbers);
+            let said = |pick: fn(&FlightNumbers) -> &String| {
+                numbers
+                    .as_ref()
+                    .map_or(Data::Nothing, |numbers| text(pick(numbers)))
+            };
             record(vec![
                 ("seated", Data::Truth(!lines.is_empty())),
                 (
                     "lines",
                     Data::List(lines.iter().map(|line| text(line)).collect()),
+                ),
+                ("speed", said(|numbers| &numbers.speed)),
+                ("distance", said(|numbers| &numbers.distance)),
+                ("speed_away", said(|numbers| &numbers.speed_away)),
+                (
+                    "throttle",
+                    Data::Float(
+                        numbers
+                            .as_ref()
+                            .map_or(0.0, |numbers| f64::from(numbers.throttle_permille) / 1000.0),
+                    ),
                 ),
             ])
         });
@@ -488,14 +513,14 @@ impl ClientPlugin for ClientBlockEditing {
                     .collect(),
             )
         });
-        let (selection, state) = (Arc::clone(&self.selection), Arc::clone(&self.selection));
+        let selection = Arc::clone(&self.selection);
         registrar.value("voxunami_cave:selected", move |context| {
             let placeable = context.blocks_with(&PLACEABLE);
             let selection = locked(&selection);
             let Some(block) = selected(&placeable, &selection) else {
                 return Data::Nothing;
             };
-            let shape = shape_shown(context, block, locked(&state).shape);
+            let shape = shape_shown(context, block, selection.shape);
             record(vec![
                 ("block", text(block.as_str())),
                 ("name", block_name(block)),

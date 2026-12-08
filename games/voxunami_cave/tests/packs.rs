@@ -38,6 +38,8 @@ fn the_pack() -> Vec<RawPack> {
     vec![RawPack {
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -93,6 +95,8 @@ fn a_pack_may_repaint_a_picture_of_the_game_and_the_colours_that_follow_it_follo
         bodies: Vec::new(),
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: vec![RawTexture {
             name: "base_blocks/stone".to_owned(),
             bytes: picture_of([255, 255, 255, 255]),
@@ -292,6 +296,8 @@ fn the_placeable_pack() -> Vec<RawPack> {
     vec![RawPack {
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),

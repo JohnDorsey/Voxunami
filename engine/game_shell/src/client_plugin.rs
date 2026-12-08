@@ -199,6 +199,11 @@ impl<'a> ClientContext<'a> {
         self.view.block_table
     }
 
+    /// The languages the world's packs have words for.
+    pub fn languages(&self) -> Vec<String> {
+        self.view.interface.languages.keys().cloned().collect()
+    }
+
     /// The server's definition of a block, if it has one: what colour it is and so on. A block of a data pack the client has never
     /// heard of is here, as is any block of the game.
     pub fn block_definition(&self, block: &NamespacedId) -> Option<&block_models::BlockDefinition> {
@@ -527,6 +532,20 @@ impl ClientRegistrar<'_> {
     }
 }
 
+/// A screen in the player's language, as far as the world's packs have words for it.
+fn translated(screen: ui::Screen, context: &ClientContext<'_>) -> ui::Screen {
+    let words = context
+        .view
+        .settings
+        .language
+        .as_ref()
+        .and_then(|language| context.view.interface.languages.get(language));
+    match words {
+        Some(words) => screen.translated(words),
+        None => screen,
+    }
+}
+
 /// The live values every game has.
 fn engine_values(registrar: &mut ClientRegistrar<'_>) {
     registrar.value("engine:position", |context| {
@@ -658,7 +677,7 @@ impl ClientHost {
             match file.screen.filled(&values) {
                 // (one with nothing in it is not drawn)
                 Ok(filled) if filled.is_empty() => {}
-                Ok(filled) => panels.push(filled.drawn(
+                Ok(filled) => panels.push(translated(filled, context).drawn(
                     &context.view.interface.styles,
                     &|block| context.view.package.swatch_color(block),
                     &mut |_| 0,
@@ -678,6 +697,15 @@ impl ClientHost {
             })
             .filter(|panel| panel.check().is_ok())
             .collect()
+    }
+
+    /// The value of a name as it is now, and the names there are.
+    pub(crate) fn value_of(&mut self, name: &str, context: &ClientContext<'_>) -> Option<ui::Data> {
+        Some(self.values.get_mut(name)?(context))
+    }
+
+    pub(crate) fn value_names(&self) -> Vec<String> {
+        self.values.keys().cloned().collect()
     }
 
     /// The HUD lines of the plugins, in order.

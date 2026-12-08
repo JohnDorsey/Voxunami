@@ -26,6 +26,7 @@ struct Summary {
     blocks_added: usize,
     bodies_added: usize,
     patches: usize,
+    screen_files: usize,
     warnings: Vec<String>,
 }
 
@@ -87,6 +88,15 @@ fn load_into(content: &mut impl GameContent, directory: &Path) -> Result<Summary
         blocks_added: content.package_data().blocks.len() - blocks_before,
         bodies_added: content.body_names().len() - bodies_before,
         patches: raw.iter().map(|pack| pack.patches.len()).sum(),
+        screen_files: raw
+            .iter()
+            .map(|pack| {
+                pack.screens.len()
+                    + pack.screen_additions.len()
+                    + pack.styles.len()
+                    + pack.languages.len()
+            })
+            .sum(),
         warnings,
     })
 }
@@ -205,7 +215,7 @@ pub fn run_check_packs<G: GameDefinition>(
     let mut content = G::new_content();
     let summary = load_into(&mut content, &directory)?;
     println!(
-        "{}: {} pack{}, {} block{} added, {} bod{} added, {} patch file{}{}",
+        "{}: {} pack{}, {} block{} added, {} bod{} added, {} patch file{}{}{}",
         G::command(),
         summary.packs,
         plural(summary.packs),
@@ -219,6 +229,11 @@ pub fn run_check_packs<G: GameDefinition>(
         },
         summary.patches,
         plural(summary.patches),
+        // (said only of packs that have some)
+        match summary.screen_files {
+            0 => String::new(),
+            count => format!(", {count} screen file{}", plural(count)),
+        },
         if summary.warnings.is_empty() {
             ", no problems".to_owned()
         } else {

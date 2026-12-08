@@ -197,6 +197,72 @@ impl Message for FlightReadoutIs {
     }
 }
 
+/// Server to client: the numbers behind the readout, sent with it; none when the player is not seated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightNumbersAre(pub Option<crate::flight::FlightNumbers>);
+
+impl Message for FlightNumbersAre {
+    fn kind() -> NamespacedId {
+        kind("voxunami_cave:flight_numbers")
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut writer = ByteWriter::new();
+        match &self.0 {
+            None => writer.write_u8(0),
+            Some(numbers) => {
+                writer.write_u8(1);
+                writer.write_varint(u64::from(numbers.throttle_permille));
+                for text in [&numbers.speed, &numbers.distance, &numbers.speed_away] {
+                    writer.write_string(text);
+                }
+            }
+        }
+        writer.into_bytes()
+    }
+
+    fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = ByteReader::new(payload);
+        let numbers = match reader.read_u8()? {
+            0 => None,
+            1 => {
+                let throttle_permille = u16::try_from(reader.read_varint()?)
+                    .ok()
+                    .filter(|permille| *permille <= 1000)
+                    .ok_or(DecodeError::Invalid("a throttle is more than full"))?;
+                let mut text = || -> Result<String, DecodeError> {
+                    let text = reader.read_string()?;
+                    if text.len() > MOST_READOUT_LINE_BYTES {
+                        return Err(DecodeError::Invalid("a number of a flight is too long"));
+                    }
+                    Ok(text.to_owned())
+                };
+                Some(crate::flight::FlightNumbers {
+                    throttle_permille,
+                    speed: text()?,
+                    distance: text()?,
+                    speed_away: text()?,
+                })
+            }
+            _ => return Err(DecodeError::Invalid("a flag is neither 0 nor 1")),
+        };
+        reader.finish()?;
+        Ok(Self(numbers))
+    }
+
+    fn samples() -> Vec<Self> {
+        vec![
+            Self(None),
+            Self(Some(crate::flight::FlightNumbers {
+                throttle_permille: 450,
+                speed: "1,234".to_owned(),
+                distance: "56,000".to_owned(),
+                speed_away: "-1.5".to_owned(),
+            })),
+        ]
+    }
+}
+
 /// Client to server: replace one voxel with a block. A request to put `block`, in `state`, at `at` of the grid `grid`: the terrain of the
 /// level the player is in (the root grid of the level), or a ship in it, whose voxels are in the ship's own coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -432,6 +498,7 @@ mod tests {
         assert_eq!(protocol::check_message::<Spawn>(), Ok(()));
         assert_eq!(protocol::check_message::<MoveRequest>(), Ok(()));
         assert_eq!(protocol::check_message::<FlightReadoutIs>(), Ok(()));
+        assert_eq!(protocol::check_message::<FlightNumbersAre>(), Ok(()));
         assert_eq!(protocol::check_message::<SetBlock>(), Ok(()));
         assert_eq!(protocol::check_message::<LightSchemeChanged>(), Ok(()));
         assert_eq!(protocol::check_message::<GameModeIs>(), Ok(()));

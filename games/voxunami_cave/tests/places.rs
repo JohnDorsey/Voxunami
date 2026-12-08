@@ -95,6 +95,8 @@ fn moons() -> Vec<RawPack> {
     vec![RawPack {
         screens: Vec::new(),
         styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "moons".to_owned(),
         manifest: r#"{ "id": "moons" }"#.to_owned(),
