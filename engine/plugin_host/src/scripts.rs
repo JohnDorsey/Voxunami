@@ -28,6 +28,7 @@ use crate::script_data::{
 };
 use crate::script_functions;
 use crate::script_saves::{self, SavedScripts};
+use crate::script_screens;
 use crate::script_sharing;
 use crate::shared_functions::SharedFunctions;
 use crate::shared_variables::SharedVariables;
@@ -87,6 +88,17 @@ pub(crate) fn create_shared_functions_permission() -> CommandNode {
     }
 }
 
+/// To put a screen in front of another player (`screens-spec.md` 6): for ops until an administrator says otherwise.
+pub(crate) fn show_screens_permission() -> CommandNode {
+    CommandNode {
+        id: CommandId::new("engine", &["script", "show_screens_to_others"]),
+        class: Some(CommandClass::Automation),
+        runs: true,
+        access: DefaultAccess::Ops,
+        typed_as: Some("show_screens_to_others".into()),
+    }
+}
+
 /// The permissions that are not commands, which the list of what can be granted holds besides the commands.
 pub(crate) fn permission_nodes() -> Vec<CommandNode> {
     vec![
@@ -94,6 +106,7 @@ pub(crate) fn permission_nodes() -> Vec<CommandNode> {
         observe_permission(),
         create_shared_permission(),
         create_shared_functions_permission(),
+        show_screens_permission(),
     ]
 }
 
@@ -150,6 +163,7 @@ const HOLE_VALUE_FUNCTION: &str = "_hole_value";
 pub(crate) fn prelude(nodes: &[CommandNode]) -> Arc<str> {
     let mut source = include_str!("commands.py").replace("\r\n", "\n");
     source.push_str(&include_str!("shared.py").replace("\r\n", "\n"));
+    source.push_str(&include_str!("screens.py").replace("\r\n", "\n"));
     for node in nodes.iter().filter(|node| node.typed_as.is_none()) {
         let kind = if node.runs { "_Command" } else { "_Group" };
         // (the names of commands are letters, digits and `_`: they need no escaping)
@@ -595,6 +609,11 @@ impl<'world> ServerView<'world> {
                         script_functions::OFFERED.to_owned(),
                     )));
                 }
+                "screens" => {
+                    return Ok(Some(ScriptValue::Offered(
+                        script_screens::OFFERED.to_owned(),
+                    )));
+                }
                 // anything else of the server is declared like an attribute of any thing
                 _ => Thing::Server,
             }
@@ -662,6 +681,7 @@ impl<'world> ServerView<'world> {
                         "shared_functions",
                         "functions the server keeps for scripts to share",
                     ),
+                    ("screens", "screens a script shows a player"),
                 ] {
                     lines.push(format!("  {collection}: {what}: help(server.{collection})"));
                 }
@@ -1077,6 +1097,7 @@ impl Scripts {
         let data_functions: Vec<&str> = script_sharing::FUNCTIONS
             .iter()
             .chain(&script_functions::FUNCTIONS)
+            .chain(&script_screens::FUNCTIONS)
             .copied()
             .collect();
         let kept_kinds: Vec<&str> = script_sharing::KEPT_KINDS
@@ -1085,7 +1106,11 @@ impl Scripts {
             .copied()
             .collect();
         ScriptSession::with_prelude(limits, Arc::clone(&self.prelude))
-            .offering(&[script_sharing::OFFERED, script_functions::OFFERED])
+            .offering(&[
+                script_sharing::OFFERED,
+                script_functions::OFFERED,
+                script_screens::OFFERED,
+            ])
             .giving_data_to(&data_functions)
             .answering_while_restoring(&[script_sharing::OWNER])
             .keeping_objects(&kept_kinds, script_sharing::KEPT_AS)
@@ -1105,6 +1130,11 @@ impl Scripts {
         seed.extend_from_slice(name.as_bytes());
         seed.extend_from_slice(&calls.to_le_bytes());
         seed
+    }
+
+    /// Whose connection a client is, which is still known while they leave.
+    pub(crate) fn key_of(&self, client: ClientId) -> Option<PlayerKey> {
+        self.keys.get(&client).copied()
     }
 
     /// Lends `owner`'s session and the interpreter for a run at world time `tick`; [`Scripts::take_back`] returns them. The

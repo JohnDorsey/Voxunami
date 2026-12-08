@@ -206,6 +206,10 @@ def help(*things):
         lines = _SHARED_FUNCTIONS
     elif isinstance(things[0], _SharedFunction):
         lines = _SHARED_FUNCTION
+    elif isinstance(things[0], _Screens):
+        lines = _SCREENS
+    elif isinstance(things[0], _Screen):
+        lines = _SCREEN
     else:
         try:
             lines = _describe(things[0])

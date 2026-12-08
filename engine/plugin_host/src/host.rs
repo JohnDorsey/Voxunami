@@ -40,6 +40,7 @@ use crate::registry::{HandlerKind, Registry, Runner};
 use crate::rules::Target;
 use crate::script_data::{ScriptAttribute, Thing};
 use crate::script_functions;
+use crate::script_screens;
 use crate::script_sharing;
 use crate::scripts::{self, Owner, ServerView, Unread};
 use crate::shared_command::{self, FUNCTION_COMMAND, SHARED_COMMAND};
@@ -374,10 +375,18 @@ impl Caller<'_> {
             Actor::Player { nickname, .. } => nickname.as_str().to_owned(),
         };
         world.reply(other, &format!("that was {who}, with {typed}"));
-        for line in heard {
-            self.tell(world, &line);
+        // (what a button does to the one who pressed it is not told to its owner at every press)
+        if self.pressed().is_none() {
+            for line in heard {
+                self.tell(world, &line);
+            }
         }
         Ok(outcome.given.unwrap_or(CommandValue::None))
+    }
+
+    /// The press of a button that the code that runs came of, if it did.
+    fn pressed(&self) -> Option<&Press> {
+        self.acting.first().and_then(Acting::press)
     }
 
     /// Refuses what is not for the caller, or, while a shared function runs for them, what is not for it. The error is
@@ -779,7 +788,9 @@ struct RunningCode<'line, 'host> {
 }
 
 mod functions;
-use functions::{Acting, Spent};
+use functions::{Acting, Press, Spent};
+
+mod screens;
 
 impl RunningCode<'_, '_> {
     fn view(&self) -> ServerView<'_> {
@@ -840,10 +851,11 @@ impl RunningCode<'_, '_> {
             .acting
             .last()
             .and_then(|function| function.lent(permissions));
+        let only_lent = caller.pressed().is_some();
         let world = &*self.runner.world;
         let answered = script_sharing::answer(
             &mut queue.scripts.shared,
-            (&asker, lent.as_ref()),
+            (&asker, lent.as_ref(), only_lent),
             call,
             now,
             || {
@@ -1076,7 +1088,11 @@ impl ScriptWorld for RunningCode<'_, '_> {
     }
 
     fn call(&mut self, call: ScriptCall) -> Result<ScriptValue, ScriptError> {
-        if call.receiver.is_none() && script_sharing::FUNCTIONS.contains(&call.function.as_str()) {
+        if call.receiver.is_none() && script_screens::FUNCTIONS.contains(&call.function.as_str()) {
+            self.screens(&call)
+        } else if call.receiver.is_none()
+            && script_sharing::FUNCTIONS.contains(&call.function.as_str())
+        {
             self.shared_variables(&call)
         } else if call.receiver.is_none()
             && script_functions::FUNCTIONS.contains(&call.function.as_str())
@@ -1087,7 +1103,13 @@ impl ScriptWorld for RunningCode<'_, '_> {
         } else if call.receiver.is_none() && call.function == script_sharing::OWNER {
             self.view().owner_from_key(&call)
         } else if call.receiver.is_none() && call.function == scripts::CALLING_PLAYER_FUNCTION {
-            Ok(self.view().calling_player())
+            // (to a button's function it is who pressed, though it runs as its owner)
+            Ok(match self.runner.caller.pressed() {
+                Some(press) => {
+                    scripts::owner_handle(Owner::Player(press.presser), self.runner.world)
+                }
+                None => self.view().calling_player(),
+            })
         } else if call.function == scripts::MAY_METHOD
             && call.receiver.is_some_and(scripts::is_a_player)
         {
@@ -1107,8 +1129,13 @@ impl ScriptWorld for RunningCode<'_, '_> {
 
     fn printed(&mut self, text: &str) {
         // (what is handed over is told at once, so that it comes before the replies of what is called next)
+        // (what a button's function prints is for who pressed it)
+        let presser = self.runner.caller.pressed().map(|press| press.client);
         for line in text.lines() {
-            self.runner.caller.tell(self.runner.world, line);
+            match presser {
+                Some(client) => self.runner.world.reply(client, line),
+                None => self.runner.caller.tell(self.runner.world, line),
+            }
         }
     }
 }
@@ -1393,8 +1420,10 @@ fn run_line(
         line_is_code: sigil == Sigil::Code,
         spent: Spent::default(),
     };
-    let value =
-        line_language::evaluate(&line, &mut runner).map_err(|failure| failure.to_string())?;
+    let evaluated = line_language::evaluate(&line, &mut runner);
+    // (a line may have changed a mark, which the line under another player's screen says)
+    screens::refresh_lines(runner.registry, runner.queue, runner.world);
+    let value = evaluated.map_err(|failure| failure.to_string())?;
     if sigil == Sigil::Code
         && let Some(shown) = runner.shown.take()
     {
@@ -1507,6 +1536,12 @@ fn respond_to_form(
         send_screen_closed(world, client, response.id);
     }
     if owner != FormOwner::Game {
+        match &response.action {
+            UiAction::Pressed(action) => {
+                screens::press(registry, queue, world, tick, (client, response.id), action);
+            }
+            UiAction::Dismissed => queue.script_screens.prune(&queue.forms),
+        }
         return;
     }
     emit_and_drain(
@@ -1559,7 +1594,18 @@ impl GameLogic for PluginHost {
     fn client_left(&mut self, client: ClientId, world: &mut ServerWorld) {
         self.prepare(world);
         self.queue.prompts.forget(client);
+        // a screen goes when its owner does, whoever it was up for
+        if let Some(key) = self.queue.scripts.key_of(client) {
+            let owner = FormOwner::Script(Owner::Player(key));
+            let closed = self.queue.forms.close_all(|_, _, open| open.owner == owner);
+            for (viewer, id) in closed {
+                if viewer != client {
+                    send_screen_closed(world, viewer, id);
+                }
+            }
+        }
         self.queue.forms.forget(client);
+        self.queue.script_screens.prune(&self.queue.forms);
         self.queue.scripts.left(client);
         let tick = world.tick();
         emit_and_drain(

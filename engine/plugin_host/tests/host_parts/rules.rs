@@ -660,7 +660,7 @@ fn the_questions_say_who_may_what_a_player_may_and_what_was_refused_them() {
                 "{third_name} may use: /help, /perm, /perm become_root, /screen dismiss, /shared_function call, /shared_function grant, /shared_function revoke, /shared_function mark, /shared_function unmark, /shared_function lend, /shared_function take_back, /shared_function list, /shared_function rules, /shared_function why, /shared_function calls, /shared_variable grant, /shared_variable revoke, /shared_variable list, /shared_variable rules, /shared_variable why, /ship push, /ship hold, create_shared_variables, create_shared_functions"
             ),
             format!(
-                "{third_name} may not use: /build, /perm group add, /perm group remove, /perm group members, /perm group list, /perm group create, /perm group delete, /perm group manage, /perm group unmanage, /perm grant, /perm deny, /perm revoke, /perm ban, /perm unban, /perm why, /perm what, /perm who, /perm rules, /perm log, /vault, /warp, code, observe_other_players"
+                "{third_name} may not use: /build, /perm group add, /perm group remove, /perm group members, /perm group list, /perm group create, /perm group delete, /perm group manage, /perm group unmanage, /perm grant, /perm deny, /perm revoke, /perm ban, /perm unban, /perm why, /perm what, /perm who, /perm rules, /perm log, /vault, /warp, code, observe_other_players, show_screens_to_others"
             ),
         ]
     );

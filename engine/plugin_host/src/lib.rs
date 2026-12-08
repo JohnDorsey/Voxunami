@@ -30,6 +30,7 @@ mod rules;
 mod script_data;
 mod script_functions;
 mod script_saves;
+mod script_screens;
 mod script_sharing;
 mod scripts;
 mod shared_command;

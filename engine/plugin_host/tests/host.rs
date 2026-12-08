@@ -1668,6 +1668,11 @@ fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcomm
                 Some(CommandClass::Automation),
                 true
             ),
+            (
+                "engine:script.show_screens_to_others".to_owned(),
+                Some(CommandClass::Automation),
+                true,
+            ),
         ]
     );
 }
@@ -2769,6 +2774,12 @@ mod script_help;
 
 #[path = "host_parts/commands_on_players.rs"]
 mod commands_on_players;
+
+#[path = "host_parts/script_screens.rs"]
+mod script_screens;
+
+#[path = "host_parts/script_screens_of_others.rs"]
+mod script_screens_of_others;
 
 /// What a program that runs a server keeps of one of its lists, and what it is told.
 #[derive(Clone, Default)]

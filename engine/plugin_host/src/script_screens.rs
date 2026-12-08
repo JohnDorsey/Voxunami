@@ -1,0 +1,268 @@
+//! The server's side of the screens scripts show (`screens.py`, `docs/specs/screens-spec.md`): what each is made of, its
+//! values and what its buttons may do. Which screens are open for whom is [`crate::forms`]'s.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use protocol::{ClientId, PlayerKey};
+use script_host::{ErrorKind, KeptValue, ScriptError};
+use ui::{Data, Screen, Value};
+
+use crate::forms::{FormId, Forms};
+use crate::scripts::Owner;
+
+/// The global of the prelude that `server.screens` is.
+pub(crate) const OFFERED: &str = "_screens";
+
+pub(crate) const SHOW: &str = "_screen_show";
+pub(crate) const SET: &str = "_screen_set";
+pub(crate) const REPLACE: &str = "_screen_replace";
+pub(crate) const CLOSE: &str = "_screen_close";
+pub(crate) const IS_OPEN: &str = "_screen_is_open";
+pub(crate) const ALL: &str = "_screen_all";
+/// The screen whose button a function was pressed from, in that run only.
+pub(crate) const PRESSED: &str = "_screen_pressed";
+
+/// Every function the server answers for screens.
+pub(crate) const FUNCTIONS: [&str; 7] = [SHOW, SET, REPLACE, CLOSE, IS_OPEN, ALL, PRESSED];
+
+/// The most values one screen may hold.
+const MAXIMUM_VALUES: usize = 64;
+/// How deep, and of how many things, the data of a screen may be: more than any screen within its limits needs.
+const MAXIMUM_DATA_DEPTH: usize = 24;
+const MAXIMUM_DATA_THINGS: usize = 5000;
+
+fn wrong(kind: ErrorKind, message: impl Into<String>) -> ScriptError {
+    ScriptError::new(kind, message)
+}
+
+/// A screen that is not up any more, or was never the asker's: the two are told alike.
+pub(crate) fn closed() -> ScriptError {
+    wrong(ErrorKind::Missing, "that screen is closed")
+}
+
+/// What a button does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// A function of the owner's own session, which only the owner's own press may run.
+    Own,
+    /// A shared function of the owner's, as it was when the screen was shown.
+    Shared {
+        name: String,
+        serial: u64,
+        source: String,
+    },
+}
+
+/// A screen a script has up.
+#[derive(Debug)]
+pub(crate) struct ScriptScreen {
+    pub(crate) owner: Owner,
+    pub(crate) client: ClientId,
+    pub(crate) viewer: PlayerKey,
+    /// The screen as it was written, with its values not yet put in.
+    pub(crate) template: Screen,
+    pub(crate) values: BTreeMap<String, Value>,
+    /// The names that may be set: those the screen asked for and those it was given.
+    named: BTreeSet<String>,
+    /// What each action does. Fixed when the screen is shown.
+    pub(crate) actions: BTreeMap<String, Bound>,
+}
+
+impl ScriptScreen {
+    pub(crate) fn new(
+        (owner, client, viewer): (Owner, ClientId, PlayerKey),
+        template: Screen,
+        values: BTreeMap<String, Value>,
+        actions: BTreeMap<String, Bound>,
+    ) -> Result<Self, ScriptError> {
+        let named = template
+            .wanted_values()
+            .into_iter()
+            .chain(values.keys().cloned())
+            .collect();
+        let screen = Self {
+            owner,
+            client,
+            viewer,
+            template,
+            values,
+            named,
+            actions,
+        };
+        screen.check_actions(&screen.template)?;
+        Ok(screen)
+    }
+
+    /// Every button of `template` asks for something the screen was wired for.
+    pub(crate) fn check_actions(&self, template: &Screen) -> Result<(), ScriptError> {
+        match template
+            .actions()
+            .into_iter()
+            .find(|action| !self.actions.contains_key(*action))
+        {
+            None => Ok(()),
+            Some(action) => Err(wrong(
+                ErrorKind::Value,
+                format!(
+                    "a button asks for {action:?}, and show was given no function for it in actions"
+                ),
+            )),
+        }
+    }
+
+    /// The screen with its values put in.
+    pub(crate) fn filled(&self) -> Result<Screen, ScriptError> {
+        self.template
+            .filled(&self.values)
+            .map_err(|error| wrong(ErrorKind::Value, error.to_string()))
+    }
+
+    /// The values after these are set, if each is a name the screen knows.
+    pub(crate) fn with_set(
+        &self,
+        values: BTreeMap<String, Value>,
+    ) -> Result<BTreeMap<String, Value>, ScriptError> {
+        if let Some(unknown) = values.keys().find(|name| !self.named.contains(*name)) {
+            return Err(wrong(
+                ErrorKind::Value,
+                format!("the screen has no value {unknown:?}"),
+            ));
+        }
+        let mut now = self.values.clone();
+        now.extend(values);
+        Ok(now)
+    }
+
+    /// Takes a new tree, which may ask for values of its own.
+    pub(crate) fn replace(&mut self, template: Screen) {
+        self.named.extend(template.wanted_values());
+        self.template = template;
+    }
+}
+
+/// The screens scripts have up, by their number.
+#[derive(Debug, Default)]
+pub(crate) struct ScriptScreens(pub(crate) BTreeMap<FormId, ScriptScreen>);
+
+impl ScriptScreens {
+    /// Lets go of what is held for screens that are not open any more.
+    pub(crate) fn prune(&mut self, forms: &Forms) {
+        self.0
+            .retain(|id, screen| forms.get(screen.client, *id).is_some());
+    }
+
+    /// The screen of a number, if it is `owner`'s and open.
+    pub(crate) fn open(
+        &self,
+        forms: &Forms,
+        owner: Owner,
+        id: FormId,
+    ) -> Result<&ScriptScreen, ScriptError> {
+        self.0
+            .get(&id)
+            .filter(|screen| screen.owner == owner && forms.get(screen.client, id).is_some())
+            .ok_or_else(closed)
+    }
+}
+
+/// A script's value as the plain data a screen is read from.
+pub(crate) fn data(value: &KeptValue) -> Result<Data, ScriptError> {
+    fn walk(value: &KeptValue, depth: usize, left: &mut usize) -> Result<Data, ScriptError> {
+        if depth > MAXIMUM_DATA_DEPTH || *left == 0 {
+            return Err(wrong(
+                ErrorKind::Value,
+                "the screen is nested too deeply or has too much in it",
+            ));
+        }
+        *left -= 1;
+        let mut inner = |value| walk(value, depth + 1, left);
+        let odd = |what: &str| {
+            Err(wrong(
+                ErrorKind::Type,
+                format!(
+                    "a screen is made of dictionaries, lists, texts, numbers and True or False, not {what}"
+                ),
+            ))
+        };
+        Ok(match value {
+            KeptValue::None => Data::Nothing,
+            KeptValue::Boolean(truth) => Data::Truth(*truth),
+            KeptValue::Integer(number) => Data::Integer(*number),
+            KeptValue::Float(bits) => Data::Float(f64::from_bits(*bits)),
+            KeptValue::Text(text) => Data::Text(text.clone()),
+            KeptValue::List(items) | KeptValue::Tuple(items) => Data::List(
+                items
+                    .iter()
+                    .map(&mut inner)
+                    .collect::<Result<_, ScriptError>>()?,
+            ),
+            KeptValue::Dictionary(entries) => Data::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| match key {
+                        KeptValue::Text(key) => Ok((key.clone(), inner(value)?)),
+                        _ => Err(wrong(
+                            ErrorKind::Type,
+                            "the keys of a screen's dictionaries are texts",
+                        )),
+                    })
+                    .collect::<Result<_, ScriptError>>()?,
+            ),
+            KeptValue::WideInteger(_) => return odd("a number that large"),
+            KeptValue::Bytes(_) => return odd("bytes"),
+            KeptValue::Set(_) | KeptValue::FrozenSet(_) => return odd("a set"),
+            KeptValue::Reference(reference) => {
+                return odd(&format!("a {}", reference.class_name));
+            }
+        })
+    }
+    walk(value, 0, &mut { MAXIMUM_DATA_THINGS })
+}
+
+/// The tree a script gave, read.
+pub(crate) fn screen(value: &KeptValue) -> Result<Screen, ScriptError> {
+    Screen::read(&data(value)?).map_err(|error| wrong(ErrorKind::Value, error.to_string()))
+}
+
+/// The values a script gave by name.
+pub(crate) fn values(value: &KeptValue) -> Result<BTreeMap<String, Value>, ScriptError> {
+    let KeptValue::Dictionary(entries) = value else {
+        return Err(wrong(
+            ErrorKind::Type,
+            "values is a dictionary of names and values",
+        ));
+    };
+    if entries.len() > MAXIMUM_VALUES {
+        return Err(wrong(
+            ErrorKind::Value,
+            format!("a screen holds at most {MAXIMUM_VALUES} values"),
+        ));
+    }
+    entries
+        .iter()
+        .map(|(name, value)| {
+            let KeptValue::Text(name) = name else {
+                return Err(wrong(ErrorKind::Type, "the name of a value is a text"));
+            };
+            if !ui::is_name(name) {
+                return Err(wrong(
+                    ErrorKind::Value,
+                    format!("a name is letters, digits and _: not {name:?}"),
+                ));
+            }
+            let value = match value {
+                KeptValue::Text(text) => Value::Text(text.clone()),
+                KeptValue::Integer(number) => Value::Integer(*number),
+                KeptValue::Float(bits) => Value::Float(f64::from_bits(*bits)),
+                KeptValue::Boolean(truth) => Value::Truth(*truth),
+                _ => {
+                    return Err(wrong(
+                        ErrorKind::Type,
+                        format!("the value {name:?} is a text, a number or True or False"),
+                    ));
+                }
+            };
+            Ok((name.clone(), value))
+        })
+        .collect()
+}

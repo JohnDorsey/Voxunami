@@ -9,9 +9,11 @@ use script_host::{
 };
 
 use line_language::{Call, CommandValue};
+use protocol::{ClientId, PlayerKey};
 
 use super::{CommandRunner, Fault, HELP_PACK, RunningCode, all_nodes, typed};
 use crate::command::{Arguments, Asked, CommandClass};
+use crate::forms::FormId;
 use crate::function_powers::Powers;
 use crate::permission::{Actor, Permissions};
 use crate::script_functions::{
@@ -27,6 +29,16 @@ use crate::shared_store::{Asker, Refused, Verb};
 const ARGUMENTS: &str = "_arguments";
 const RESULT: &str = "_result";
 
+/// The press of a button that a function runs for (`screens-spec.md` 5.2): it runs as the screen's owner, cut to its mark,
+/// and only who it names to its code and hears it is the one who pressed.
+#[derive(Debug)]
+pub(super) struct Press {
+    pub(super) presser: PlayerKey,
+    pub(super) client: ClientId,
+    /// The screen the button is on, the only one the run may touch.
+    pub(super) screen: FormId,
+}
+
 /// A shared function that is running for the one whose line it is. It is who a check is about (F8, F9): the caller stays
 /// who commands act on.
 #[derive(Debug)]
@@ -35,9 +47,30 @@ pub(super) struct Acting {
     owner: Owner,
     /// What its owner gave it: a mark, with which it runs with the owner's power instead of the caller's, and loans.
     powers: Option<Powers>,
+    /// Set for a function a button runs, whose "one whose line it is" is its owner.
+    press: Option<Press>,
 }
 
 impl Acting {
+    /// A function run by a press of a button of its owner's screen.
+    pub(super) fn of_a_press(
+        function: String,
+        owner: Owner,
+        powers: Option<Powers>,
+        press: Press,
+    ) -> Self {
+        Self {
+            function,
+            owner,
+            powers,
+            press: Some(press),
+        }
+    }
+
+    pub(super) fn press(&self) -> Option<&Press> {
+        self.press.as_ref()
+    }
+
     /// What this function was lent, if anything, with its owner as the store of variables sees them now.
     pub(super) fn lent(&self, permissions: &Permissions) -> Option<Lent<'_>> {
         let loans = &self.powers.as_ref()?.loans;
@@ -64,7 +97,16 @@ impl Acting {
         let mark = self
             .powers
             .as_ref()
-            .filter(|powers| powers.ceiling.is_some())?;
+            .filter(|powers| powers.ceiling.is_some());
+        let Some(mark) = mark else {
+            // (nothing of anyone's is used by a button that was not given it)
+            return self.press.as_ref().map(|_| {
+                Err(format!(
+                    "{} has no mark, so a button that runs it may use no command",
+                    self.function
+                ))
+            });
+        };
         // a ban holds whatever anyone's mark says
         if let Some(reason) = permissions.banned(caller, asked, now) {
             return Some(Err(reason));
@@ -108,7 +150,7 @@ fn refused(refused: Refused) -> ScriptError {
 }
 
 /// What went wrong in a run of a function, in words.
-fn failure_words(failure: &ScriptFailure) -> String {
+pub(super) fn failure_words(failure: &ScriptFailure) -> String {
     match failure.kind {
         FailureKind::OutOfSteps => "ran out of steps".to_owned(),
         FailureKind::OutOfMemory => "used more memory than a session may hold".to_owned(),
@@ -344,6 +386,7 @@ impl RunningCode<'_, '_> {
             function: name.to_owned(),
             owner,
             powers: None,
+            press: None,
         };
         let (outcome, _) = self.run_in_a_new_session(acting, source, Vec::new())?;
         match outcome {
@@ -401,6 +444,12 @@ impl RunningCode<'_, '_> {
             .the_one(name, serial)
             .map_err(refused)?;
         let (owner, source) = (function.owner, function.payload.0.clone());
+        if self.runner.caller.pressed().is_some() {
+            return Err(ScriptError::new(
+                ErrorKind::Permission,
+                "a function run by a button calls no other shared function",
+            ));
+        }
         // a function hands what it runs with to no stranger's code (F9)
         if let Some(running) = self.runner.caller.acting.last()
             && running.owner != owner
@@ -459,6 +508,7 @@ impl RunningCode<'_, '_> {
             function: name.to_owned(),
             owner,
             powers,
+            press: None,
         };
         let (outcome, session) = self.run_in_a_new_session(acting, &code, inputs)?;
         if let Err(failure) = outcome {
@@ -495,7 +545,7 @@ impl RunningCode<'_, '_> {
     /// its own, for the one who runs this line, with `acting` for what it may do. Its steps come out of what the line may
     /// spend on functions. The first of the answer is the run's own failure, if it failed; the error is why none could be
     /// started.
-    fn run_in_a_new_session(
+    pub(super) fn run_in_a_new_session(
         &mut self,
         acting: Acting,
         code: &str,
@@ -522,7 +572,7 @@ impl RunningCode<'_, '_> {
         let scripts = &mut self.runner.queue.scripts;
         let mut session = scripts.new_session(limits);
         // (what has more power than its caller turns none of the caller's text into code)
-        if acting.powers.is_some() {
+        if acting.powers.is_some() || acting.press.is_some() {
             session = session.without_runtime_compilation();
         }
         let settings = RunSettings {

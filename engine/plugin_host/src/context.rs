@@ -32,6 +32,8 @@ pub(crate) struct Queue {
     pub prompts: crate::prompt::Prompts,
     /// The forms that are open for players.
     pub forms: crate::forms::Forms,
+    /// What the screens scripts have up are made of.
+    pub script_screens: crate::script_screens::ScriptScreens,
     /// Who is root and who is an op.
     pub permissions: crate::permission::Permissions,
     /// The code players and the console run: their sessions, and the interpreter.

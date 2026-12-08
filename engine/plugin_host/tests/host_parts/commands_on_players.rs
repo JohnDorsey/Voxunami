@@ -56,7 +56,7 @@ fn plugin_that_names_players() -> Box<dyn Plugin> {
 }
 
 /// Root (`player`) and `player_2`, who may run code and is no op.
-fn hopping() -> (Rig, Client, Client) {
+pub(super) fn hopping() -> (Rig, Client, Client) {
     let mut rig = rig_with_names();
     let mut root = rig.join();
     let mut second = rig.join();

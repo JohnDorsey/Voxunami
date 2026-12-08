@@ -311,10 +311,6 @@ pub(crate) enum FormOwner {
     /// A plugin of the game.
     Game,
     /// A script, of this player or of the console.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "scripts show screens in the next step")
-    )]
     Script(Owner),
 }
 
