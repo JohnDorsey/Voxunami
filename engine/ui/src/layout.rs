@@ -193,7 +193,8 @@ impl Painter<'_> {
     fn panel(&mut self, x: i32, y: i32, panel: &Panel) {
         let size = measure_panel(panel);
         let scale = self.scale;
-        self.rect(x, y, size, BORDER_COLOR);
+        let [red, green, blue] = panel.border.0;
+        self.rect(x, y, size, [red, green, blue, 255]);
         let inner = Size {
             width: size.width - 2 * BORDER,
             height: size.height - 2 * BORDER,
@@ -208,7 +209,7 @@ impl Painter<'_> {
         let mut cursor_x = x + (BORDER + PADDING) * scale;
         let mut cursor_y = y + (BORDER + PADDING) * scale;
         if let Some(title) = &panel.title {
-            self.text(cursor_x, cursor_y, title, Color::WHITE);
+            self.text(cursor_x, cursor_y, title, panel.title_color);
             cursor_y += (GLYPH + if panel.children.is_empty() { 0 } else { GAP }) * scale;
         }
         for child in &panel.children {
@@ -353,6 +354,8 @@ fn wrapped(panel: &Panel, units: i32) -> Panel {
     Panel {
         title: panel.title.clone(),
         color: panel.color,
+        title_color: panel.title_color,
+        border: panel.border,
         direction: panel.direction,
         children,
     }

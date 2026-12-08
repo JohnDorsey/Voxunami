@@ -69,8 +69,8 @@ pub fn dev_docking_port_id() -> NamespacedId {
         .expect("constant identifier is valid")
 }
 
-/// Cave's own pack, as the canonical archive `build.rs` makes of the `data` folder (`pack.json`, `blocks/*.json`, `bodies/*.json`; `docs/specs/pack-archive-spec.md`,
-/// step 3).
+/// Cave's own pack, as the canonical archive `build.rs` makes of the `data` folder (`pack.json`, `blocks/*.json`, `bodies/*.json`, `screens/*.json`, `styles/*.json`;
+/// `docs/specs/pack-archive-spec.md`, step 3).
 const PACK_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/voxunami_cave.pack.zip"));
 
 /// The id of Cave's pack, which is its namespace.
@@ -79,6 +79,81 @@ const PACK_ID: &str = "voxunami_cave";
 /// The bytes of Cave's pack, the canonical archive of its files: the same on every machine, so its root hash (`pack_archive::FileIndex`) names Cave's content.
 pub fn pack_archive_bytes() -> &'static [u8] {
     PACK_ARCHIVE
+}
+
+/// What Cave's client offers to screen files (`client.rs`), with a sample of each: a test holds the two to each other.
+pub fn live_values() -> Vec<data_packs::LiveValue> {
+    use ui::Data;
+    let text = |text: &str| Data::Text(text.to_owned());
+    let record = |fields: Vec<(&str, Data)>| {
+        Data::Map(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        )
+    };
+    let block = |more: Vec<(&'static str, Data)>| {
+        let mut fields = vec![
+            ("block", text("base_blocks:stone")),
+            (
+                "name",
+                record(vec![
+                    ("key", text("base_blocks:stone")),
+                    ("fallback", text("stone")),
+                ]),
+            ),
+        ];
+        fields.extend(more);
+        record(fields)
+    };
+    let value = |name, summary, sample| data_packs::LiveValue {
+        name,
+        summary,
+        sample,
+    };
+    vec![
+        value(
+            "voxunami_cave:placeable",
+            "the blocks that can be placed: block, name, count (none in creative), selected",
+            Data::List(vec![block(vec![
+                ("count", Data::Integer(12)),
+                ("selected", Data::Truth(true)),
+            ])]),
+        ),
+        value(
+            "voxunami_cave:carried",
+            "what the player carries: block, name, count",
+            Data::List(vec![block(vec![("count", Data::Integer(3))])]),
+        ),
+        value(
+            "voxunami_cave:selected",
+            "the block chosen to place: block, name, shape",
+            block(vec![("shape", text("whole"))]),
+        ),
+        value(
+            "voxunami_cave:survival",
+            "whether the world is in survival",
+            Data::Truth(true),
+        ),
+        value(
+            "voxunami_cave:inventory_open",
+            "whether the player has the inventory open (E)",
+            Data::Truth(true),
+        ),
+        value(
+            "voxunami_cave:flight",
+            "a pilot's flight: seated, lines (the readout), and as texts speed (m/s), distance (m from the planet's middle), speed_away (m/s); throttle from 0 to 1",
+            record(vec![
+                ("seated", Data::Truth(true)),
+                ("lines", Data::List(vec![text("throttle 50 %, 1 engine")])),
+                ("speed", text("1,234")),
+                ("distance", text("56,000")),
+                ("speed_away", text("1.5")),
+                ("throttle", Data::Float(0.5)),
+            ]),
+        ),
+    ]
 }
 
 /// Cave's pack, read once from [`PACK_ARCHIVE`].
@@ -365,6 +440,10 @@ impl CaveContent {
             default_generator: rolling_hills_generator_identifier(),
             assignment_cube_level: ASSIGNMENT_CUBE_LEVEL,
             ambient_light: AMBIENT_LIGHT,
+            interface: data_packs::GameInterface {
+                files: data_packs::builtin_interface(pack(), &live_values()),
+                live_values: live_values(),
+            },
         };
         Self {
             blocks: ids,
@@ -416,6 +495,10 @@ impl GameContent for CaveContent {
 
     fn package_data(&self) -> PackageData {
         self.package.package_data()
+    }
+
+    fn live_values(&self) -> Vec<data_packs::LiveValue> {
+        live_values()
     }
 
     fn apply_packs(&mut self, packs: &[RawPack]) -> Result<Vec<String>, PackErrors> {
@@ -536,6 +619,11 @@ mod tests {
         let bodies: Vec<&str> = pack.bodies.iter().map(|file| file.name.as_str()).collect();
         assert_eq!(bodies, ["planet"]);
         assert!(pack.patches.is_empty() && pack.textures.is_empty());
+        // (every screen and file of looks goes into the content by `builtin_interface`, which takes them all)
+        let screens: Vec<&str> = pack.screens.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(screens, ["hotbar", "inventory"]);
+        let styles: Vec<&str> = pack.styles.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(styles, ["cave"]);
         // The archive is the canonical one of exactly those files and the manifest.
         let archive = Archive::from_bytes(pack_archive_bytes(), &Limits::default())
             .expect("Cave's pack is a canonical archive");
@@ -548,7 +636,10 @@ mod tests {
                 "blocks/dev_docking_port.json",
                 "blocks/dev_hinge_joint.json",
                 "bodies/planet.json",
-                "pack.json"
+                "pack.json",
+                "screens/hotbar.json",
+                "screens/inventory.json",
+                "styles/cave.json"
             ]
         );
     }

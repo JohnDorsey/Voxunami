@@ -1,0 +1,5 @@
+{
+  "voxunami_cave:panel": {"panel": [15, 15, 20]},
+  "voxunami_cave:row": {"panel": [25, 25, 35]},
+  "voxunami_cave:quiet": {"text": [180, 180, 180]}
+}

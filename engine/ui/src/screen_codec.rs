@@ -8,7 +8,7 @@ use namespaced_id::NamespacedId;
 
 use crate::model::{MAXIMUM_DEPTH, MAXIMUM_NODES};
 use crate::screen::{
-    Flow, Fraction, MAXIMUM_PARAMETERS, Part, PartKind, Place, Screen, Section, Style, Text,
+    Flow, Fraction, MAXIMUM_PARAMETERS, Part, PartKind, Place, Screen, Section, Slot, Style, Text,
 };
 
 const PANEL: u8 = 0;
@@ -59,20 +59,33 @@ fn read_id(reader: &mut ByteReader<'_>) -> Result<NamespacedId, DecodeError> {
         .map_err(|_| DecodeError::Invalid("an identifier cannot be read"))
 }
 
+/// The byte before the name of a look that is not one of the engine's.
+const NAMED_STYLE: u8 = Style::ALL.len() as u8;
+
 fn read_style(reader: &mut ByteReader<'_>) -> Result<Style, DecodeError> {
+    let byte = reader.read_u8()?;
+    if byte == NAMED_STYLE {
+        return Ok(Style::Named(read_id(reader)?));
+    }
     Style::ALL
-        .get(usize::from(reader.read_u8()?))
-        .copied()
+        .into_iter()
+        .nth(usize::from(byte))
         .ok_or(DecodeError::Invalid("a style is not one there is"))
 }
 
-fn write_style(writer: &mut ByteWriter, style: Style) {
-    writer.write_u8(
-        Style::ALL
-            .iter()
-            .position(|other| *other == style)
-            .expect("every style is in the list") as u8,
-    );
+fn write_style(writer: &mut ByteWriter, style: &Style) {
+    match style {
+        Style::Named(name) => {
+            writer.write_u8(NAMED_STYLE);
+            writer.write_string(name.as_str());
+        }
+        engines => writer.write_u8(
+            Style::ALL
+                .iter()
+                .position(|other| other == engines)
+                .expect("every style of the engine's is in the list") as u8,
+        ),
+    }
 }
 
 fn write_text(writer: &mut ByteWriter, text: &Text) {
@@ -143,7 +156,7 @@ fn write_section(writer: &mut ByteWriter, section: &Section) {
         Flow::Column => 0,
         Flow::Row => 1,
     });
-    write_style(writer, section.style);
+    write_style(writer, &section.style);
     writer.write_varint(section.children.len() as u64);
     for part in &section.children {
         write_part(writer, part);
@@ -160,7 +173,7 @@ fn write_part(writer: &mut ByteWriter, part: &Part) {
         PartKind::Label { text, style } => {
             writer.write_u8(LABEL);
             write_text(writer, text);
-            write_style(writer, *style);
+            write_style(writer, style);
         }
         PartKind::Button { text, action } => {
             writer.write_u8(BUTTON);
@@ -178,7 +191,7 @@ fn write_part(writer: &mut ByteWriter, part: &Part) {
                 Fraction::Value(_) => u64::MAX,
             });
             writer.write_varint(u64::from(*width));
-            write_style(writer, *style);
+            write_style(writer, style);
         }
         PartKind::Swatch {
             block,
@@ -186,20 +199,29 @@ fn write_part(writer: &mut ByteWriter, part: &Part) {
             selected,
         } => {
             writer.write_u8(SWATCH);
-            writer.write_string(&block.to_string());
+            // (as for a text: what was not filled in is written so that the reader refuses it)
+            match block {
+                Slot::Given(block) => writer.write_string(&block.to_string()),
+                Slot::Value(_) => writer.write_string(""),
+            }
             match count {
-                Some(count) => {
+                Some(Slot::Given(count)) => {
                     writer.write_u8(1);
                     writer.write_varint(u64::from(*count));
                 }
+                Some(Slot::Value(_)) => writer.write_u8(u8::MAX),
                 None => writer.write_u8(0),
             }
-            writer.write_u8(u8::from(*selected));
+            writer.write_u8(match selected {
+                Slot::Given(selected) => u8::from(*selected),
+                Slot::Value(_) => u8::MAX,
+            });
         }
         PartKind::Space(size) => {
             writer.write_u8(SPACE);
             writer.write_varint(u64::from(*size));
         }
+        PartKind::Each { .. } | PartKind::When { .. } => writer.write_u8(u8::MAX),
     }
 }
 
@@ -265,16 +287,16 @@ fn read_part(
             style: read_style(reader)?,
         },
         SWATCH => PartKind::Swatch {
-            block: read_id(reader)?,
+            block: Slot::Given(read_id(reader)?),
             count: if read_flag(reader)? {
-                Some(
+                Some(Slot::Given(
                     u32::try_from(reader.read_varint()?)
                         .map_err(|_| DecodeError::Invalid("a count is too large"))?,
-                )
+                ))
             } else {
                 None
             },
-            selected: read_flag(reader)?,
+            selected: Slot::Given(read_flag(reader)?),
         },
         SPACE => PartKind::Space(read_small(reader)?),
         _ => return Err(BROKEN),
@@ -307,6 +329,8 @@ impl Screen {
             name,
             place,
             takes_input,
+            shown_if: None,
+            shown_unless: None,
             root,
         };
         screen.check().map_err(|_| BROKEN)?;

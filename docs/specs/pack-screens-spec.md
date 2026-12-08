@@ -141,3 +141,41 @@ Choices of mine to overrule if wanted: a file uses live or given values but not 
 ## 10. What this draft rests on
 
 **Read in the code (2026-12-08):** Cave's hotbar and inventory are built by client plugins (`games/voxunami_cave/src/client.rs`); the flight readout reaches the client as lines of text; packs are read by the server only and reach clients in the content package; the five looks are fixed in `engine/ui/src/screen.rs`; letters are drawn as rectangles; identifiers cannot hold dots, so `name.field` is unambiguous. **Not checked:** that step 3 can match today's pixels; what filling screens every frame costs; how large a package with interface pictures gets (a frame holds at most 16 MiB, and block pictures already travel in it).
+
+## 11. As built
+
+**Step 1 (2026-12-08):** `each` (with `list`, `as`, `children`, `empty`), `if`, `unless` and values with fields, in the `ui` crate; scripts' trees have them too, and a script's values may be lists and dictionaries. Choices made while building:
+- The parts a repeat makes lose their `name`s (two rows would share one), and a repeat counts as a level of nesting.
+- A value that is missing, or a field that is, is an error; a value or field that **is** none shows nothing (a count of none is no count, a condition of none is false).
+- The values of one screen are made of at most 1000 things (a list and each thing in it among them), 8 deep, so that what the server holds is bounded. **[my numbers]**
+- A screen whose own condition fails is filled with nothing and takes no input.
+- **Checked:** a property test fills repeats of up to 300 rows and the screen is within the limits every time, and what follows the rows is still there.
+
+**Step 2 (2026-12-08):** looks are names, the engine's five or a pack's own; `ui::Styles` holds what files say of them (`panel`, `text`, `border`), and a screen is drawn with it. `text` also colours titles, which stay white until a file says otherwise. Protocol 22 (a look on the wire may be a name). The byte form of the drawn tree (`ui::Ui`), which nothing had sent since phase 1, is gone. **Checked:** the five looks pinned to their old colours; the golden sessions pass with the version put back to 21.
+
+**Step 3 (2026-12-08):** Cave's hotbar and inventory are `games/voxunami_cave/data/screens/`, with their looks in `data/styles/`. Packs have `screens` and `styles` folders (a screen of another pack is replaced by `screens/THEIRS/NAME.json`); the content package carries the files' text, written compactly, and the client reads it with the same reader. A client plugin offers live values by name (`ClientRegistrar::value`). A block's name is a keyed text whose key is the block's own identifier. Not yet: the flight's numbers (`voxunami_cave:flight` has `seated` and `lines`).
+- A screen that is always shown may use only live values, and no button.
+- **Checked:** the whole drawn tree of both screens was pinned against the Rust code first and the files give the same, to the colour. The golden stream and package lengths grew by what was predicted from the files (Cave 1,103 bytes, the others 2).
+
+**Step 4 (2026-12-08):** `screen_additions` (applied after every pack's replacements, so one pack's addition outlives another's replacement) and `languages` (`.language CODE`); the game declares its live values with samples, and a screen file is checked against them as it loads (a misspelt value or field, or live and given values mixed, is an error); `check-pack` counts screen files; `draw-screen`; the flight's numbers (a game message beside the readout lines); the guide in `pack-format.md`, whose examples the launcher's test loads and draws. **Not built:** `pack-schema` does not yet write schemas for screen, style or language files, so editors cannot complete them; `check-pack` is what checks them.
+
+**Step 5 (2026-12-08):** a file's `key`, `command`, `open` and `close`; `.screen [NAME|close]`; the window's own question before a command ("Send this command?"; *No* is button 1 and Escape is no; **no number says yes**: it is clicked, or chosen with Tab or the arrows and pressed); `server.screens.show(player, "pack:name", ...)`. Where it differs or adds:
+- A file is a window's or a script's, never both: `command`, `open`, `close`, `key` and `shown` on one side, `action` on the other.
+- What a window's buttons do is held by the file and is not in the screen format, so nothing a server or a script sends can carry a command.
+- A command is a `/` line of at most 200 plain ASCII letters with no `{` or `}`.
+- A key is a letter, a digit or F1 to F12, not one the engine takes (W, A, S, D, T, O). **[my list]**
+- One screen of a pack's is open at a time. `open` must name a screen a player can open, checked when the packs load.
+- **Checked** in a Cave session: key, question (no, Escape, yes), pages, `.screen`, the game's key winning, a script showing a pack's screen and the refusals.
+
+**Step 6 (2026-12-08):** `--interface DIRECTORY` holds `screens`, `screen_additions`, `styles` and `languages` over what the server sends, for that window; its own new screens are `my:name`, and it may change any namespace. A folder with anything wrong in it is left out whole and each problem is printed. **Not built: `.screen inspect`** (section 7): it needs the layout to report where every part landed and each part to remember its file and place through repeats and conditions.
+
+**Step 8 (2026-12-08):** `/reload` and `--watch` on a server already carried the screens, being part of the package; a script can show a screen that a reload added. A window's `.reload interface` (and `--watch`) reads the player's own folder again. **Checked** through a real server thread for the server's half; the window's own reload was not tried (it needs a window).
+
+**Step 7 (pictures and lettering): not built.** It needs textured drawing in the renderer, which today draws every letter and panel as flat rectangles; it is held for the owner to ask for after trying the rest.
+
+**A second reader (2026-12-08)** attacked steps 1 to 8 and found what the tests had not; each now has a test that failed first, but for the two noted.
+- A tall pack screen pushed the question below the window, where a pack could then have it answered unseen. The engine's questions are now laid out by themselves, over everything, and nothing under them can be clicked.
+- The question could be answered by the key or click meant for the button under it. Numbers no longer say yes, a held key presses nothing again, and a yes within half a second of the question is dropped. (The held key is the window's, not tested.)
+- Repeats nested over long lists that made nothing ran for hours, **on the server** for any script that shows a screen. Filling a screen is now at most 10,000 steps.
+- The same froze a client; also a window now draws at most 32 always-shown screens and works each live value out once a frame. **[my numbers]** (The 32 is not tested.)
+- Non-ASCII in a command did not draw as what was sent. Commands are ASCII.

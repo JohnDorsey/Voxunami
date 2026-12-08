@@ -38,7 +38,7 @@ use crate::options::{PlayOptions, ReplayOptions, ViewOptions};
 use crate::paint_bridge::{Buttons, Painter};
 use crate::pointer_hold::PointerHold;
 use crate::reload::{DiskSource, DiskSources, Reloadable, Reloads, Watcher};
-use crate::screen::{Screen, ScreenKey, ScreenText, Source};
+use crate::screen::{ConfirmGuard, Screen, ScreenAction, ScreenKey, ScreenText, Source};
 use crate::session::{Mode, Session, ViewMode};
 use crate::view::{
     apply_occupancy, apply_shader_pack, apply_updates, camera_at, configure_renderer,
@@ -131,6 +131,7 @@ pub fn play<G: GameDefinition>(options: PlayOptions) -> Result<(), String> {
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
     session.set_release_map_pictures(view.release_map_pictures);
+    session.use_interface_folder(view.interface_folder.clone());
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }
@@ -180,6 +181,7 @@ pub fn replay<G: GameDefinition>(options: ReplayOptions) -> Result<(), String> {
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
     session.set_release_map_pictures(view.release_map_pictures);
+    session.use_interface_folder(view.interface_folder.clone());
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }
@@ -240,6 +242,8 @@ struct Viewer<G: GameDefinition> {
     paint_buttons: Buttons,
     /// What is owed to the capture of the mouse: Left Alt gave it back, or the window was left with it captured.
     pointer_hold: PointerHold,
+    /// Keeps a stray yes from sending a screen's command.
+    confirm_guard: ConfirmGuard,
     session: GameSession<G>,
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
@@ -375,6 +379,7 @@ impl<G: GameDefinition> Viewer<G> {
             painter: None,
             paint_buttons: Buttons::default(),
             pointer_hold: PointerHold::default(),
+            confirm_guard: ConfirmGuard::default(),
             session,
             keys: HashSet::new(),
             mouse_captured: false,
@@ -587,6 +592,10 @@ impl<G: GameDefinition> Viewer<G> {
         }
         self.focus = None;
         self.modal_source = source;
+        match source {
+            Some(Source::Confirm) => self.confirm_guard.asked(Instant::now()),
+            _ => self.confirm_guard.gone(),
+        }
     }
 
     /// Whether an interface has the player's input in a game being played (a recording takes none).
@@ -598,8 +607,19 @@ impl<G: GameDefinition> Viewer<G> {
     fn press_on_the_screen(&mut self, key: ScreenKey) {
         let screen = self.screen();
         if let Some(action) = screen.key(&mut self.focus, key) {
-            self.session.apply_screen_action(action);
+            self.do_on_the_screen(action);
         }
+    }
+
+    /// Acts on what the player did to the interface that has the input, and notices at once what has the input after it,
+    /// so that a second press that came with this one finds nothing chosen.
+    fn do_on_the_screen(&mut self, action: ScreenAction) {
+        if !self.confirm_guard.takes(&action, Instant::now()) {
+            return;
+        }
+        self.session.apply_screen_action(action);
+        let screen = self.screen();
+        self.follow_the_modal(&screen);
     }
 
     /// What a click on the left button does to the interface that has the input.
@@ -613,7 +633,7 @@ impl<G: GameDefinition> Viewer<G> {
             &[],
         );
         if let Some(action) = screen.click(&laid, self.cursor.0 as i32, self.cursor.1 as i32) {
-            self.session.apply_screen_action(action);
+            self.do_on_the_screen(action);
         }
     }
 
@@ -1146,6 +1166,24 @@ impl<G: GameDefinition> Reloadable<Viewer<G>> for PictureFolder {
     }
 }
 
+/// The player's own interface folder, as a reload reads it again.
+struct InterfaceFolder(std::path::PathBuf);
+
+impl<G: GameDefinition> Reloadable<Viewer<G>> for InterfaceFolder {
+    type Loaded = ui::Interface;
+
+    fn load(&self, viewer: &Viewer<G>) -> Result<Self::Loaded, String> {
+        viewer.session.read_own_interface(&self.0)
+    }
+
+    fn swap(&self, viewer: &mut Viewer<G>, loaded: Self::Loaded) -> Result<Option<String>, String> {
+        Ok(viewer
+            .session
+            .put_interface(loaded)
+            .then(|| "your screens, looks and words".to_owned()))
+    }
+}
+
 /// The kinds of content this window can reload (`.reload`), watched for changes if `--watch` was given. A kind whose folders are not there is not offered.
 fn what_can_be_reloaded<G: GameDefinition>(view: &ViewOptions) -> Reloads<Viewer<G>> {
     let mut reloads = Reloads::new(view.watch);
@@ -1181,6 +1219,18 @@ fn what_can_be_reloaded<G: GameDefinition>(view: &ViewOptions) -> Reloads<Viewer
         );
         if let Err(error) = added {
             eprintln!("warning: the pictures will not be reloaded: {error}");
+        }
+    }
+    if let Some(folder) = &view.interface_folder {
+        let added = reloads.add(
+            "interface",
+            DiskSource::new(folder),
+            Watcher::<DiskSource>::DEFAULT_SETTLE,
+            Watcher::<DiskSource>::DEFAULT_INTERVAL,
+            InterfaceFolder(folder.clone()),
+        );
+        if let Err(error) = added {
+            eprintln!("warning: your interface folder will not be reloaded: {error}");
         }
     }
     if let Some(folder) = &view.engine_shaders {
@@ -1271,7 +1321,11 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                     match event.state {
                         // An interface that takes the input takes every key: the world hears none.
                         ElementState::Pressed if viewer.modal_has_the_input() => {
-                            if let Some(key) = screen_key(code, viewer.modifiers.shift) {
+                            // (a key held down moves among the buttons, and presses nothing again)
+                            if let Some(key) = screen_key(code, viewer.modifiers.shift)
+                                && (!event.repeat
+                                    || matches!(key, ScreenKey::Next | ScreenKey::Previous))
+                            {
                                 viewer.press_on_the_screen(key);
                             }
                             if code == KeyCode::Escape {

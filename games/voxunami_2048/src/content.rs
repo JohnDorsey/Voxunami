@@ -170,6 +170,7 @@ impl Content2048 {
             default_generator: numbered_hills_generator_identifier(),
             assignment_cube_level: ASSIGNMENT_CUBE_LEVEL,
             ambient_light: 0,
+            interface: Default::default(),
         };
         Self {
             package: ContentPackage::new(blocks, spec),

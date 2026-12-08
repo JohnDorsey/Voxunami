@@ -238,6 +238,16 @@ pub struct Session<C: Connection, G: GameDefinition> {
     prompts: Vec<Prompt>,
     /// The forms the server has shown and not closed, in the order they were first shown: what the screen has besides the world.
     forms: Vec<crate::screen::ShownForm>,
+    /// The screens and looks of the package.
+    interface: ui::Interface,
+    /// The screens the server shows as they came, to be drawn again in another language or with other looks.
+    shown: BTreeMap<FormId, UiShow>,
+    /// The language the shown screens were last drawn in.
+    drawn_language: Option<String>,
+    /// The command a button of the open screen asked for, until the player says whether to send it.
+    command_to_confirm: Option<String>,
+    /// The player's own interface folder (`--interface`), over what the server sends.
+    own_folder: Option<std::path::PathBuf>,
     mode: Mode,
     view_radius_bricks: i128,
     /// The level the player is in, and so the one they ask to watch.
@@ -354,6 +364,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         let view_channels =
             package.view_channels(client.world().world().main().overrides.layout())?;
         let settings = ClientSettings::new(package.ambient_light);
+        let interface =
+            data_packs::read_interface(&package.interface).map_err(PackageError::Screens)?;
         let worker_count = std::thread::available_parallelism()
             .map_or(2, |count| count.get().saturating_sub(1).max(2));
         let view_settings = ViewSettings {
@@ -408,6 +420,11 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             players: BTreeMap::new(),
             prompts: Vec::new(),
             forms: Vec::new(),
+            interface,
+            shown: BTreeMap::new(),
+            drawn_language: None,
+            command_to_confirm: None,
+            own_folder: None,
             mode,
             view_radius_bricks,
             level: LevelIndex::MAIN,
@@ -481,21 +498,33 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         waiting.map(|form| form.opened = true).is_some()
     }
 
+    /// Draws the screens the server shows again, as they came: in another language, or with other looks.
+    fn draw_screens_again(&mut self) {
+        self.drawn_language.clone_from(&self.settings.language);
+        for show in self.shown.clone().into_values() {
+            self.screen_shown(show);
+        }
+    }
+
     /// Takes in a screen the server shows, or a new edition of one.
-    fn screen_shown(&mut self, show: UiShow) {
-        let blocks = &self.package.blocks;
-        let color = |block: &namespaced_id::NamespacedId| {
-            let [red, green, blue] = blocks
-                .iter()
-                .find(|(identifier, _)| identifier == block)
-                .and_then(|(_, definition)| definition.as_ref())
-                .map_or([1.0, 0.0, 1.0], |definition| definition.color);
-            let byte = |component: f32| (component.clamp(0.0, 1.0) * 255.0).round() as u8;
-            ui::Color([byte(red), byte(green), byte(blue)])
-        };
+    fn screen_shown(&mut self, mut show: UiShow) {
+        self.shown.insert(show.id, show.clone());
+        let language = &self.settings.language;
+        if let Some(words) = language
+            .as_ref()
+            .and_then(|language| self.interface.languages.get(language))
+        {
+            show.screen = show.screen.translated(words);
+        }
+        let package = &self.package;
+        let color = |block: &namespaced_id::NamespacedId| package.swatch_color(block);
         match self.forms.iter_mut().find(|form| form.id == show.id) {
-            Some(form) => form.replace(show, &color),
-            None => self.forms.push(crate::screen::ShownForm::new(show, &color)),
+            Some(form) => form.replace(show, &self.interface.styles, &color),
+            None => self.forms.push(crate::screen::ShownForm::new(
+                show,
+                &self.interface.styles,
+                &color,
+            )),
         }
     }
 
@@ -958,6 +987,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 ClientEvent::GameMessage { kind, payload } if kind == UiClose::kind() => {
                     if let Ok(UiClose(id)) = UiClose::decode(&payload) {
                         self.forms.retain(|form| form.id != id);
+                        self.shown.remove(&id);
                     }
                 }
                 ClientEvent::GameMessage { kind, payload } if kind == PromptClosed::kind() => {
@@ -1267,8 +1297,14 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .view_channels(self.client.world().world().main().overrides.layout())
             .map_err(|error| refuse(error.to_string()))?;
 
+        let interface = self
+            .interface_of(&package)
+            .map_err(|error| refuse(PackageError::Screens(error).to_string()))?;
+
         // All of it is good: swap.
+        self.interface = interface;
         self.package = package;
+        self.draw_screens_again();
         let keeps_the_meshes =
             view_channels == self.view_channels && table.keeps_the_meshes_of(&self.block_table);
         self.block_table = Arc::new(table);
@@ -1973,6 +2009,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             camera: &drawn,
             block_table: &self.block_table,
             package: &self.package,
+            interface: &self.interface,
             players: &self.players,
             entities: self.client.world().entities(),
             prompts: &self.prompts,
@@ -1998,9 +2035,24 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
 
     /// A key other than the movement keys went down: runs the actions on it.
     pub fn key_pressed(&mut self, key: KeyCode) {
-        if self.mode == Mode::Playing {
-            self.with_client_context(|host, context| host.press_key(key, context));
+        if self.mode != Mode::Playing {
+            return;
         }
+        // The game's own keys win; a key that is free opens, or puts away, the screen that names it.
+        if !self.client_host.has_action_on(key) {
+            let named = format!("{key:?}");
+            let screen = self
+                .interface
+                .screens
+                .iter()
+                .find(|(_, file)| file.key.as_deref() == Some(named.as_str()));
+            if let Some((name, _)) = screen {
+                let open = self.settings.opened_screen.as_ref() == Some(name);
+                self.settings.opened_screen = (!open).then(|| name.clone());
+                return;
+            }
+        }
+        self.with_client_context(|host, context| host.press_key(key, context));
     }
 
     /// A mouse button went down while the mouse is captured: runs the actions on it.
@@ -2092,11 +2144,115 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         &self.prompts
     }
 
+    /// The names of the live values screen files may ask this window for.
+    pub fn live_value_names(&self) -> Vec<String> {
+        self.client_host.value_names()
+    }
+
+    /// A live value as it is now.
+    pub fn live_value(&mut self, name: &str) -> Option<ui::Data> {
+        self.with_client_context(|host, context| host.value_of(name, context))
+    }
+
     /// What is on the screen besides the world: see [`crate::screen`]. `text` is what the window knows (where the player is,
     /// what they are typing).
     pub fn screen(&mut self, text: &crate::screen::ScreenText) -> crate::screen::Screen {
+        if self.drawn_language != self.settings.language {
+            self.draw_screens_again();
+        }
         let overlays = self.with_client_context(|host, context| host.overlays(context));
-        crate::screen::build(&self.prompts, &self.forms, &overlays, text)
+        let opened = self.with_client_context(|host, context| {
+            let name = context.settings().opened_screen.clone()?;
+            let file = context.openable_screen(&name)?;
+            host.package_screen(&name, &file, context, &mut BTreeMap::new())
+        });
+        let mut screen = crate::screen::build(&self.prompts, &self.forms, &overlays, text);
+        match opened {
+            Some((ui, buttons)) => screen.show_opened(ui, buttons),
+            // (a screen that a new package no longer has, or has nothing to show of, is put away)
+            None => self.settings.opened_screen = None,
+        }
+        if let Some(line) = &self.command_to_confirm {
+            screen.ask_to_send(line);
+        }
+        screen
+    }
+
+    /// What a window draws of `package`: its screens and looks, with the player's own folder over them. A folder with
+    /// something wrong in it is left out whole, and each problem is printed.
+    fn interface_of(&self, package: &PackageData) -> Result<ui::Interface, String> {
+        let Some(folder) = &self.own_folder else {
+            return data_packs::read_interface(&package.interface);
+        };
+        match data_packs::own_interface(folder, &package.interface, &self.content.live_values()) {
+            Ok((files, warnings)) => {
+                for warning in warnings {
+                    println!("your interface folder: {warning}");
+                }
+                data_packs::read_interface(&files)
+            }
+            Err(problems) => {
+                for problem in problems {
+                    eprintln!("your interface folder: {problem}");
+                }
+                eprintln!("your interface folder is not used until that is put right");
+                data_packs::read_interface(&package.interface)
+            }
+        }
+    }
+
+    /// Draws with the player's own interface folder over what the server sends, from now on: its screens, additions,
+    /// looks and words (`--interface`). Reading it again (calling this again) takes up what was changed.
+    pub fn use_interface_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        self.own_folder = folder;
+        // (the package's own files were read when it came)
+        if let Ok(interface) = self.interface_of(&self.package) {
+            self.interface = interface;
+            self.draw_screens_again();
+        }
+    }
+
+    /// The player's own folder over what the server sends, read now and not yet put in use: what a reload loads.
+    pub(crate) fn read_own_interface(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<ui::Interface, String> {
+        let (files, _) =
+            data_packs::own_interface(folder, &self.package.interface, &self.content.live_values())
+                .map_err(|problems| {
+                    problems
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })?;
+        data_packs::read_interface(&files)
+    }
+
+    /// Draws with what [`Session::read_own_interface`] read. Returns whether anything is different.
+    pub(crate) fn put_interface(&mut self, interface: ui::Interface) -> bool {
+        if interface == self.interface {
+            return false;
+        }
+        self.interface = interface;
+        self.draw_screens_again();
+        true
+    }
+
+    /// Does what a button of the open screen of the package's says.
+    fn press_on_the_opened_screen(&mut self, action: &str) {
+        let does = self
+            .settings
+            .opened_screen
+            .as_ref()
+            .and_then(|name| self.interface.screens.get(name))
+            .and_then(|file| file.does.get(action));
+        match does {
+            Some(ui::Does::Close) => self.settings.opened_screen = None,
+            Some(ui::Does::Open(other)) => self.settings.opened_screen = Some(other.clone()),
+            Some(ui::Does::Command(line)) => self.command_to_confirm = Some(line.clone()),
+            None => {}
+        }
     }
 
     /// Does what the player's input on the screen asked: answers the question, or tells the server what they did with a
@@ -2119,6 +2275,19 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 version,
                 action,
             } => self.respond_to_form(form, version, action),
+            ScreenAction::Opened { action } => {
+                if self.mode == Mode::Playing {
+                    self.press_on_the_opened_screen(&action);
+                }
+            }
+            ScreenAction::CloseOpened => self.settings.opened_screen = None,
+            ScreenAction::Confirm { send } => {
+                let line = self.command_to_confirm.take();
+                if let Some(line) = line.filter(|_| send && self.mode == Mode::Playing) {
+                    // (as it was shown: the file's reading let nothing into it that would run anything else)
+                    self.send_command(&line);
+                }
+            }
         }
     }
 

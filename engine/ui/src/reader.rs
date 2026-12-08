@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use namespaced_id::NamespacedId;
 
 use crate::model::{MAXIMUM_DEPTH, MAXIMUM_NODES};
-use crate::screen::{Flow, Fraction, Part, PartKind, Place, Screen, Section, Style, Text, under};
+use crate::screen::{
+    Flow, Fraction, Part, PartKind, Place, Screen, Section, Slot, Style, Text, under,
+};
 
 /// Plain data, as a script or a file holds it.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,7 +25,7 @@ pub enum Data {
 
 impl Data {
     /// What it is, for a message that says what was found in place of what was wanted.
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Nothing => "None",
             Self::Truth(_) => "True or False",
@@ -156,8 +158,21 @@ impl<'data> Fields<'data> {
         }
     }
 
+    /// A look: one of the engine's, or a name like `pack:name`.
     fn style(&self) -> Result<Style, ReadError> {
-        self.one_of("style", &Style::ALL.map(|style| (style.name(), style)))
+        let Some(typed) = self.string("style")? else {
+            return Ok(Style::Default);
+        };
+        if let Some(style) = Style::ALL.into_iter().find(|style| style.name() == typed) {
+            return Ok(style);
+        }
+        if let Ok(name) = typed.parse() {
+            return Ok(Style::Named(name));
+        }
+        wrong(
+            &self.at("style"),
+            format!("{typed:?} is not one of default, muted, good, warning, bad"),
+        )
     }
 
     fn identifier(&self, key: &str) -> Result<NamespacedId, ReadError> {
@@ -224,6 +239,24 @@ fn text(path: &str, data: &Data, inside_a_keyed: bool) -> Result<Text, ReadError
     })
 }
 
+/// `{"value": reference}`, where nothing else will do.
+fn reference(path: &str, data: &Data) -> Result<String, ReadError> {
+    let Data::Map(entries) = data else {
+        return wrong(path, format!("a {{\"value\": ...}}, not {}", data.kind()));
+    };
+    let fields = Fields::new(path, "a value", entries, &["value"])?;
+    fields.need("value")?;
+    Ok(fields.string("value")?.unwrap_or_default().to_owned())
+}
+
+/// The keyed text a value holds, if that is what it is.
+pub(crate) fn keyed_text(data: &Data) -> Option<Text> {
+    match text("", data, false) {
+        Ok(keyed @ Text::Keyed { .. }) => Some(keyed),
+        _ => None,
+    }
+}
+
 fn fraction(path: &str, data: &Data) -> Result<Fraction, ReadError> {
     let number = match data {
         Data::Integer(number) => *number as f64,
@@ -257,10 +290,7 @@ struct Reading {
 impl Reading {
     fn section(&mut self, fields: &Fields<'_>, depth: usize) -> Result<Section, ReadError> {
         if depth > MAXIMUM_DEPTH {
-            return wrong(
-                &fields.path,
-                format!("panels are nested too deeply: at most {MAXIMUM_DEPTH}"),
-            );
+            return too_deep(&fields.path);
         }
         let title = fields
             .get("title")
@@ -269,29 +299,34 @@ impl Reading {
         let direction =
             fields.one_of("direction", &[("column", Flow::Column), ("row", Flow::Row)])?;
         let style = fields.style()?;
-        let children = match fields.get("children") {
-            None => Vec::new(),
-            Some(Data::List(children)) => children
-                .iter()
-                .enumerate()
-                .map(|(index, child)| {
-                    let path = under(&fields.path, &format!("children[{index}]"));
-                    self.part(&path, child, depth)
-                })
-                .collect::<Result<_, _>>()?,
-            Some(other) => {
-                return wrong(
-                    &fields.at("children"),
-                    format!("a list, not {}", other.kind()),
-                );
-            }
-        };
+        let children = self.parts_of(fields, "children", depth)?;
         Ok(Section {
             title,
             direction,
             style,
             children,
         })
+    }
+
+    /// The parts under `key`, none if there is no such key.
+    fn parts_of(
+        &mut self,
+        fields: &Fields<'_>,
+        key: &str,
+        depth: usize,
+    ) -> Result<Vec<Part>, ReadError> {
+        match fields.get(key) {
+            None => Ok(Vec::new()),
+            Some(Data::List(parts)) => parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| {
+                    let path = under(&fields.path, &format!("{key}[{index}]"));
+                    self.part(&path, part, depth)
+                })
+                .collect(),
+            Some(other) => wrong(&fields.at(key), format!("a list, not {}", other.kind())),
+        }
     }
 
     fn part(&mut self, path: &str, data: &Data, depth: usize) -> Result<Part, ReadError> {
@@ -304,17 +339,31 @@ impl Reading {
         }
         let (entries, kind) = typed(path, data)?;
         let known: &[&str] = match kind {
-            "panel" => &["type", "name", "title", "children", "direction", "style"],
-            "label" => &["type", "name", "text", "style"],
-            "button" => &["type", "name", "text", "action"],
-            "bar" => &["type", "name", "fraction", "width", "style"],
-            "swatch" => &["type", "name", "block", "count", "selected"],
-            "space" => &["type", "name", "size"],
+            "panel" => &[
+                "type",
+                "name",
+                "title",
+                "children",
+                "direction",
+                "style",
+                "if",
+                "unless",
+            ],
+            "label" => &["type", "name", "text", "style", "if", "unless"],
+            "button" => &["type", "name", "text", "action", "if", "unless"],
+            "bar" => &["type", "name", "fraction", "width", "style", "if", "unless"],
+            "swatch" => &["type", "name", "block", "count", "selected", "if", "unless"],
+            "space" => &["type", "name", "size", "if", "unless"],
+            "each" => &[
+                "type", "name", "list", "as", "children", "empty", "if", "unless",
+            ],
             "screen" => return wrong(path, "a screen is the whole, and not a part of one"),
             other => {
                 return wrong(
                     path,
-                    format!("{other:?} is not one of panel, label, button, bar, swatch, space"),
+                    format!(
+                        "{other:?} is not one of panel, label, button, bar, swatch, space, each"
+                    ),
                 );
             }
         };
@@ -324,6 +373,7 @@ impl Reading {
             "button" => "a button",
             "bar" => "a bar",
             "swatch" => "a swatch",
+            "each" => "a repeat",
             _ => "a space",
         };
         let fields = Fields::new(path, what, entries, known)?;
@@ -347,20 +397,65 @@ impl Reading {
                 style: fields.style()?,
             },
             "swatch" => PartKind::Swatch {
-                block: fields.identifier("block")?,
-                count: fields.count("count")?,
-                selected: fields.truth("selected")?,
+                block: match fields.need("block")? {
+                    data @ Data::Map(_) => Slot::Value(reference(&fields.at("block"), data)?),
+                    _ => Slot::Given(fields.identifier("block")?),
+                },
+                count: match fields.get("count") {
+                    Some(data @ Data::Map(_)) => {
+                        Some(Slot::Value(reference(&fields.at("count"), data)?))
+                    }
+                    _ => fields.count("count")?.map(Slot::Given),
+                },
+                selected: match fields.get("selected") {
+                    Some(data @ Data::Map(_)) => {
+                        Slot::Value(reference(&fields.at("selected"), data)?)
+                    }
+                    _ => Slot::Given(fields.truth("selected")?),
+                },
             },
+            "each" => {
+                // (a repeat is a level, as a panel is, so that what is nested stays shallow)
+                if depth >= MAXIMUM_DEPTH {
+                    return too_deep(path);
+                }
+                let list = reference(&fields.at("list"), fields.need("list")?)?;
+                fields.need("as")?;
+                PartKind::Each {
+                    list,
+                    item: fields.string("as")?.unwrap_or_default().to_owned(),
+                    children: self.parts_of(&fields, "children", depth + 1)?,
+                    empty: self.parts_of(&fields, "empty", depth + 1)?,
+                }
+            }
             _ => {
                 fields.need("size")?;
                 PartKind::Space(fields.count("size")?.unwrap_or_default())
             }
         };
-        Ok(Part {
+        let mut part = Part {
             name: fields.string("name")?.map(str::to_owned),
             kind,
-        })
+        };
+        for (key, wanted) in [("unless", false), ("if", true)] {
+            if let Some(data) = fields.get(key) {
+                part = PartKind::When {
+                    value: reference(&fields.at(key), data)?,
+                    wanted,
+                    part: Box::new(part),
+                }
+                .into();
+            }
+        }
+        Ok(part)
     }
+}
+
+fn too_deep<T>(path: &str) -> Result<T, ReadError> {
+    wrong(
+        path,
+        format!("panels are nested too deeply: at most {MAXIMUM_DEPTH}"),
+    )
 }
 
 /// How wide a bar is that does not say, in letters.
@@ -403,12 +498,22 @@ impl Screen {
             "direction",
             "style",
             "takes_input",
+            "if",
+            "unless",
         ];
         let fields = Fields::new("", "a screen", entries, &known)?;
+        let condition = |key: &str| {
+            fields
+                .get(key)
+                .map(|data| reference(&fields.at(key), data))
+                .transpose()
+        };
         let screen = Screen {
             name: fields.string("name")?.map(str::to_owned),
             place: fields.one_of("place", &Place::ALL.map(|place| (place.name(), place)))?,
             takes_input: fields.truth("takes_input")?,
+            shown_if: condition("if")?,
+            shown_unless: condition("unless")?,
             root: Reading::default().section(&fields, 1)?,
         };
         screen.check().map_err(|error| ReadError {

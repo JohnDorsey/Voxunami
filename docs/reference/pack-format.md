@@ -15,12 +15,13 @@ packs/                      the folder you give the server: --packs packs
     patches/dim_lamps.json  a change to blocks that already exist
     bodies/moon.json        a planet in the world: my_pack:moon
     textures/marble_top.png the pictures of blocks (see "Pictures")
+    screens/dashboard.json  a screen: my_pack:dashboard (see "Screens", with styles and languages)
     server/rules.py         anything the server keeps to itself (see below); nothing reads it
 ```
 
 Names are lowercase letters, digits and `_`, starting with a letter, at most 64 characters. A file's name without `.json` is
 the block's, patch's or body's name. Names that start with `.` and files that are not `.json` are left alone. A folder
-inside a pack that is not `blocks`, `patches`, `bodies` or `textures` is an error (`check-pack` names it and suggests the nearest), so a
+inside a pack that is not `blocks`, `patches`, `bodies`, `textures`, `screens`, `styles`, `screen_additions` or `languages` is an error (`check-pack` names it and suggests the nearest), so a
 folder that nothing reads is never reported as fine. The one exception is `server`.
 
 **`server/` is the folder a server keeps to itself.** A server that replicates the pack sends clients every file of it except those in `server/`; they are
@@ -253,6 +254,93 @@ second in Cave; it is saved with the world, so a restart goes on from where it w
 A body is made when a *world* is made: the planets of a world that exists are not changed by a pack added later, and do not go if the pack is taken away (the
 world keeps the recipe of each planet's generator, so it makes the same ground). A body with no `rail` stands still (`docs/specs/rails-and-recipes-spec.md`).
 Bodies come into a new world after the game's own, in the order the packs load.
+
+## Screens
+
+A pack adds screens to the game, replaces its screens, adds to them, restyles them and translates them. A screen is a tree of parts; every part is a dictionary with a `type`, and **anything unknown is an error that says where**. The design is `docs/specs/pack-screens-spec.md`.
+
+```
+my_pack/
+  screens/dashboard.json              a new screen, my_pack:dashboard
+  screens/voxunami_cave/hotbar.json   replaces Cave's hotbar (the pack depends on voxunami_cave)
+  screen_additions/players.json       adds parts to a screen without replacing it
+  styles/colours.json                 looks by name
+  languages/de.json                   words by key
+```
+
+**A screen** that is part of the head-up display says `"shown": "always"` and fills itself from *live values*, which the player's own window knows:
+
+```json
+{
+  "type": "screen",
+  "shown": "always",
+  "if": {"value": "voxunami_cave:flight.seated"},
+  "place": "top_end",
+  "style": "hud_pack:glass",
+  "title": {"key": "hud_pack:flight", "fallback": "Flight"},
+  "children": [
+    {"type": "label", "text": {"value": "voxunami_cave:flight.speed"}},
+    {"type": "bar", "fraction": {"value": "voxunami_cave:flight.throttle"}, "style": "good"},
+    {"type": "each", "list": {"value": "voxunami_cave:flight.lines"}, "as": "line",
+     "children": [{"type": "label", "text": {"value": "line"}, "style": "muted"}]}
+  ]
+}
+```
+
+| `type` | Keys of its own |
+|---|---|
+| `screen` (the whole) | `title`, `children`, `place`, `direction`, `style`, `takes_input`, `shown` |
+| `panel` | `title`, `children`, `direction` (`column` or `row`), `style` |
+| `label` | `text`, `style` |
+| `button` | `text`, `action` |
+| `bar` | `fraction` (0 to 1), `width` (letters), `style` |
+| `swatch` | `block`, `count`, `selected` |
+| `space` | `size` |
+| `each` | `list`, `as`, `children`, `empty` |
+
+Every part may have a `name`, `if` and `unless` (`{"value": ...}` that is true or false). `place` is `center`, `top`, `bottom`, `start`, `end` or a corner such as `top_start`. A text is a string, `{"value": "name.field"}`, or `{"key": "pack:name", "fallback": "words", "with": {...}}`, which languages translate.
+
+**A screen the player opens** has a `key` (a letter, digit or F1 to F12, such as `"KeyJ"`), or is opened with `.screen pack:name` or by another screen's button. Its buttons say what the window does, one each of `"command": "/fly"` (plain ASCII; the player is shown the line and asked before it is sent), `"open": "pack:name"` and `"close": true`. **A screen a script shows** (`server.screens.show(player, "pack:name", values=..., actions=...)`) has `"action"` buttons instead, and values with no namespace. A file is one or the other.
+
+**The live values** of Cave are `voxunami_cave:placeable` (a list: `block`, `name`, `count`, `selected`), `voxunami_cave:carried` (a list: `block`, `name`, `count`), `voxunami_cave:selected` (`block`, `name`, `shape`), `voxunami_cave:survival`, `voxunami_cave:inventory_open` and `voxunami_cave:flight` (`seated`, `lines`, `speed`, `distance`, `speed_away`, `throttle`); every game has `engine:position` and `engine:players`. A misspelt value or field is an error when the pack loads.
+
+**An addition** puts parts at the end of a screen, or of the panel it names with `into`; `"optional": true` skips it, with a warning, if the screen or panel is not there:
+
+```json
+{
+  "to": "voxunami_cave:inventory",
+  "children": [{"type": "label", "text": {"value": "engine:position"}, "style": "muted"}]
+}
+```
+
+**Looks** are names. The engine has `default`, `muted`, `good`, `warning` and `bad`; a file changes them or adds its own, each with `panel`, `text` and `border` colours:
+
+```json
+{
+  "hud_pack:glass": {"panel": [10, 30, 50], "border": [80, 160, 200]},
+  "warning": {"text": [255, 220, 90]}
+}
+```
+
+**A language** file is named for its language (`de.json`) and gives words by key. A block's name is keyed by the block's own identifier:
+
+```json
+{
+  "hud_pack:flight": "Flug",
+  "voxunami_cave:inventory": "Inventar",
+  "base_blocks:grass": "Gras"
+}
+```
+
+A player chooses with `.language de`. A pack speaks only for its own namespace and those of the packs it depends on (translating `base_blocks:grass` needs `base_blocks` in `depends_on`).
+
+**Your own, in your window only:** `voxunami cave --interface DIRECTORY` reads `screens`, `screen_additions`, `styles` and `languages` from that folder (no `pack.json`) over what the server sends; your own new screens are `my:name`. `.reload interface` reads it again, or `--watch` does by itself.
+
+**Looking at a screen** without playing:
+
+```
+voxunami draw-screen cave voxunami_cave:inventory inventory.png --packs packs --size 640x360 --language de
+```
 
 ## Checking a pack
 

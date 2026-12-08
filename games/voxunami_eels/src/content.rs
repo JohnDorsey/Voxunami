@@ -168,6 +168,7 @@ impl ContentEels {
             default_generator: arena_generator_identifier(),
             assignment_cube_level: ASSIGNMENT_CUBE_LEVEL,
             ambient_light: 0,
+            interface: Default::default(),
         };
         Self {
             package: ContentPackage::new(block_definitions, spec),

@@ -33,6 +33,8 @@ pub(crate) struct Queue {
     /// The forms that are open for players.
     pub forms: crate::forms::Forms,
     /// What the screens scripts have up are made of.
+    /// The screens a script may show by name.
+    pub screen_files: crate::script_screens::ScreenFiles,
     pub script_screens: crate::script_screens::ScriptScreens,
     /// The screens that code has shown or changed and that have not been sent since: they go when the code has run, once
     /// each, however often it changed them.

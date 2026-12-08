@@ -36,6 +36,7 @@ GPU_PROGRAMS = (
     "games/voxunami_2048/tests/pictures.rs",
     "games/voxunami_cave/tests/daylight.rs",
     "games/voxunami_cave/tests/level_detail.rs",
+    "games/voxunami_cave/tests/material_screenshot.rs",
     "games/voxunami_cave/tests/multiscale_modes.rs",
     "games/voxunami_cave/tests/pictures.rs",
     "games/voxunami_cave/tests/screen.rs",

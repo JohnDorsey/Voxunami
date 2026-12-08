@@ -48,6 +48,7 @@ Usage: voxunami {command} [options]
   --watch                         read shader packs and their settings (and the engine's shaders, with
                                   --engine-shaders) again when their files change; .reload does it at once.
                                   A server this starts with --packs reads those again too
+  --interface DIRECTORY           your own screens, looks and words over the server's, in this window only
   --texture-pack DIRECTORY        draw blocks with the pictures in this folder where it has them
                                   (NAMESPACE/textures/NAME.png, as `stone_top.png`, with `_s` and `_n`
                                   companions); .reload pictures and --watch read it again. Without it,
@@ -183,6 +184,7 @@ Usage: voxunami replay FILE [options]
                                   game data folder
   --watch                         read shader packs and their settings (and the engine's shaders, with
                                   --engine-shaders) again when their files change; .reload does it at once
+  --interface DIRECTORY           your own screens, looks and words over the server's, in this window only
   --texture-pack DIRECTORY        draw blocks with the pictures in this folder where it has them
                                   (NAMESPACE/textures/NAME.png, as `stone_top.png`, with `_s` and `_n`
                                   companions); .reload pictures and --watch read it again. Without it,
@@ -226,6 +228,9 @@ pub struct ViewOptions {
     /// A folder of loose pictures that override the world's block pictures on this client (`--texture-pack`: `NAMESPACE/textures/NAME.png`, see [`crate::texture_pack`]); read at
     /// the start, and again by `.reload pictures` and, with `--watch`, when the files change.
     pub texture_pack: Option<PathBuf>,
+    /// The player's own interface folder (`--interface`): `screens`, `screen_additions`, `styles` and `languages`, over what
+    /// the server sends, for this window only.
+    pub interface_folder: Option<PathBuf>,
     /// Whether `--no-texture-pack` was given: no folder is read, not even [`DEFAULT_TEXTURE_PACK`] (see [`ViewOptions::use_default_texture_pack`]).
     pub no_texture_pack: bool,
     /// The folder to read the engine's own shaders from instead of the program (`--engine-shaders`): a developer's, `engine/renderer/src` of the source, so that a change to a
@@ -266,6 +271,7 @@ impl Default for ViewOptions {
             shader_packs: None,
             engine_shaders: None,
             texture_pack: None,
+            interface_folder: None,
             no_texture_pack: false,
             shader_pack: None,
             watch: false,
@@ -405,6 +411,7 @@ fn parse_view_flag(
             }
         }
         "--shader-packs" => view.shader_packs = Some(PathBuf::from(value(flag)?)),
+        "--interface" => view.interface_folder = Some(PathBuf::from(value(flag)?)),
         "--texture-pack" => {
             view.texture_pack = Some(PathBuf::from(value(flag)?));
             view.no_texture_pack = false;
@@ -783,7 +790,7 @@ mod tests {
             "--adapter integrated --view-radius 8 --seed 7 --size 640x360 --camera 1.5,2,-3 \
              --yaw 90 --pitch -45 --screenshot out.png --benchmark --no-vsync --exit-after 2.5 \
              --world w.voxunami --record r.voxreplay --host 4000 --autosave 30 \n             --identity me.key --nickname Alex --packs my_packs --time 18:30 --shadows off \
-             --map-release off --map-distance 100 --shader-pack cel --shader-packs my_shaders --watch --engine-shaders src_shaders --texture-pack my_pictures",
+             --map-release off --map-distance 100 --shader-pack cel --shader-packs my_shaders --watch --engine-shaders src_shaders --texture-pack my_pictures --interface my_screens",
         );
         assert_eq!(
             parsed,
@@ -808,6 +815,7 @@ mod tests {
                     shader_pack: Some("cel".to_owned()),
                     engine_shaders: Some(PathBuf::from("src_shaders")),
                     texture_pack: Some(PathBuf::from("my_pictures")),
+                    interface_folder: Some(PathBuf::from("my_screens")),
                     no_texture_pack: false,
                     watch: true,
                 },

@@ -1,12 +1,11 @@
 //! A small user interface that a server can describe and a client can draw: a tree of panels, labels, buttons, bars and
-//! swatches (see [`Ui`]), the limits that keep a hostile description cheap, its byte form for the messages that carry it, and
+//! swatches (see [`Ui`]), the limits that keep a hostile description cheap, and
 //! a layout that turns it into rectangles and text at whole pixels. Nothing here draws or knows of a window.
 //! See `docs/specs/ui-spec.md`.
 //!
 //! Beside what a server describes there is what the client itself puts up to be written in: [`TextEditor`], drawn by
 //! [`draw_editor`].
 
-mod codec;
 mod editor;
 mod editor_view;
 mod layout;
@@ -15,6 +14,8 @@ mod paint;
 mod reader;
 mod screen;
 mod screen_codec;
+mod screen_file;
+mod styles;
 mod wrap;
 
 pub use editor::{Motion, Row, TAB_WIDTH, TextEditor, Writing};
@@ -33,7 +34,9 @@ pub use model::{
 pub use paint::{Painted, paint};
 pub use reader::{Data, ReadError};
 pub use screen::{
-    Fault, Flow, Fraction, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place, Screen,
-    ScreenError, Section, Style, Text, Value, is_name,
+    Fault, Flow, Fraction, MAXIMUM_FIELDS, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place,
+    Screen, ScreenError, Section, Slot, Style, Text, is_name, is_reference,
 };
+pub use screen_file::{Does, Interface, MAXIMUM_BUTTON_COMMAND, ScreenFile};
+pub use styles::{Look, StyleChange, Styles};
 pub use wrap::{NO_BREAK_SPACE, wrap_text};

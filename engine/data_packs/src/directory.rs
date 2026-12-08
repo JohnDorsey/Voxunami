@@ -133,6 +133,41 @@ fn read_folder(
     }
 }
 
+/// A folder that holds only the interface folders `folders` (a player's own), read as the files of a pack named after
+/// the engine's own namespace for them. A folder that is not one of them is an error, as in a pack.
+pub(crate) fn read_interface_folder(
+    root: &Path,
+    folders: &[&str],
+) -> Result<RawPack, Vec<PackError>> {
+    let label = root.display().to_string();
+    let mut files = Files::new();
+    let mut errors = Vec::new();
+    read_folder(root, "", 0, &label, &mut files, &mut errors);
+    for path in files.keys() {
+        if let Some((folder, _)) = path.split_once('/')
+            && !folders.contains(&folder)
+        {
+            errors.push(problem(
+                format!("{label}/{path}"),
+                format!(
+                    "nothing reads this folder; an interface folder has {}",
+                    folders.join(", ")
+                ),
+            ));
+        }
+    }
+    files.retain(|path, _| {
+        path.split_once('/')
+            .is_some_and(|(folder, _)| folders.contains(&folder))
+    });
+    files.insert("pack.json".to_owned(), b"{}".to_vec());
+    let raw = raw_pack(crate::interface::OWN_NAMESPACE, &files, &mut errors);
+    match raw {
+        Some(raw) if errors.is_empty() => Ok(raw),
+        _ => Err(errors),
+    }
+}
+
 /// The pack a zip file holds is named by its file name without `.zip`, and without the `-` and 32 hexadecimal digits of a cached pack's name
 /// (`my_pack-0123456789abcdef0123456789abcdef.zip` is the pack `my_pack`). `None` if the name does not end in `.zip`.
 pub fn pack_name_of_zip(file_name: &str) -> Option<String> {

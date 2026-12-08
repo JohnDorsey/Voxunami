@@ -36,6 +36,10 @@ const MARBLE: [f32; 3] = [0.9, 0.9, 0.95];
 /// A pack that adds a plain block and a glowing one, and makes lamps brighter.
 fn the_pack() -> Vec<RawPack> {
     vec![RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -89,6 +93,10 @@ fn a_pack_may_repaint_a_picture_of_the_game_and_the_colours_that_follow_it_follo
         blocks: vec![file("slab", r#"{ "texture": "base_blocks:stone" }"#)],
         patches: Vec::new(),
         bodies: Vec::new(),
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: vec![RawTexture {
             name: "base_blocks/stone".to_owned(),
             bytes: picture_of([255, 255, 255, 255]),
@@ -286,6 +294,10 @@ fn a_world_saved_with_a_packs_block_loads_without_the_pack_and_saves_back_the_sa
 /// A pack whose block says it can be placed, which gives it an item and a place among the number keys.
 fn the_placeable_pack() -> Vec<RawPack> {
     vec![RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),

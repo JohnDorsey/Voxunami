@@ -1,0 +1,33 @@
+{
+  "type": "screen",
+  "shown": "always",
+  "if": {"value": "voxunami_cave:inventory_open"},
+  "title": {"key": "voxunami_cave:inventory", "fallback": "Inventory"},
+  "place": "end",
+  "style": "voxunami_cave:panel",
+  "children": [
+    {
+      "type": "each",
+      "list": {"value": "voxunami_cave:carried"},
+      "as": "stack",
+      "children": [
+        {
+          "type": "panel",
+          "direction": "row",
+          "style": "voxunami_cave:row",
+          "children": [
+            {"type": "swatch", "block": {"value": "stack.block"}, "count": {"value": "stack.count"}},
+            {"type": "label", "text": {"value": "stack.name"}}
+          ]
+        }
+      ],
+      "empty": [
+        {
+          "type": "label",
+          "style": "voxunami_cave:quiet",
+          "text": {"key": "voxunami_cave:nothing", "fallback": "nothing"}
+        }
+      ]
+    }
+  ]
+}

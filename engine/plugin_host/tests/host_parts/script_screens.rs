@@ -223,7 +223,7 @@ fn what_is_wrong_with_a_screen_is_said_and_nothing_is_shown() {
     for (line_typed, why) in [
         (
             show("{'type': 'screen', 'titel': 'x'}", ""),
-            "ValueError: a screen has no \"titel\" (it has type, name, title, children, place, direction, style, takes_input)",
+            "ValueError: a screen has no \"titel\" (it has type, name, title, children, place, direction, style, takes_input, if, unless)",
         ),
         (
             show("{'type': 'screen', 'title': {'value': 'who'}}", ""),
@@ -241,8 +241,8 @@ fn what_is_wrong_with_a_screen_is_said_and_nothing_is_shown() {
             "TypeError: a screen is made of dictionaries, lists, texts, numbers and True or False, not a set",
         ),
         (
-            show("{'type': 'screen'}", ", values={'a': [1]}"),
-            "TypeError: the value \"a\" is a text, a number or True or False",
+            show("{'type': 'screen'}", ", values={'a': {1}}"),
+            "TypeError: the value \"a\" is a text, a number, True, False or None, or a list or dictionary of these",
         ),
         (
             ">server.screens.show('player', {'type': 'screen'})".to_owned(),
@@ -426,4 +426,57 @@ fn a_button_that_gives_back_a_command_that_failed_says_why() {
     .shown;
     let pressed = press(&mut rig, &mut root, &shown.remove(0), "a");
     assert_eq!(pressed.replies, ["that button did not work: no"]);
+}
+
+#[test]
+fn a_value_may_be_a_list_that_a_screen_repeats_over() {
+    let (mut rig, mut root, _second) = calling();
+    quietly(
+        &mut rig,
+        &mut root,
+        ">board = {'type': 'screen', 'children': [{'type': 'each', 'list': {'value': 'scores'}, 'as': 'score', 'children': [{'type': 'label', 'text': {'value': 'score.name'}}, {'type': 'label', 'text': {'value': 'score.points'}}]}]}",
+    );
+    let shown = line(
+        &mut rig,
+        &mut root,
+        ">s = server.screens.show(get_calling_player(), board, values={'scores': [{'name': 'Alex', 'points': 3}]})",
+    );
+    assert_eq!(shown.replies, Vec::<String>::new());
+    assert_eq!(texts(&shown.shown[0]), ["Alex", "3"]);
+    // the whole list is set again, and the screen follows it
+    let after = line(
+        &mut rig,
+        &mut root,
+        ">s.set(scores=[{'name': 'Sam', 'points': n} for n in range(2)])",
+    );
+    assert_eq!(texts(&after.shown[0]), ["Sam", "0", "Sam", "1"]);
+
+    let refused = |rig: &mut Rig, root: &mut Client, given: &str| {
+        said(rig, root, &format!(">s.set(scores={given})"))
+    };
+    assert_eq!(
+        refused(&mut rig, &mut root, "[{'name': 'x' * 81, 'points': 1}]"),
+        ["ValueError: the value \"scores\" is longer than 80 letters"]
+    );
+    // a list that holds one list many times over is as large as it is walked
+    quietly(&mut rig, &mut root, ">row = [0] * 100");
+    let too_much = "ValueError: the value \"scores\" is nested too deeply or has too much in it";
+    assert_eq!(refused(&mut rig, &mut root, "[row] * 20"), [too_much]);
+    // within one call and over several, a screen holds only so much
+    line(
+        &mut rig,
+        &mut root,
+        ">b = server.screens.show(get_calling_player(), {'type': 'screen'}, values={'a': [0] * 600, 'b': 0})",
+    );
+    assert_eq!(
+        said(&mut rig, &mut root, ">b.set(b=[0] * 600)"),
+        [
+            "ValueError: the values of a screen are made of at most 1000 things, a list and each thing in it among them"
+        ]
+    );
+    // a screen that cannot be filled is not changed
+    assert_eq!(
+        refused(&mut rig, &mut root, "[{'name': 'Bo'}]"),
+        ["ValueError: children[0].children[1].text: the value \"score.points\" has no such field"]
+    );
 }

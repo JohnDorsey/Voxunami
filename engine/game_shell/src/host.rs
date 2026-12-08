@@ -10,7 +10,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use plugin_host::{Ops, Plugin, PluginHost, Roots, Rules};
+use plugin_host::{Ops, Plugin, PluginHost, Roots, Rules, ScreenFiles};
 use protocol::PlayerKey;
 use server::{FarShipSettings, ServedPack, Server, ServerConfig, ServerError, ShipSettings};
 use transport::loopback::{LoopbackConnection, LoopbackConnector, loopback_listener};
@@ -70,6 +70,8 @@ struct Reach {
     roots: Roots,
     ops: Ops,
     rules: Rules,
+    /// Filled with the screens of the content, for scripts to show by name; whoever reads the packs again fills it again.
+    screens: ScreenFiles,
 }
 
 impl Reach {
@@ -80,6 +82,7 @@ impl Reach {
             roots: Roots::everyone(),
             ops: Ops::none(),
             rules: Rules::none(),
+            screens: ScreenFiles::default(),
         }
     }
 }
@@ -90,6 +93,15 @@ struct ShipKeeping {
     settings: ShipSettings,
     /// What a test says of far ships instead of the game (`None`: the game's).
     far_ships: Option<FarShipSettings>,
+}
+
+/// Fills `files` with the screens of the content as it is now.
+fn put_screens(files: &ScreenFiles, content: &impl GameContent) {
+    let interface = data_packs::read_interface(&content.package_data().interface)
+        .expect("the files were read when the content was made");
+    *files
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = interface.screens;
 }
 
 fn new_server<G: GameDefinition>(
@@ -108,7 +120,9 @@ fn new_server<G: GameDefinition>(
         .with_roots(reach.roots)
         .with_ops(reach.ops)
         .with_rules(reach.rules)
-        .with_ticks_per_second(G::ticks_per_second());
+        .with_ticks_per_second(G::ticks_per_second())
+        .with_screen_files(reach.screens.clone());
+    put_screens(&reach.screens, content);
     // Every message the plugins declare is tested on its samples before a client can send one.
     if let Err(errors) = logic.check_messages() {
         panic!("a message of {} does not round-trip: {errors:#?}", G::id());
@@ -203,6 +217,7 @@ pub fn build_server_with_roots<G: GameDefinition>(
             roots,
             ops: Ops::none(),
             rules: Rules::none(),
+            screens: ScreenFiles::default(),
         },
     )?;
     Ok((server, connector))
@@ -460,6 +475,7 @@ impl<G: GameDefinition> ServerThread<G> {
             Some(path) => Box::new(DirectoryShipFiles::beside(path)),
             None => Box::new(MemoryShipFiles::new()),
         };
+        let screen_files = ScreenFiles::default();
         let mut server = new_server::<G>(
             &content,
             world,
@@ -477,6 +493,7 @@ impl<G: GameDefinition> ServerThread<G> {
                 roots: settings.roots,
                 ops: settings.ops,
                 rules: settings.rules,
+                screens: screen_files.clone(),
             },
         )?;
         let (console, typed) = channel::<ConsoleLine>();
@@ -546,7 +563,10 @@ impl<G: GameDefinition> ServerThread<G> {
                                     package,
                                     &mut server,
                                 ) {
-                                    Ok(done) => println!("reload: {done}"),
+                                    Ok(done) => {
+                                        put_screens(&screen_files, &content);
+                                        println!("reload: {done}");
+                                    }
                                     Err(problem) => eprintln!("reload: {problem}"),
                                 }
                             }
@@ -556,7 +576,10 @@ impl<G: GameDefinition> ServerThread<G> {
                         && let Some(result) = watch.poll(&mut content, package, &mut server)
                     {
                         match result {
-                            Ok(done) => println!("reload: {done}"),
+                            Ok(done) => {
+                                put_screens(&screen_files, &content);
+                                println!("reload: {done}");
+                            }
                             Err(problem) => eprintln!("reload: {problem}"),
                         }
                     }

@@ -167,6 +167,13 @@ fn a_walker_who_is_falling_is_going_down() {
     flat_floor(&mut scene);
     let mut player = scene.rig.join_walking([20.0, FLOOR + 60.0, 24.0], 0.0, 0.0);
     scene.rig.settle(&mut [&mut player]);
+    // (Settling takes as many ticks as the window's meshing threads need, and on a busy machine the walker has landed by
+    // its end: they are lifted again, so that the fall that is read began ten ticks before.)
+    say(
+        &mut scene,
+        &mut player,
+        &format!("/tp 20 {} 24", FLOOR + 60.0),
+    );
     tick_and_follow(&mut scene, &mut player, 10);
     player.take_command_replies();
     let falling = velocity(&mut scene, &mut player, "velocity_in_level");

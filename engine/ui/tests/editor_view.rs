@@ -227,6 +227,8 @@ fn other_panels_of_the_same_anchor_stack_above_the_editor() {
         root: ui::Panel {
             title: None,
             color: Color::BLACK,
+            title_color: Color::WHITE,
+            border: Color::BORDER,
             direction: ui::Direction::Column,
             children: vec![ui::Node::Label {
                 text: "a reply".to_owned(),

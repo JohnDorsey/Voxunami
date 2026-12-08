@@ -29,8 +29,9 @@ use world_view::ViewChannels;
 use crate::definition::GameContent;
 use crate::package_data::{PackageData, ServerOnly, check_materials};
 use data_packs::{
-    Around, Body, BodyRail, BodySupport, GameTexture, OrbitData, PackErrors, RawPack, Textures,
-    Weight, load_packs, read_body, read_family_parameters, settle_game_pictures,
+    Around, Body, BodyRail, BodySupport, GameInterface, GameTexture, InterfaceFiles, OrbitData,
+    PackErrors, RawPack, Textures, Weight, load_packs, read_body, read_family_parameters,
+    settle_game_pictures,
 };
 use server::ServedPack;
 
@@ -84,6 +85,8 @@ pub struct PackageSpec {
     pub assignment_cube_level: u8,
     /// How bright a face is that no light reaches, 0 to 255.
     pub ambient_light: u8,
+    /// The game's own screens and looks, which packs may replace and add to, and the live values its client offers.
+    pub interface: GameInterface,
 }
 
 impl fmt::Debug for PackageSpec {
@@ -106,6 +109,8 @@ pub struct ContentPackage {
     bodies: Vec<(NamespacedId, Body)>,
     /// The pictures the blocks use, settled: which tiles there are and where, with the blocks told their places.
     textures: Textures,
+    /// The screens and looks, the game's own with what the packs did to them.
+    interface: InterfaceFiles,
     /// What the game itself made, before any pack: what a reload patches again, so that a patch is never made twice and one that is gone is undone.
     base: Base,
     /// The packs the content was made with that clients keep as files: what a server made from it tells its clients of.
@@ -158,6 +163,7 @@ impl ContentPackage {
     /// Panics if one of the game's own bodies is not a good body file, which is a mistake in the game's declaration.
     pub fn new(blocks: Registry<BlockDefinition>, spec: PackageSpec) -> Self {
         let (blocks, textures) = settle_pictures(blocks, &spec.textures);
+        let interface = spec.interface.files.clone();
         let bodies: Vec<(NamespacedId, Body)> = spec
             .builtin_bodies
             .iter()
@@ -194,6 +200,7 @@ impl ContentPackage {
             spec,
             bodies,
             textures,
+            interface,
             base,
             replicated: Vec::new(),
             applied: Vec::new(),
@@ -551,7 +558,8 @@ impl ContentPackage {
             .filter_map(|(identifier, definition)| Some((identifier.clone(), definition.clone()?)))
             .collect();
         let bodies = self.bodies.clone();
-        let (candidate, warnings) = self.with_packs(&base, bodies, packs)?;
+        let interface = self.interface.clone();
+        let (candidate, warnings) = self.with_packs(&base, bodies, &interface, packs)?;
         *self = candidate;
         Ok(warnings)
     }
@@ -562,7 +570,9 @@ impl ContentPackage {
     /// number. Returns what was skipped on purpose, one line each. Nothing changes if there is an error.
     pub fn reload_packs(&mut self, packs: &[RawPack]) -> Result<Vec<String>, PackErrors> {
         let base = self.base.clone();
-        let (candidate, warnings) = self.with_packs(&base.blocks, base.bodies, packs)?;
+        let interface = self.spec.interface.files.clone();
+        let (candidate, warnings) =
+            self.with_packs(&base.blocks, base.bodies, &interface, packs)?;
         *self = candidate;
         Ok(warnings)
     }
@@ -572,6 +582,7 @@ impl ContentPackage {
         &self,
         base: &[(NamespacedId, BlockDefinition)],
         base_bodies: Vec<(NamespacedId, Body)>,
+        interface: &InterfaceFiles,
         packs: &[RawPack],
     ) -> Result<(Self, Vec<String>), PackErrors> {
         let package = self.package_data();
@@ -579,6 +590,10 @@ impl ContentPackage {
             packs,
             base,
             &self.spec.textures,
+            &GameInterface {
+                files: interface.clone(),
+                live_values: self.spec.interface.live_values.clone(),
+            },
             &package.properties,
             &self.spec.body_support.context(),
         )?;
@@ -620,6 +635,7 @@ impl ContentPackage {
                 .chain(loaded.bodies.iter().cloned())
                 .collect(),
             textures: loaded.textures,
+            interface: loaded.interface,
             base: self.base.clone(),
             replicated: self.replicated.clone(),
             applied: packs.iter().map(|pack| pack.folder.clone()).collect(),
@@ -688,6 +704,10 @@ fn pack_problem(message: String) -> PackErrors {
 }
 
 impl GameContent for ContentPackage {
+    fn live_values(&self) -> Vec<data_packs::LiveValue> {
+        self.spec.interface.live_values.clone()
+    }
+
     fn keep_on_the_server(&mut self, values: ServerOnly) {
         ContentPackage::keep_on_the_server(self, values);
     }
@@ -728,6 +748,7 @@ impl GameContent for ContentPackage {
             orientation_channel: self.spec.orientation_channel.clone(),
             light_channel: self.spec.light_channel.clone(),
             ambient_light: self.spec.ambient_light,
+            interface: self.interface.clone(),
             tile_classes: self
                 .textures
                 .classes()
@@ -866,6 +887,7 @@ mod tests {
                 default_generator: id("test_game:empty_v1"),
                 assignment_cube_level: 3,
                 ambient_light: 90,
+                interface: Default::default(),
             },
         )
     }
@@ -1065,6 +1087,10 @@ mod tests {
             "no block uses it"
         );
         let pack = RawPack {
+            screens: Vec::new(),
+            styles: Vec::new(),
+            screen_additions: Vec::new(),
+            languages: Vec::new(),
             textures: vec![data_packs::RawTexture {
                 name: "path".to_owned(),
                 bytes: picture_bytes(32, [200, 100, 50, 255]),
@@ -1327,6 +1353,10 @@ mod tests {
         let mut content = package();
         content
             .apply_packs(&[RawPack {
+                screens: Vec::new(),
+                styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1366,6 +1396,10 @@ mod tests {
         let mut content = package();
         let error = content
             .apply_packs(&[RawPack {
+                screens: Vec::new(),
+                styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1433,6 +1467,10 @@ mod tests {
         let mut content = package();
         content
             .apply_packs(&[RawPack {
+                screens: Vec::new(),
+                styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1472,6 +1510,10 @@ mod tests {
         let mut content = package();
         let error = content
             .apply_packs(&[RawPack {
+                screens: Vec::new(),
+                styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "my_pack".to_owned(),
                 manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1503,6 +1545,10 @@ mod tests {
     /// A pack of bodies, each with the text of its file.
     fn pack_of_bodies(bodies: &[(&str, &str)]) -> RawPack {
         RawPack {
+            screens: Vec::new(),
+            styles: Vec::new(),
+            screen_additions: Vec::new(),
+            languages: Vec::new(),
             textures: Vec::new(),
             folder: "my_pack".to_owned(),
             manifest: r#"{ "id": "my_pack" }"#.to_owned(),
@@ -1913,6 +1959,10 @@ mod tests {
         // (A pack of the game's own namespace, which nothing forbids.)
         let error = content
             .apply_packs(&[RawPack {
+                screens: Vec::new(),
+                styles: Vec::new(),
+                screen_additions: Vec::new(),
+                languages: Vec::new(),
                 textures: Vec::new(),
                 folder: "test_game".to_owned(),
                 manifest: r#"{ "id": "test_game" }"#.to_owned(),
@@ -1980,6 +2030,10 @@ mod tests {
                 .collect()
         };
         RawPack {
+            screens: Vec::new(),
+            styles: Vec::new(),
+            screen_additions: Vec::new(),
+            languages: Vec::new(),
             textures: Vec::new(),
             folder: folder.to_owned(),
             manifest: format!(r#"{{ "id": "{folder}", "depends_on": [{depends_on}] }}"#),

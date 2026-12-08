@@ -403,7 +403,8 @@ const PINNED_RECORDING_LENGTH: usize = 84_932;
 // 64 colour families (2026-12-02; protocol 19): only the checksum changed, for the version in the welcome; with the version put back to 18 the
 // old values passed. This session has no materials, so it is told none.
 // The graphics branch merged into `main` (2026-12-08; protocol 21): the checksum is measured.
-const PINNED_RECORDING_CHECKSUM: u32 = 3_469_372_047;
+// Looks by name (2026-12-08; protocol 22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
+const PINNED_RECORDING_CHECKSUM: u32 = 1_173_970_739;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

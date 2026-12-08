@@ -1,6 +1,5 @@
-//! The user interface model: its limits, its byte form, and where everything goes.
+//! The user interface model: its limits and where everything goes.
 
-use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use proptest::prelude::*;
 use ui::{
     Anchor, Color, Direction, Draw, MAXIMUM_BAR_CELLS, MAXIMUM_DEPTH, MAXIMUM_NODES, MAXIMUM_SPACE,
@@ -27,6 +26,8 @@ fn panel(children: Vec<Node>) -> Panel {
     Panel {
         title: None,
         color: Color([20, 20, 40]),
+        title_color: Color::WHITE,
+        border: Color::BORDER,
         direction: Direction::Column,
         children,
     }
@@ -48,6 +49,8 @@ fn everything() -> Ui {
         root: Panel {
             title: Some("Delete the level?".to_owned()),
             color: Color([10, 20, 30]),
+            title_color: Color::WHITE,
+            border: Color::BORDER,
             direction: Direction::Row,
             children: vec![
                 label("hello"),
@@ -72,25 +75,14 @@ fn everything() -> Ui {
                 Node::Panel(Panel {
                     title: None,
                     color: Color([0, 0, 0]),
+                    title_color: Color::WHITE,
+                    border: Color::BORDER,
                     direction: Direction::Column,
                     children: vec![button(11, "Inner")],
                 }),
             ],
         },
     }
-}
-
-fn encoded(interface: &Ui) -> Vec<u8> {
-    let mut writer = ByteWriter::new();
-    interface.encode(&mut writer);
-    writer.into_bytes()
-}
-
-fn decoded(bytes: &[u8]) -> Result<Ui, DecodeError> {
-    let mut reader = ByteReader::new(bytes);
-    let interface = Ui::decode(&mut reader)?;
-    reader.finish()?;
-    Ok(interface)
 }
 
 // ---- limits ----
@@ -218,122 +210,6 @@ fn buttons_are_listed_in_the_order_they_are_met_going_down_the_tree_and_the_keyb
 
 // ---- the byte form ----
 
-#[test]
-fn an_interface_survives_its_byte_form_exactly() {
-    for interface in [
-        everything(),
-        ui(Anchor::Center, false, vec![]),
-        ui(Anchor::TopLeft, true, vec![label("a")]),
-    ] {
-        assert_eq!(decoded(&encoded(&interface)), Ok(interface));
-    }
-}
-
-#[test]
-fn every_anchor_survives() {
-    for anchor in Anchor::ALL {
-        let interface = ui(anchor, false, vec![]);
-        assert_eq!(decoded(&encoded(&interface)).unwrap().anchor, anchor);
-    }
-}
-
-#[test]
-fn a_description_cut_short_anywhere_or_followed_by_more_is_an_error() {
-    let bytes = encoded(&everything());
-    for length in 0..bytes.len() {
-        assert!(decoded(&bytes[..length]).is_err(), "cut at {length}");
-    }
-    let mut longer = bytes;
-    longer.push(0);
-    assert_eq!(decoded(&longer), Err(DecodeError::TrailingBytes(1)));
-}
-
-fn refusal(bytes: &[u8]) -> String {
-    match decoded(bytes) {
-        Err(error) => error.to_string(),
-        Ok(interface) => panic!("accepted {interface:?}"),
-    }
-}
-
-/// The bytes of an interface whose root has these children, written by hand.
-fn handmade(modal: u8, anchor: u8, children: &[u8], count: u64) -> Vec<u8> {
-    let mut writer = ByteWriter::new();
-    writer.write_u8(modal);
-    writer.write_u8(anchor);
-    writer.write_u8(0); // no title
-    writer.write_raw(&[1, 2, 3]);
-    writer.write_u8(1); // a column
-    writer.write_varint(count);
-    writer.write_raw(children);
-    writer.into_bytes()
-}
-
-#[test]
-fn what_the_encoder_would_not_write_is_refused_with_the_reason() {
-    // The control: the same bytes with nothing wrong.
-    assert!(decoded(&handmade(1, 4, &[5, 3], 1)).is_ok());
-    let cases: [(Vec<u8>, &str); 6] = [
-        (handmade(2, 4, &[], 0), "a flag is neither 0 nor 1"),
-        (handmade(0, 9, &[], 0), "an anchor is not one of the nine"),
-        (
-            handmade(0, 4, &[9, 0], 1),
-            "a part is of a kind that is not known",
-        ),
-        (
-            {
-                let mut bytes = handmade(0, 4, &[], 0);
-                bytes[6] = 2; // the direction
-                bytes
-            },
-            "a direction is neither row nor column",
-        ),
-        (
-            // Two buttons with one identifier: well formed, and against the limits.
-            handmade(0, 4, &[2, 1, 1, b'a', 2, 1, 1, b'b'], 2),
-            "two buttons have one identifier",
-        ),
-        (
-            // A bar that is 1001 thousandths full.
-            handmade(0, 4, &[3, 0xE9, 0x07, 5, 1, 2, 3], 1),
-            "a bar is more than full",
-        ),
-    ];
-    for (bytes, reason) in cases {
-        assert_eq!(refusal(&bytes), reason);
-    }
-}
-
-#[test]
-fn a_hostile_description_is_refused_before_it_is_built() {
-    // Nested one deeper than the limit: refused as it is read, not after a deep tree was made.
-    let mut inner = vec![5u8, 0]; // a space
-    inner = {
-        let mut bytes = Vec::new();
-        for _ in 0..MAXIMUM_DEPTH {
-            let mut wrapped = vec![0u8, 0, 1, 2, 3, 1, 1]; // a panel node: no title, a colour, a column, one child
-            wrapped.extend(&inner);
-            bytes = wrapped;
-            inner = bytes.clone();
-        }
-        bytes
-    };
-    assert_eq!(
-        refusal(&handmade(0, 4, &inner, 1)),
-        "panels are nested too deeply"
-    );
-    // More nodes than there may be.
-    let spaces: Vec<u8> = (0..=MAXIMUM_NODES).flat_map(|_| [5u8, 0]).collect();
-    assert_eq!(
-        refusal(&handmade(0, 4, &spaces, MAXIMUM_NODES as u64 + 1)),
-        "there are too many parts"
-    );
-    // A count that promises more than the message holds.
-    assert_eq!(
-        refusal(&handmade(0, 4, &[], 1_000_000)),
-        "the data ends too early"
-    );
-}
-
 fn arbitrary_color() -> impl Strategy<Value = Color> {
     any::<[u8; 3]>().prop_map(Color)
 }
@@ -391,6 +267,8 @@ fn arbitrary_ui() -> impl Strategy<Value = Ui> {
                 root: Panel {
                     title,
                     color,
+                    title_color: Color::WHITE,
+                    border: Color::BORDER,
                     direction: if row {
                         Direction::Row
                     } else {
@@ -403,24 +281,6 @@ fn arbitrary_ui() -> impl Strategy<Value = Ui> {
 }
 
 proptest! {
-    #[test]
-    fn any_interface_survives_its_byte_form_and_has_one_spelling(interface in arbitrary_ui()) {
-        prop_assert_eq!(interface.check(), Ok(()));
-        let bytes = encoded(&interface);
-        let back = decoded(&bytes).unwrap();
-        prop_assert_eq!(&back, &interface);
-        prop_assert_eq!(encoded(&back), bytes);
-    }
-
-    #[test]
-    fn bytes_that_are_not_an_interface_are_an_error_never_a_panic_and_those_that_are_have_one_spelling(
-        bytes in prop::collection::vec(any::<u8>(), 0..80)
-    ) {
-        if let Ok(interface) = decoded(&bytes) {
-            prop_assert_eq!(encoded(&interface), bytes);
-        }
-    }
-
     #[test]
     fn every_button_of_an_interface_can_be_hit_where_it_is_drawn_inside_its_panel(
         interface in arbitrary_ui(), scale in 1i32..4
@@ -734,22 +594,6 @@ fn the_scale_is_a_whole_number_that_grows_with_the_screen_height_and_stops() {
 }
 
 #[test]
-fn a_description_nested_a_thousand_times_is_refused_without_building_it() {
-    // A panel node whose only child is a panel node, and so on: without a guard while reading this is as deep as the
-    // message is long (and overflows the stack).
-    let mut inner = vec![5u8, 0];
-    for _ in 0..5_000 {
-        let mut wrapped = vec![0u8, 0, 1, 2, 3, 1, 1];
-        wrapped.extend(&inner);
-        inner = wrapped;
-    }
-    assert_eq!(
-        refusal(&handmade(0, 4, &inner, 1)),
-        "panels are nested too deeply"
-    );
-}
-
-#[test]
 fn a_bar_is_filled_by_exact_thousandths_rounded_down() {
     // 3 letters is 24 wide: 333 thousandths is 7.99 and so 7.
     let interface = ui(
@@ -884,6 +728,8 @@ fn a_label_in_a_row_is_not_wrapped_and_a_panel_in_a_column_wraps_to_what_is_left
         root: Panel {
             title: None,
             color: Color([20, 20, 40]),
+            title_color: Color::WHITE,
+            border: Color::BORDER,
             direction: Direction::Row,
             children: vec![label(A_LONG_SENTENCE)],
         },
@@ -947,6 +793,8 @@ fn buttons_and_titles_keep_their_places_when_a_label_wraps() {
         root: Panel {
             title: Some("Question".to_owned()),
             color: Color([20, 20, 40]),
+            title_color: Color::WHITE,
+            border: Color::BORDER,
             direction: Direction::Column,
             children: vec![
                 label(A_LONG_SENTENCE),

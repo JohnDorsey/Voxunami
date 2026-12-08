@@ -12,13 +12,6 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
 
 ## Open
 
-### `games/voxunami_cave/tests/script_cave_data.rs`: `a_walker_who_is_falling_is_going_down`
-- **Occurrence 1: 2026-12-08**, commit bd7096e (screens), Windows, in `tools/test_gate.py` with `VOX_REQUIRE_GPU=1` (4 programs at a time and the graphics lane, 797 s). Failed at `script_cave_data.rs:173`: the speed read was `[0.0, 0.0, -0.0]`, not falling.
-- **Reruns:** the whole binary 5 times and the test alone once, all passed.
-- **Depends on (read):** a walker joined 60 voxels over a floor, `settle`, then a fixed 10 ticks before the speed is read.
-- **Believed, not checked:** under load the walker was still held while the ground below was being made by a worker thread, so ten ticks had not yet moved them. The change being tested touched movement only by letting `/fly`, `/tp` and `/thrusters` name a player.
-- **What would settle it:** the same failure with the worker slowed on purpose; if so, wait until the walker's speed is downward, with a deadline, instead of ten ticks.
-
 ### `renderer/tests/gpu_rendering/facing_cull.rs`: `the_pictures_of_terrain_are_the_same_to_the_pixel_whether_or_not_the_faces_that_look_away_are_drawn`
 
 - **The test.** As the entry below (coarse nodes), for terrain: two pictures, with and without the faces that look away, must be equal pixel for pixel (`facing_cull.rs:79`).
@@ -226,6 +219,11 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
 - **What would settle it.** The same as for the family: take the probe once two frames agree, and count failures in a loop of runs on that adapter.
 
 ## Explained and fixed
+### `games/voxunami_cave/tests/script_cave_data.rs`: `a_walker_who_is_falling_is_going_down` (fixed 2026-12-08)
+- **Seen twice:** Windows under the gate (bd7096e), and Linux in WSL running the whole workspace (16c7494's tree): the speed read was `[0.0, 0.0, -0.0]`.
+- **Cause, reproduced:** `settle` ticks the server as many times as the client's meshing threads need, so on a busy machine the walker had fallen all 60 voxels and landed before the speed was read. With 100 extra ticks put after `settle` the test failed with exactly that message. (The first belief, a walker held while ground was made, was wrong.)
+- **Fix:** the walker is lifted again after settling, so the fall read began ten ticks before; it passes with 200 extra ticks put in.
+
 
 - `a_picture_the_tool_sends_again_as_it_was_is_written_again_...` and `companions_the_tool_sends_are_written_with_the_picture_and_a_missing_one_is_none` (`games/voxunami_cave/tests/painting.rs`), 2026-11-22 to 2026-11-30, "what was waited for did not happen: []" after the 10 s deadline, at last 13 and 18 of 60 runs: **a real fault of the game, not of the test, fixed 2026-11-30.** `Painter::step` looked at the socket twice a frame, with `ToolConnection::poll` both times; the second look was only there to send the pointer, but it also took in what had arrived since the first, and threw every good message away. A tool's picture that landed between the two was never written (in the game too, read from the code and not seen there: a stroke painted in VirtualAtlas could be missing from the world). **Shown** with a print where the message was thrown away: 60 runs of the binary, 9 failures of these two tests, each of the 9 with a message dropped there (a picture or the welcome), and no passing run with one. The second look is now `ToolConnection::flush`, which only sends. Regression test, which failed with the same message before the fix: `what_the_tool_says_while_a_frame_is_busy_with_what_it_said_before_is_not_lost` (the tool says its second picture while the first is being written). After the fix the binary passed 200 runs in a row. **The guesses of the old entry (a starved wait, something touching fresh executables) were wrong**; occurrence 1's lost binaries were the owner's `cargo clean`.
 

@@ -8,6 +8,8 @@ pub struct Color(pub [u8; 3]);
 impl Color {
     pub const WHITE: Self = Self([255, 255, 255]);
     pub const BLACK: Self = Self([0, 0, 0]);
+    /// The line around a panel of the default look.
+    pub const BORDER: Self = Self([200, 200, 200]);
 }
 
 /// Where on the screen a panel sits.
@@ -50,6 +52,9 @@ pub enum Direction {
 pub struct Panel {
     pub title: Option<String>,
     pub color: Color,
+    pub title_color: Color,
+    /// The line around it.
+    pub border: Color,
     pub direction: Direction,
     pub children: Vec<Node>,
 }

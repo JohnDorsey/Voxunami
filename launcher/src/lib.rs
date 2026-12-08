@@ -29,6 +29,7 @@ pub struct Game {
     pub replay: Command,
     pub check_packs: Command,
     pub pack_schemas: Command,
+    pub draw_screen: Command,
 }
 
 pub const GAMES: &[Game] = &[
@@ -42,6 +43,7 @@ pub const GAMES: &[Game] = &[
         replay: |arguments| voxunami_cave::run_replay(arguments),
         check_packs: |arguments| voxunami_cave::run_check_packs(arguments),
         pack_schemas: |arguments| voxunami_cave::run_pack_schemas(arguments),
+        draw_screen: |arguments| voxunami_cave::run_draw_screen(arguments),
     },
     Game {
         command: "2048",
@@ -53,6 +55,7 @@ pub const GAMES: &[Game] = &[
         replay: |arguments| voxunami_2048::run_replay(arguments),
         check_packs: |arguments| voxunami_2048::run_check_packs(arguments),
         pack_schemas: |arguments| voxunami_2048::run_pack_schemas(arguments),
+        draw_screen: |arguments| voxunami_2048::run_draw_screen(arguments),
     },
     Game {
         command: "eels",
@@ -64,12 +67,13 @@ pub const GAMES: &[Game] = &[
         replay: |arguments| voxunami_eels::run_replay(arguments),
         check_packs: |arguments| voxunami_eels::run_check_packs(arguments),
         pack_schemas: |arguments| voxunami_eels::run_pack_schemas(arguments),
+        draw_screen: |arguments| voxunami_eels::run_draw_screen(arguments),
     },
 ];
 
 fn usage() -> String {
     let mut text = String::from(
-        "Voxunami launcher\n\nUsage:\n  voxunami GAME [options]         play a game (GAME --help for its options)\n  voxunami GAME --join HOST       play on someone else's server\n  voxunami serve GAME [options]   run a dedicated server for a game\n  voxunami prepare-ships GAME --world FILE\n                                  make the ships of a world ready to be seen from afar\n  voxunami replay FILE [options]  watch a recording, in the game that made it\n  voxunami check-pack GAME DIR    check data packs the way a server loads them\n  voxunami pack-schema GAME DIR   write the JSON Schemas of pack files\n  voxunami check-shader-pack DIR  check a shader pack, or a folder of them\n\nGames:\n",
+        "Voxunami launcher\n\nUsage:\n  voxunami GAME [options]         play a game (GAME --help for its options)\n  voxunami GAME --join HOST       play on someone else's server\n  voxunami serve GAME [options]   run a dedicated server for a game\n  voxunami prepare-ships GAME --world FILE\n                                  make the ships of a world ready to be seen from afar\n  voxunami replay FILE [options]  watch a recording, in the game that made it\n  voxunami check-pack GAME DIR    check data packs the way a server loads them\n  voxunami pack-schema GAME DIR   write the JSON Schemas of pack files\n  voxunami draw-screen GAME SCREEN FILE.png\n                                  draw a screen of a game or its packs into a picture\n  voxunami check-shader-pack DIR  check a shader pack, or a folder of them\n\nGames:\n",
     );
     for game in GAMES {
         text.push_str(&format!("  {:<8} {}\n", game.command, game.title));
@@ -95,6 +99,7 @@ pub fn run(arguments: impl IntoIterator<Item = String>) -> Result<(), String> {
         "prepare-ships" => for_game(arguments, "prepare-ships", |game| game.prepare_ships),
         "check-pack" => for_game(arguments, "check-pack", |game| game.check_packs),
         "pack-schema" => for_game(arguments, "pack-schema", |game| game.pack_schemas),
+        "draw-screen" => for_game(arguments, "draw-screen", |game| game.draw_screen),
         "check-shader-pack" => game_shell::run_check_shader_packs(arguments),
         other => match GAMES.iter().find(|game| game.command == other) {
             Some(game) => (game.play)(arguments),
@@ -445,10 +450,47 @@ mod tests {
             "my_pack/bodies/comet.json",
             &json_block_after(&guide, "**An ellipse, in full**"),
         );
+        // The screens of the guide are a pack's that depends on the game whose screens they change.
+        packs.write(
+            "hud_pack/pack.json",
+            r#"{ "id": "hud_pack", "depends_on": ["voxunami_cave", "base_blocks"] }"#,
+        );
+        for (file, after) in [
+            (
+                "hud_pack/screens/dashboard.json",
+                "**A screen** that is part",
+            ),
+            (
+                "hud_pack/screen_additions/position.json",
+                "**An addition** puts",
+            ),
+            ("hud_pack/styles/colours.json", "**Looks** are names"),
+            ("hud_pack/languages/de.json", "**A language** file"),
+        ] {
+            packs.write(file, &json_block_after(&guide, after));
+        }
         assert_eq!(
             run(vec!["check-pack".into(), "cave".into(), packs.argument()]),
             Ok(())
         );
+        let picture = packs.0.join("dashboard.png");
+        assert_eq!(
+            run(vec![
+                "draw-screen".into(),
+                "cave".into(),
+                "hud_pack:dashboard".into(),
+                picture.to_string_lossy().into_owned(),
+                "--packs".into(),
+                packs.argument(),
+                "--size".into(),
+                "320x200".into(),
+                "--language".into(),
+                "de".into(),
+            ]),
+            Ok(())
+        );
+        let written = std::fs::read(&picture).expect("the picture was written");
+        assert!(written.starts_with(&[0x89, b'P', b'N', b'G']));
     }
 
     #[test]

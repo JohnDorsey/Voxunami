@@ -39,6 +39,11 @@ pub struct ClientSettings {
     pub reload_requested: Option<Option<String>>,
     /// What `.paint` asked for and the window has not done yet (`crate::paint_bridge`).
     pub paint_requested: Option<PaintRequest>,
+    /// The language screens are shown in (`.language`), if the player chose one: what a pack has no word for stays as it
+    /// was written.
+    pub language: Option<String>,
+    /// The screen of the package's that the player has open (`.screen`, a screen's key, or a button of another).
+    pub opened_screen: Option<NamespacedId>,
 }
 
 /// What `.paint` asks of the window.
@@ -69,6 +74,8 @@ impl ClientSettings {
             pack_settings: std::collections::BTreeMap::new(),
             reload_requested: None,
             paint_requested: None,
+            language: None,
+            opened_screen: None,
         }
     }
 
@@ -182,6 +189,7 @@ fn settings_listed(settings: &ClientSettings) -> String {
     )
 }
 
+use namespaced_id::NamespacedId;
 use plugin_host::{Argument, CommandSpec};
 
 use crate::client_plugin::ClientRegistrar;
@@ -442,6 +450,76 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
     );
     registrar.command(
         CommandSpec::new(
+            "language",
+            "shows screens in a language that the world's packs have words for: .language de, .language off for the words as written, .language alone says which there are",
+        )
+        .with_prefix('.')
+        .argument(Argument::word("code").optional()),
+        |context, arguments| {
+            let there = context.languages();
+            let listed = if there.is_empty() {
+                "this world has no translations".to_owned()
+            } else {
+                format!("this world has {}", there.join(", "))
+            };
+            if !arguments.present(0) {
+                let chosen = context.settings().language.clone();
+                return Ok(match chosen {
+                    Some(chosen) => format!("screens are in {chosen}; {listed}"),
+                    None => format!("screens are as written; {listed}"),
+                });
+            }
+            let code = arguments.word(0);
+            if code == "off" {
+                context.settings_mut().language = None;
+                return Ok("screens are as written".to_owned());
+            }
+            if !data_packs::is_language(code) {
+                return Err(format!("{code:?} is not a language, as de or pt_br is"));
+            }
+            // (one this world has no words for is still the player's choice, for the next world)
+            context.settings_mut().language = Some(code.to_owned());
+            Ok(if there.iter().any(|one| one == code) {
+                format!("screens are in {code}")
+            } else {
+                format!("screens are in {code}, but {listed}")
+            })
+        },
+    );
+    registrar.command(
+        CommandSpec::new(
+            "screen",
+            "opens a screen of this world's: .screen voxunami_cave:guide, .screen close to put it away, .screen alone lists them",
+        )
+        .with_prefix('.')
+        .argument(Argument::word("name").optional()),
+        |context, arguments| {
+            let there = context.openable_screens();
+            let listed = if there.is_empty() {
+                "this world has no screens you can open".to_owned()
+            } else {
+                let names: Vec<&str> = there.iter().map(NamespacedId::as_str).collect();
+                format!("you can open {}", names.join(", "))
+            };
+            if !arguments.present(0) {
+                return Ok(listed);
+            }
+            if arguments.word(0) == "close" {
+                context.settings_mut().opened_screen = None;
+                return Ok("put away".to_owned());
+            }
+            let name = arguments.word(0);
+            match there.iter().find(|one| one.as_str() == name) {
+                Some(found) => {
+                    context.settings_mut().opened_screen = Some(found.clone());
+                    Ok(format!("{found} is open"))
+                }
+                None => Err(format!("there is no screen {name:?} to open; {listed}")),
+            }
+        },
+    );
+    registrar.command(
+        CommandSpec::new(
             "textures",
             "sets how far away, in voxels, you see the pictures on blocks (the blocks of a farther place are their flat colour, with a fade between); .textures off draws no pictures, .textures default goes back to 64, and .textures alone says what it is",
         )
@@ -622,6 +700,7 @@ mod tests {
         let camera = camera_at([0.0; 3], 0.0, 0.0);
         let table = BlockTable::of_cubes(&[false]);
         let package = crate::package_data::PackageData::for_tests();
+        let interface = ui::Interface::default();
         let players = BTreeMap::new();
         let entities = client::ClientEntities::default();
         let mut host = ClientHost::new(&[]).expect("the shell's commands register");
@@ -629,6 +708,7 @@ mod tests {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts,
@@ -1199,18 +1279,18 @@ mod tests {
         assert!(run(".help", &mut settings).starts_with("client commands: .ambient"));
         assert_eq!(
             run(".dance", &mut settings),
-            "unknown client command .dance; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "unknown client command .dance; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .language [CODE], .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .screen [NAME], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         assert_eq!(
             run(".", &mut settings),
-            "client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .language [CODE], .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .screen [NAME], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         assert!(
             run(".help ambient", &mut settings).starts_with(".ambient [LEVEL]: sets how bright")
         );
         assert_eq!(
             run(".help nothing", &mut settings),
-            "there is no client command .nothing; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
+            "there is no client command .nothing; client commands: .ambient [LEVEL], .choose OPTION, .help [COMMAND], .key, .keys, .language [CODE], .maprelease [ON|OFF], .paint [PORT], .pixelshadows [ON|OFF], .reload [KIND], .screen [NAME], .shader [PACK], .shadersetting [SETTING] [VALUE], .shadows [ON|OFF], .textures [DISTANCE], .time [TIME]"
         );
         // Spaces round the words do not matter.
         assert_eq!(
