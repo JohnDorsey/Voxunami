@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rapier3d::prelude::*;
 use voxel_space::{
@@ -12,6 +12,7 @@ use crate::terrain::{BrickHint, Collision, CollisionSource, build_brick};
 use region_octree::BrickCube;
 
 mod bounce;
+mod buried_faces;
 mod couplings;
 mod first_touch;
 mod ghost_support;
@@ -19,11 +20,12 @@ mod sleeping;
 mod surfaces;
 mod voxel_cast;
 
+use buried_faces::LevelTerrain;
 use couplings::Coupling;
 pub use couplings::{CouplingError, CouplingId, CouplingOptions, PivotPair, SolverDials};
 use ghost_support::Piece;
 pub use ghost_support::{Correction, StepPlan};
-use surfaces::{BrickSurfaces, SurfaceHooks};
+use surfaces::{BrickSurfaces, ContactHooks};
 
 const EDGE: usize = BRICK_EDGE_LENGTH;
 
@@ -263,6 +265,8 @@ pub struct BodyWorld {
     terrain: HashMap<BrickCoordinate, ColliderHandle>,
     /// The surfaces of the bricks of terrain that have a voxel with a surface of its own.
     terrain_surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
+    /// The bricks of terrain that ask about their contacts because something moves near them (`buried_faces.rs`).
+    asked_bricks: BTreeSet<BrickCoordinate>,
     /// The bodies held together at pivots, in order of number (see `couplings.rs`).
     couplings: BTreeMap<CouplingId, Coupling>,
     /// How many steps were cut where two bodies first touched (see `first_touch.rs`).
@@ -322,6 +326,7 @@ impl BodyWorld {
             by_id: BTreeMap::new(),
             terrain: HashMap::new(),
             terrain_surfaces: HashMap::new(),
+            asked_bricks: BTreeSet::new(),
             couplings: BTreeMap::new(),
             cuts: 0,
             hit_time_left: 0.0,
@@ -1027,6 +1032,7 @@ impl BodyWorld {
 
     pub fn remove_terrain_brick(&mut self, brick: BrickCoordinate) {
         self.terrain_surfaces.remove(&brick);
+        self.asked_bricks.remove(&brick);
         if let Some(handle) = self.terrain.remove(&brick) {
             self.colliders.remove(
                 handle,
@@ -1137,8 +1143,13 @@ impl BodyWorld {
                 as_a_hit,
             });
         }
-        // (Asked only of the pairs in which a collider has a voxel with a surface of its own.)
-        let hooks = SurfaceHooks::new(&self.by_id, &self.terrain_surfaces, self.origin);
+        self.ask_about_terrain_near_what_moves(time);
+        // (Asked only of the pairs with a brick of terrain that something moves near, and those in which a collider has a voxel with a surface of its own.)
+        let level = LevelTerrain {
+            bricks: &self.terrain,
+            origin: self.origin,
+        };
+        let hooks = ContactHooks::new(&self.by_id, &self.terrain_surfaces, level);
         // (Only a world that has a voxel that bounces keeps the speeds from before the piece.)
         let before = self
             .has_bouncy_voxels()
@@ -2697,7 +2708,11 @@ mod tests {
             first.cuts_made() > 0,
             "no step was cut in the busy scene: the pin below is not about the cut"
         );
-        assert_eq!(first.state_hash(), 7_979_597_850_111_435_684);
+        // (Moved on purpose, 2026-12-08: 7_979_597_850_111_435_684 before, and in the two tests below 3_459_255_983_539_198_170 and 4_420_298_351_144_519_277. The terrain a body moves
+        // near asks about its contacts, to leave out those on buried faces (`bodies/buried_faces.rs`), and Rapier does not reuse the contacts of a pair that is asked about. Controls,
+        // ran: with no brick asking the three old values come back bit for bit; with bricks asking and nothing left out the three are the new ones, so no contact of this scene is
+        // on a buried face.)
+        assert_eq!(first.state_hash(), 4_826_837_498_423_192_267);
     }
 
     #[test]
@@ -2710,7 +2725,7 @@ mod tests {
         };
         assert_eq!(
             busy_scene_under(settings).state_hash(),
-            3_459_255_983_539_198_170
+            15_903_850_541_067_372_136
         );
     }
 
@@ -2724,7 +2739,7 @@ mod tests {
         };
         assert_eq!(
             busy_scene_under(settings).state_hash(),
-            4_420_298_351_144_519_277
+            4_985_089_979_288_730_800
         );
     }
 }

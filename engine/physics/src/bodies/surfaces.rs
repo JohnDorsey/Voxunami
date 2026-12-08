@@ -9,7 +9,7 @@
 //! The same places give a patch its **restitution**: the greater of the two sides' at each place (0 for a voxel with none), averaged, which the hook leaves in the patch's
 //! `user_data` in thousandths for the pass that makes the bounce (`bounce.rs`; Rapier's own restitution is left at zero).
 //!
-//! A pair with no such voxel is not asked about and is what it was, to the bit. One that is asked about does not reuse its patches from step to step (Rapier does not for pairs
+//! A pair of bodies with no such voxel is not asked about and is what it was, to the bit (a pair with the terrain of a level is always asked about, for its buried faces). One that is asked about does not reuse its patches from step to step (Rapier does not for pairs
 //! with hooks), and looking over a patch costs by its size: what that and the seams between bricks of terrain do is in `docs/decisions/players-and-ships.md`, "blocks that grip
 //! differently".
 
@@ -19,6 +19,7 @@ use std::sync::Arc;
 use rapier3d::prelude::*;
 use voxel_space::{BrickCoordinate, VoxelCoordinate};
 
+use super::buried_faces::LevelTerrain;
 use super::{Body, BodyId, BodyWorld, EDGE};
 use crate::terrain::{BrickHint, Collision, CollisionSource, Surface};
 
@@ -168,23 +169,24 @@ impl BodyWorld {
     }
 }
 
-/// What gives each contact patch of a voxel with a surface its coefficient (see the top of this file).
-pub(super) struct SurfaceHooks<'a> {
+/// What is asked of each contact patch before it is solved: whether it is on a face of the level's terrain that is buried (`buried_faces.rs`), and for a voxel with a surface of its
+/// own, its coefficient (see the top of this file).
+pub(super) struct ContactHooks<'a> {
     bodies: &'a BTreeMap<BodyId, Body>,
     terrain: &'a HashMap<BrickCoordinate, BrickSurfaces>,
-    origin: BrickCoordinate,
+    level: LevelTerrain<'a>,
 }
 
-impl<'a> SurfaceHooks<'a> {
+impl<'a> ContactHooks<'a> {
     pub(super) fn new(
         bodies: &'a BTreeMap<BodyId, Body>,
         terrain: &'a HashMap<BrickCoordinate, BrickSurfaces>,
-        origin: BrickCoordinate,
+        level: LevelTerrain<'a>,
     ) -> Self {
         Self {
             bodies,
             terrain,
-            origin,
+            level,
         }
     }
 }
@@ -215,7 +217,7 @@ impl Side<'_> {
     }
 }
 
-impl SurfaceHooks<'_> {
+impl ContactHooks<'_> {
     fn side<'b>(
         &'b self,
         bodies: &'b RigidBodySet,
@@ -237,6 +239,21 @@ impl SurfaceHooks<'_> {
         }
     }
 
+    /// Whether the brick of the level's terrain that a collider is has a voxel with a surface of its own.
+    fn has_surfaces_of_level(&self, collider: &Collider) -> bool {
+        if self.terrain.is_empty() {
+            return false;
+        }
+        // (Its collider is placed at the corner of its brick.)
+        let corner = collider.position().translation / EDGE as Real;
+        let origin = self.level.origin;
+        self.terrain.contains_key(&BrickCoordinate::new(
+            origin.x() + corner.x.round() as i128,
+            origin.y() + corner.y.round() as i128,
+            origin.z() + corner.z.round() as i128,
+        ))
+    }
+
     /// The surface of the voxel of a side at a place in the frame, if it has one of its own.
     fn own_surface(&self, side: &Side<'_>, place: Vector) -> Option<Surface> {
         let local = side.pose.inverse_transform_point(place);
@@ -248,7 +265,7 @@ impl SurfaceHooks<'_> {
         let surface = match side.body {
             Some(body) => body.surfaces.get(&voxel.split().0)?.at(voxel),
             None => {
-                let first = self.origin.origin();
+                let first = self.level.origin.origin();
                 let voxel = first.checked_offset(voxel.x(), voxel.y(), voxel.z())?;
                 self.terrain.get(&voxel.split().0)?.at(voxel)
             }
@@ -351,7 +368,7 @@ impl Tally {
     }
 }
 
-impl PhysicsHooks for SurfaceHooks<'_> {
+impl PhysicsHooks for ContactHooks<'_> {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
         let (bodies, colliders) = (context.bodies, context.colliders);
         let handles = [context.collider1, context.collider2];
@@ -363,6 +380,36 @@ impl PhysicsHooks for SurfaceHooks<'_> {
         *patch.user_data = 0;
         if count == 0 {
             return;
+        }
+        // The terrain of a level has no body.
+        if let Some(of_level) = (0..2).find(|&side| colliders[handles[side]].parent().is_none()) {
+            // (The normal goes out of the first side.)
+            let outward = if of_level == 0 {
+                *patch.normal
+            } else {
+                -*patch.normal
+            };
+            let places = patch.solver_contacts.iter().map(|contact| {
+                if of_level == 0 {
+                    contact.anchor1
+                } else {
+                    contact.anchor2
+                }
+            });
+            if self
+                .level
+                .is_a_graze_on_a_buried_face(colliders, outward, places)
+            {
+                patch.solver_contacts.clear();
+                return;
+            }
+            // Nothing more for a patch in which neither side has a voxel with a surface of its own: the terrain asks about every patch, the other side only for such a voxel.
+            let level = &colliders[handles[of_level]];
+            if colliders[handles[1 - of_level]].active_hooks().is_empty()
+                && !self.has_surfaces_of_level(level)
+            {
+                return;
+            }
         }
         let sides = handles.map(|handle| self.side(bodies, colliders, handle));
         // The places are those of a body's voxel faces, the first side's if both are bodies. The normal goes out of the first side.
