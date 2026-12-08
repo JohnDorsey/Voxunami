@@ -1093,8 +1093,8 @@ struct Bodies {
     /// Pairs of ships (the lower id first) that could not be docked, and the tick before which they are not tried again nor pulled together: the
     /// attempt works out the whole of the smaller ship, and a pair whose blocks meet and are pushed about by the bodies would be tried every tick.
     refused: BTreeMap<(GridId, GridId), u64>,
-    /// The pairs of ships that are coupled by their joint ends, by frame and the two ships (see `couplings.rs`).
-    couplings: BTreeMap<CouplingKey, Coupled>,
+    /// The joints between the pairs of ships that are coupled by their joint ends, by the two ships, never an empty list (see `couplings.rs`).
+    couplings: BTreeMap<CouplingKey, Vec<Coupled>>,
     /// The number the next coupling is given.
     next_coupling: u64,
     /// What the ships that left a frame in this step take to the frame they enter in the same step, by ship (empty again at the end of the step).

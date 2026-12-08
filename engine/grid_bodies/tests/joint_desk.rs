@@ -83,6 +83,24 @@ fn a_coupling_in_another_level_is_not_near_whatever_its_numbers_say() {
 }
 
 #[test]
+fn a_pair_held_by_two_joints_is_found_once_by_whichever_of_them_is_nearer() {
+    let desk = JointDesk::default();
+    desk.set_pivots([
+        ((ship(0), ship(1)), (LevelIndex::MAIN, at(10.0, 0.0, 0.0))),
+        ((ship(0), ship(1)), (LevelIndex::MAIN, at(40.0, 0.0, 0.0))),
+        ((ship(2), ship(3)), (LevelIndex::MAIN, at(30.0, 0.0, 0.0))),
+    ]);
+    assert_eq!(
+        desk.couplings_within(LevelIndex::MAIN, at(39.0, 0.0, 0.0), 100.0),
+        vec![(1.0, (ship(0), ship(1))), (9.0, (ship(2), ship(3)))]
+    );
+    assert_eq!(
+        desk.couplings_within(LevelIndex::MAIN, at(11.0, 0.0, 0.0), 100.0),
+        vec![(1.0, (ship(0), ship(1))), (19.0, (ship(2), ship(3)))]
+    );
+}
+
+#[test]
 fn nothing_is_near_before_the_plugin_has_told_a_pivot() {
     assert!(
         JointDesk::default()

@@ -28,6 +28,7 @@ impl Bodies {
         let changes: Vec<_> = self
             .couplings
             .iter()
+            .flat_map(|(key, joints)| joints.iter().map(move |coupled| (key, coupled)))
             .filter(|(key, coupled)| rigid.contains(key) != coupled.rigid)
             .map(|(key, coupled)| (*key, coupled.id, coupled.frame, rigid.contains(key)))
             .collect();
@@ -41,7 +42,10 @@ impl Bodies {
                 frame.bodies.make_mobile(id)
             };
             if done.is_ok()
-                && let Some(coupled) = self.couplings.get_mut(&key)
+                && let Some(coupled) = self
+                    .couplings
+                    .get_mut(&key)
+                    .and_then(|joints| joints.iter_mut().find(|coupled| coupled.id == id))
             {
                 coupled.rigid = want;
             }
@@ -61,7 +65,13 @@ impl Bodies {
     /// Before the step: each pair that is being braked is given the torque that takes the spin of its cars against each other to nothing in the time that is left (see the module).
     pub(super) fn brake_the_pairs_to_be_made_rigid(&mut self, world: &ServerWorld) {
         for (pair, left) in self.config.joint_desk.brakes() {
-            let Some(coupled) = self.couplings.get(&pair).copied() else {
+            // (The joints of a pair are in one frame, and a torque is on the cars: once for the pair.)
+            let Some(coupled) = self
+                .couplings
+                .get(&pair)
+                .and_then(|joints| joints.first())
+                .copied()
+            else {
                 continue;
             };
             let Some(spin) = self.spin_between(pair) else {

@@ -184,6 +184,7 @@ impl Bodies {
         let mut places: Vec<(Place, Drawing, bool)> = self
             .couplings
             .iter()
+            .flat_map(|(key, joints)| joints.iter().map(move |coupled| (key, coupled)))
             .map(|(key, coupled)| {
                 (
                     (key.0, coupled.first_end.local_centre()),

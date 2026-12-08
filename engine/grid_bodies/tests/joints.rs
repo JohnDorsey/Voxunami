@@ -3,8 +3,8 @@
 
 use grid_bodies::docking::{Approach, BlockFaceView};
 use grid_bodies::joints::{
-    Holding, Inertia, JointSettings, LineAxes, effective_inertia, effective_mass,
-    inertia_in_the_world, inverse_inertia_along, mass_at_an_end,
+    Holding, Inertia, JointSettings, LineAxes, QuarterPoint, effective_inertia, effective_mass,
+    inertia_in_the_world, inverse_inertia_along, mass_at_an_end, pivots_fit_together,
 };
 use grid_bodies::{BlockFace, JointKind};
 use voxel_space::{FaceDirection, LatticeRotation, VoxelCoordinate};
@@ -780,4 +780,63 @@ fn an_axle_holds_only_an_axle_and_pulls_only_one() {
         assert!(!settings.pulls(&with_line(first, other), &with_line(second, along), &how));
     }
     assert!(settings.pulls(&with_line(first, along), &with_line(second, along), &how));
+}
+
+/// The pivots of a first ship with those of a second that is the first as `moved` moves each.
+fn paired(
+    first: &[QuarterPoint],
+    moved: impl Fn(QuarterPoint) -> QuarterPoint,
+) -> Vec<(QuarterPoint, QuarterPoint)> {
+    first.iter().map(|&point| (point, moved(point))).collect()
+}
+
+/// Four points that are not in one plane, none as far from another as a third is, so that a mirror of them is no turn of them.
+const LOPSIDED: [QuarterPoint; 4] = [[0, 0, 0], [8, 0, 0], [0, 12, 0], [0, 0, 20]];
+
+#[test]
+fn pivots_that_are_those_of_the_other_ship_turned_and_moved_fit_together() {
+    // A quarter turn about z and a move.
+    let turned = |[x, y, z]: QuarterPoint| [100 - y, x - 7, z + 3];
+    for count in 0..=LOPSIDED.len() {
+        assert!(
+            pivots_fit_together(&paired(&LOPSIDED[..count], turned)),
+            "{count}"
+        );
+    }
+    // A turn that is no turn of the lattice: a 3-4-5 triangle against one along an axis.
+    let slanted: [(QuarterPoint, QuarterPoint); 2] =
+        [([0, 0, 0], [0, 0, 0]), ([12, 16, 0], [20, 0, 0])];
+    assert!(pivots_fit_together(&slanted));
+}
+
+#[test]
+fn pivots_that_are_farther_apart_in_one_ship_than_in_the_other_do_not_fit() {
+    // By a quarter of a voxel, which is the finest there is.
+    assert!(!pivots_fit_together(&[
+        ([0, 0, 0], [0, 0, 0]),
+        ([20, 0, 0], [21, 0, 0])
+    ]));
+    // The third is as far from the first as it should be and not from the second.
+    assert!(!pivots_fit_together(&[
+        ([0, 0, 0], [0, 0, 0]),
+        ([8, 0, 0], [8, 0, 0]),
+        ([0, 8, 0], [-8, 0, 0]),
+    ]));
+}
+
+#[test]
+fn mirrored_pivots_fit_only_while_they_are_in_one_plane() {
+    let mirrored = |[x, y, z]: QuarterPoint| [x, y, -z];
+    let in_x = |[x, y, z]: QuarterPoint| [-x, y, z];
+    // Three are always in a plane, and a mirrored triangle is the triangle turned over.
+    assert!(pivots_fit_together(&paired(&LOPSIDED[..3], in_x)));
+    // The fourth is off it: no turn takes the one shape to the other, though every two are as far apart.
+    assert!(!pivots_fit_together(&paired(&LOPSIDED, mirrored)));
+    // In whatever order they come, and with pivots in a line before the ones that tell.
+    let with_a_line: Vec<QuarterPoint> = [[16, 0, 0], [24, 0, 0]]
+        .into_iter()
+        .chain(LOPSIDED)
+        .collect();
+    assert!(!pivots_fit_together(&paired(&with_a_line, mirrored)));
+    assert!(pivots_fit_together(&paired(&with_a_line, |point| point)));
 }

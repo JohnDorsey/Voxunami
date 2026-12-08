@@ -265,6 +265,52 @@ impl JointSettings {
     }
 }
 
+/// A pivot in a ship's own coordinates, in quarters of a voxel: every pivot of a joint is on this lattice (the middle of a face is on halves, and the two pivots of a hinge or an axle are a quarter of a voxel to
+/// each side of it).
+pub type QuarterPoint = [i128; 3];
+
+/// Whether joints between the same two ships at these pivot pairs (each pivot of the first ship with its own of the second) can all be held at once, with nothing strained: **the pivots of the one ship are those of the
+/// other, turned and moved, and not mirrored** (`docs/decisions/joints-and-cars.md`, the integer rule). Every two pivots are as far apart in one ship as in the other, and four that are not in one plane turn the
+/// same way. Whole numbers, so the answer is exact and the same on every machine. (Pivots of two ends that are together are no farther apart than their ships are long, far within what the numbers hold.)
+pub fn pivots_fit_together(pairs: &[(QuarterPoint, QuarterPoint)]) -> bool {
+    let Some(&(first_origin, second_origin)) = pairs.first() else {
+        return true;
+    };
+    let minus = |a: QuarterPoint, b: QuarterPoint| [0, 1, 2].map(|axis| a[axis] - b[axis]);
+    let dot = |a: QuarterPoint, b: QuarterPoint| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for (index, &(first, second)) in pairs.iter().enumerate() {
+        for &(other_first, other_second) in &pairs[..index] {
+            let (apart, other_apart) = (minus(first, other_first), minus(second, other_second));
+            if dot(apart, apart) != dot(other_apart, other_apart) {
+                return false;
+            }
+        }
+    }
+    // As far apart everywhere, the two are the same shape, or its mirror. Three arms from the first pivot that are not in one plane tell which; if there are none, the pivots are flat, and a flat shape's mirror is
+    // itself turned over.
+    let arms: Vec<(QuarterPoint, QuarterPoint)> = pairs[1..]
+        .iter()
+        .map(|&(first, second)| (minus(first, first_origin), minus(second, second_origin)))
+        .collect();
+    let cross = |a: QuarterPoint, b: QuarterPoint| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let Some(&(one, other_one)) = arms.iter().find(|(arm, _)| *arm != [0; 3]) else {
+        return true;
+    };
+    let Some(&(two, other_two)) = arms.iter().find(|(arm, _)| cross(one, *arm) != [0; 3]) else {
+        return true;
+    };
+    let (across, other_across) = (cross(one, two), cross(other_one, other_two));
+    arms.iter()
+        .find(|(arm, _)| dot(across, *arm) != 0)
+        .is_none_or(|&(three, other_three)| dot(across, three) == dot(other_across, other_three))
+}
+
 /// An inertia tensor, in kilograms metres metres, about a centre of mass.
 pub type Inertia = [[f64; 3]; 3];
 

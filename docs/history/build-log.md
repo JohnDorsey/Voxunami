@@ -2879,3 +2879,8 @@ under a heap, **0.43 for one tick**, closed to 0.01 afterwards (with the setting
 
 Promise (a), from one start (every ship put back where it was made in the tick that sets the chain swinging), 30 distances against 70,016: on a rail 26 the same to the bit and 4 within 2.5e-13, with the correction and without; with a
 stranger (free of a rail) none to the bit, 10 over 1e-11 with the correction and 12 without, by up to 0.19. The old test (not from one start) passed on its one pair and failed at 23 of 30.
+
+## Several joints between two ships (2026-12-07, branch `physics-bugs`)
+Built: the plugin keeps a list of joints for each pair of coupled ships; further ends are coupled when they are together and their pivots fit in whole quarter voxels (`grid_bodies::joints::pivots_fit_together`). No change of the save or
+the protocol, none of the physics. The owner's case (a rod between two pillars, an axle at each end, to a planet) is a test, with decouple, save and load, a support dug out and built again under a spinning rod, immobilize, lock and unlock,
+and a pair moved to another frame. Two tests that asked for one joint where two fit now ask for both. Broken on purpose: no fit rule, decouple parting one joint: each caught (the first only after a test of ends 0.1 voxels from fitting was added).

@@ -20,7 +20,7 @@ use super::couplings::Coupled;
 use super::{Bodies, Joining, REFUSED_RETRY_TICKS};
 use crate::docking::{Approach, BlockFaceView, approach};
 
-/// How the ends of a coupling are placed to each other, as the world has the two cars.
+/// How the ends of a joint are placed to each other, as the world has the two cars.
 fn how_the_ends_are_placed(
     world: &ServerWorld,
     pair: (GridId, GridId),
@@ -42,14 +42,21 @@ impl Bodies {
             return;
         };
         for pair in self.config.joint_desk.locks_wanted() {
-            let Some(coupled) = self.couplings.get(&pair).copied() else {
+            let Some(joints) = self.couplings.get(&pair) else {
+                continue;
+            };
+            // (A pair held by several joints is turned toward the line-up of the first.)
+            let Some(coupled) = joints.first().copied() else {
                 continue;
             };
             let Some(how) = how_the_ends_are_placed(world, pair, &coupled) else {
                 continue;
             };
-            // (In line already: the merge, after the step, is what is left.)
-            if docking.settings.can_snap(&how) {
+            // (In line already, at any of its joints: the merge, after the step, is what is left.)
+            if joints.iter().any(|joint| {
+                how_the_ends_are_placed(world, pair, joint)
+                    .is_some_and(|how| docking.settings.can_snap(&how))
+            }) {
                 continue;
             }
             let twist = docking.settings.twist(&how);
@@ -81,7 +88,7 @@ impl Bodies {
         let desk = self.config.joint_desk.clone();
         desk.keep_locks_only(|pair| self.couplings.contains_key(&pair));
         for pair in desk.locks_wanted() {
-            let Some(coupled) = self.couplings.get(&pair).copied() else {
+            let Some(joints) = self.couplings.get(&pair).cloned() else {
                 continue;
             };
             if let Some(anchor) = world
@@ -90,10 +97,14 @@ impl Bodies {
             {
                 world.take_group_off_its_rail(anchor);
             }
-            let Some(how) = how_the_ends_are_placed(world, pair, &coupled) else {
+            // (The first of its joints that is in line is where the two are made one.)
+            let Some(coupled) = joints.into_iter().find(|joint| {
+                how_the_ends_are_placed(world, pair, joint)
+                    .is_some_and(|how| docking.settings.can_snap(&how))
+            }) else {
                 continue;
             };
-            if !docking.settings.can_snap(&how) || self.refused.contains_key(&pair) {
+            if self.refused.contains_key(&pair) {
                 continue;
             }
             // (A planet stays whatever it weighs, and the car is written into it: the planet keeps its identifier, `write_ship_into_planet`.)

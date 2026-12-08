@@ -62,7 +62,7 @@ pub(super) struct GhostParts {
     /// The frame whose point the places of the ghost are measured from: that of the group with the lowest number.
     reference: FrameKey,
     bodies: BTreeMap<GridId, (FrameKey, u32)>,
-    couplings: BTreeMap<CouplingKey, CouplingId>,
+    couplings: BTreeSet<(CouplingKey, CouplingId)>,
 }
 
 /// A ghost and what it was made of.
@@ -140,7 +140,7 @@ impl Bodies {
                 .couplings
                 .iter()
                 .filter(|((first, second), _)| owned.contains(first) && owned.contains(second))
-                .map(|(key, coupled)| (*key, coupled.id))
+                .flat_map(|(key, joints)| joints.iter().map(move |coupled| (*key, coupled.id)))
                 .collect();
             planned.insert(
                 lowest,
@@ -211,7 +211,11 @@ impl Bodies {
                 .ok()?;
         }
         for (key, id) in &parts.couplings {
-            let coupled = self.couplings.get(key)?;
+            let coupled = self
+                .couplings
+                .get(key)?
+                .iter()
+                .find(|coupled| coupled.id == *id)?;
             let frame = self.frames.get(&coupled.frame)?;
             ghost.add_coupling_from(&frame.bodies, *id).ok()?;
         }

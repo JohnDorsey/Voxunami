@@ -9,7 +9,7 @@ use common::joints::{
     joint_block, pairs_the_world_has_as_coupled, turn_of_the_second_in_the_first, until_coupled,
     world_of,
 };
-use common::{Player, Scene, say, ship_id, tick_and_follow};
+use common::{Player, Scene, length, say, ship_id, tick_and_follow};
 use server::GridView;
 use voxel_space::{FaceDirection, GridId, VoxelCoordinate};
 use voxunami_cave::content::CaveContent;
@@ -751,4 +751,221 @@ fn a_rod_on_an_axle_does_not_stir_when_the_blocks_broken_off_its_end_reach_the_g
         "what was broken off fell only {fallen} voxels: it did not reach the ground"
     );
     assert_eq!((report().couplings, report().axles), (1, 1));
+}
+
+/// A rod of four blocks held two voxels over the ground between two pillars: an axle at each end of the rod, facing an axle on top of a pillar, both pairs locked as built (the rod is blocks of the
+/// planet until it is unlocked).
+fn a_rod_between_two_pillars() -> (Scene, Player, GridId, Report) {
+    let mut blocks: Vec<Placed> = Vec::new();
+    for x in [1, 6] {
+        blocks.push(([x, GROUND + 1, 6], stone(), PLAIN));
+        blocks.push(([x, GROUND + 2, 6], stone(), PLAIN));
+    }
+    for (x, end) in [
+        (1, FaceDirection::PositiveX),
+        (2, FaceDirection::NegativeX),
+        (5, FaceDirection::PositiveX),
+        (6, FaceDirection::NegativeX),
+    ] {
+        blocks.push(([x, GROUND + 3, 6], axle_block(), axle_end_toward(end)));
+    }
+    for x in [3, 4] {
+        blocks.push(([x, GROUND + 3, 6], stone(), PLAIN));
+    }
+    a_planet_with(blocks)
+}
+
+/// The rod cut out of the pillars, coupled at both ends.
+fn a_rod_on_two_axles() -> (Scene, Player, GridId, Report) {
+    let (mut scene, mut player, planet, report) = a_rod_between_two_pillars();
+    let reply = say(&mut scene, &mut player, "/joint unlock");
+    assert!(reply.contains("cut out of it"), "{reply}");
+    until_coupled(&mut scene, &mut player, &report, 2, 100);
+    (scene, player, planet, report)
+}
+
+#[test]
+fn a_rod_is_held_to_the_ground_by_an_axle_at_each_of_its_ends() {
+    let (mut scene, mut player, planet, report) = a_rod_on_two_axles();
+    let rod = ship_id(1);
+    assert_eq!(blocks_of(&scene, rod).len(), 4, "the rod and nothing else");
+    assert_eq!((report().couplings, report().axles), (2, 2));
+    // (The ends of the rod, in its own voxels: it is four blocks along x from its own origin.)
+    let ends = [0.0, 4.0].map(|x| [x, 0.5, 0.5]);
+    let at_first = ends.map(|end| world_of(&scene, rod, end));
+    scene.run(move |world| {
+        world
+            .set_grid_velocity(rod, [0.0; 3], [2.0, 0.0, 0.0])
+            .unwrap();
+    });
+    tick_and_follow(&mut scene, &mut player, 100);
+    let spin = scene
+        .rig
+        .server
+        .world()
+        .grids()
+        .get(rod)
+        .unwrap()
+        .angular_velocity;
+    assert!(spin[0] > 1.9, "it spins on: {spin:?}");
+    for (end, before) in ends.into_iter().zip(at_first) {
+        let now = world_of(&scene, rod, end);
+        let moved = length([0, 1, 2].map(|axis| now[axis] - before[axis]));
+        assert!(moved < 0.01, "an end of the rod moved {moved} voxels");
+    }
+    assert_eq!((report().couplings, report().couplings_made), (2, 2));
+    assert_eq!(
+        pairs_the_world_has_as_coupled(&mut scene),
+        [(planet, rod)].into()
+    );
+}
+
+/// How far each end of the rod of `a_rod_on_two_axles` is from the ground end it was cut from.
+fn ends_off_their_ground_ends(scene: &Scene, planet: GridId, rod: GridId) -> [f64; 2] {
+    [(0.0, 2.0), (4.0, 6.0)].map(|(on_the_rod, on_the_planet)| {
+        let end = world_of(scene, rod, [on_the_rod, 0.5, 0.5]);
+        let ground = world_of(scene, planet, [on_the_planet, GROUND as f64 + 3.5, 6.5]);
+        length([0, 1, 2].map(|axis| end[axis] - ground[axis]))
+    })
+}
+
+fn spin_of(scene: &Scene, ship: GridId) -> f64 {
+    length(
+        scene
+            .rig
+            .server
+            .world()
+            .grids()
+            .get(ship)
+            .unwrap()
+            .angular_velocity,
+    )
+}
+
+fn set_spinning(scene: &mut Scene, ship: GridId) {
+    scene.run(move |world| {
+        world
+            .set_grid_velocity(ship, [0.0; 3], [2.0, 0.0, 0.0])
+            .unwrap();
+    });
+}
+
+#[test]
+fn one_decouple_parts_both_axles_of_a_rod_and_they_are_not_coupled_again_while_it_is_held_apart() {
+    let (mut scene, mut player, _planet, report) = a_rod_on_two_axles();
+    let reply = say(&mut scene, &mut player, "/joint decouple");
+    assert!(reply.contains("decoupled"), "{reply}");
+    // (The rod is still where it was for some ticks: its ends are together, and are not taken again.)
+    tick_and_follow(&mut scene, &mut player, 3);
+    assert_eq!((report().couplings, report().couplings_parted), (0, 2));
+    assert_eq!(report().couplings_made, 2);
+    assert!(pairs_the_world_has_as_coupled(&mut scene).is_empty());
+}
+
+#[test]
+fn a_rod_on_two_axles_is_held_at_both_again_after_the_world_is_saved_and_loaded() {
+    let (mut scene, mut player, planet, _report) = a_rod_on_two_axles();
+    let rod = ship_id(1);
+    set_spinning(&mut scene, rod);
+    tick_and_follow(&mut scene, &mut player, 20);
+    drop(player);
+    let (mut scene, report) = scene.restarted_reporting();
+    scene.ticks(100);
+    assert_eq!((report().couplings, report().axles), (2, 2));
+    let off = ends_off_their_ground_ends(&scene, planet, rod);
+    assert!(off.iter().all(|off| *off < 0.01), "{off:?}");
+}
+
+#[test]
+fn when_one_ground_end_of_a_rod_on_two_axles_is_dug_out_the_other_goes_on_holding_it() {
+    let (mut scene, mut player, planet, report) = a_rod_on_two_axles();
+    let rod = ship_id(1);
+    let content = CaveContent::new();
+    let block_channel = content.block_channel();
+    scene.run(move |world| {
+        let mut view = world.grid(planet).unwrap();
+        view.set(block_channel, VoxelCoordinate::new(6, GROUND + 3, 6), 0)
+            .unwrap();
+    });
+    tick_and_follow(&mut scene, &mut player, 100);
+    assert_eq!((report().couplings, report().axles), (1, 1));
+    assert_eq!(
+        pairs_the_world_has_as_coupled(&mut scene),
+        [(planet, rod)].into()
+    );
+    // (An axle at one end holds a level rod level: it turns about its length and nothing else.)
+    let [held, _] = ends_off_their_ground_ends(&scene, planet, rod);
+    assert!(held < 0.01, "{held}");
+}
+
+#[test]
+fn a_ground_end_built_at_the_free_end_of_a_spinning_rod_is_coupled_to_it() {
+    let (mut scene, mut player, planet, report) = a_rod_on_two_axles();
+    let rod = ship_id(1);
+    let content = CaveContent::new();
+    let (block_channel, state_channel, orientation_channel) = (
+        content.block_channel(),
+        content.state_channel(),
+        content.orientation_channel(),
+    );
+    let at = VoxelCoordinate::new(6, GROUND + 3, 6);
+    scene.run(move |world| {
+        let mut view = world.grid(planet).unwrap();
+        view.set(block_channel, at, 0).unwrap();
+    });
+    tick_and_follow(&mut scene, &mut player, 5);
+    set_spinning(&mut scene, rod);
+    tick_and_follow(&mut scene, &mut player, 23);
+    assert_eq!(report().couplings, 1);
+    let (axle, look) = (axle_block(), axle_end_toward(FaceDirection::NegativeX));
+    scene.run(move |world| {
+        let mut view = world.grid(planet).unwrap();
+        view.set(state_channel, at, look.state).unwrap();
+        view.set(orientation_channel, at, look.orientation).unwrap();
+        view.set(block_channel, at, axle).unwrap();
+    });
+    tick_and_follow(&mut scene, &mut player, 40);
+    assert_eq!((report().couplings, report().axles), (2, 2));
+    assert!(spin_of(&scene, rod) > 1.9, "{}", spin_of(&scene, rod));
+    let off = ends_off_their_ground_ends(&scene, planet, rod);
+    assert!(off.iter().all(|off| *off < 0.01), "{off:?}");
+}
+
+#[test]
+fn a_rod_on_two_axles_is_immobilized_and_mobilized_as_one() {
+    let (mut scene, mut player, _planet, report) = a_rod_on_two_axles();
+    let rod = ship_id(1);
+    set_spinning(&mut scene, rod);
+    tick_and_follow(&mut scene, &mut player, 5);
+    let reply = say(&mut scene, &mut player, "/joint immobilize 0");
+    assert!(reply.contains("immobilized"), "{reply}");
+    tick_and_follow(&mut scene, &mut player, 20);
+    assert!(spin_of(&scene, rod) < 1e-3, "{}", spin_of(&scene, rod));
+    let reply = say(&mut scene, &mut player, "/joint mobilize");
+    assert!(reply.contains("mobilized"), "{reply}");
+    tick_and_follow(&mut scene, &mut player, 3);
+    set_spinning(&mut scene, rod);
+    tick_and_follow(&mut scene, &mut player, 40);
+    assert!(spin_of(&scene, rod) > 1.9, "{}", spin_of(&scene, rod));
+    assert_eq!(report().couplings, 2);
+}
+
+#[test]
+fn lock_writes_a_rod_on_two_axles_back_into_the_planet_and_unlock_cuts_it_out_at_both() {
+    let (mut scene, mut player, planet, report) = a_rod_on_two_axles();
+    let rod_blocks = blocks_of(&scene, ship_id(1));
+    let reply = say(&mut scene, &mut player, "/joint lock");
+    assert!(reply.contains("locking"), "{reply}");
+    tick_and_follow(&mut scene, &mut player, 60);
+    assert_eq!(report().locks_made, 1);
+    assert_eq!(ships(&scene), vec![planet]);
+    assert_eq!(report().couplings, 0);
+    let reply = say(&mut scene, &mut player, "/joint unlock");
+    assert!(reply.contains("unlocked"), "{reply}");
+    until_coupled(&mut scene, &mut player, &report, 2, 100);
+    let again = ships(&scene)
+        .into_iter()
+        .find(|id| *id != planet)
+        .expect("a car");
+    assert_eq!(blocks_of(&scene, again), rod_blocks);
 }

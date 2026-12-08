@@ -13,9 +13,10 @@
 //! in a frame goes to its coupled partner's if it is near enough (`sync_ship`), and the joint is made again in the frame the two ships are in, as it was (`keep_couplings`).
 //! This holds while the group is small enough to be near the origin of a frame (the decision file's 8 km; nothing checks it yet).
 //!
-//! For now (`docs/decisions/joints-and-cars.md`): one pair of ends of two ships makes a coupling and the other ends of the same two ships are left (the integer rule for a
-//! second ball between the same two cars is for later); two ships of one group are not coupled again (a loop is for later); a coupling is let go when either ship or either
-//! end is gone, or the two ships are in frames of their own, and not otherwise.
+//! **Two ships may be held by several joints** (a rod with an axle at each end): the closest pair of ends couples them, and further pairs of ends of the same two ships are coupled when they are together and their pivots
+//! fit the pivots there are ([`pivots_fit_together`], whole numbers: `docs/decisions/joints-and-cars.md`), so that no joint strains against another. Nothing pulls further ends together: the two ships are one group.
+//! What is said of a *pair of ships* (that it is coupled, rigid, to be parted or locked) is said of all its joints. Two ships of one group that are not coupled to each other are not coupled (a loop is for later);
+//! a joint is let go when either ship or either end is gone, or the two ships are in frames of their own, and not otherwise.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,22 +28,50 @@ use world_storage::MovingGrid;
 use super::rail_ports::is_a_rail_pair;
 use super::{Bodies, Frame, FrameKey};
 use crate::docking::{Approach, BlockFace, BlockFaceView, approach, cross, turn};
-use crate::joints::{Holding, Inertia, JointSettings, effective_mass};
+use crate::joints::{
+    Holding, Inertia, JointSettings, QuarterPoint, effective_mass, pivots_fit_together,
+};
 
 /// A pair of ships that are coupled, the lower identifier first. (Not the frame they are in: a group is moved from frame to frame whole, and its couplings go with it.)
 pub(super) type CouplingKey = (GridId, GridId);
 
-/// How far from the middle of a hinge's or an axle's end face, in voxels along its line, each of its two pivots is: the two ends of a cylinder half a voxel long (a hinge's runs across the bar, an
-/// axle's along it, from the tip of one bar to the tip of the other).
-const HINGE_PIVOT_OFFSET: f64 = 0.25;
-
-/// The point `distance` voxels from `from` along the way a face looks.
-fn along(from: [f64; 3], face: FaceDirection, distance: f64) -> [f64; 3] {
-    let step = face.offset();
-    [0, 1, 2].map(|axis| from[axis] + distance * step[axis] as f64)
+/// The middle of an end's face in its ship's own coordinates, in quarters of a voxel.
+fn centre_in_quarters(end: BlockFace) -> QuarterPoint {
+    let voxel = [end.voxel.x(), end.voxel.y(), end.voxel.z()];
+    let step = end.face.offset();
+    [0, 1, 2].map(|axis| 4 * voxel[axis] + 2 + 2 * step[axis])
 }
 
-/// A coupling the plugin made, and the ends of the two ships that it is made at.
+/// The pivots of two ends that hold this, paired, each in its own ship's coordinates in quarters of a voxel. A ball is one pivot at the middle of the two faces. A hinge or an axle is two, a quarter of a voxel to
+/// each side of the middle along the line of each end (the two ends of a cylinder half a voxel long; a hinge's runs across the bar, an axle's along it, from the tip of one bar to the tip of the other), paired by the
+/// end of the line that points the same way in the world: two ball joints that share two points are a hinge about the line through them.
+fn pivots_of(
+    holding: Holding,
+    first_end: BlockFace,
+    second_end: BlockFace,
+) -> Vec<(QuarterPoint, QuarterPoint)> {
+    let (first, second) = (
+        centre_in_quarters(first_end),
+        centre_in_quarters(second_end),
+    );
+    let along = |from: QuarterPoint, line: FaceDirection, side: i128| -> QuarterPoint {
+        let step = line.offset();
+        [0, 1, 2].map(|axis| from[axis] + side * step[axis])
+    };
+    match holding {
+        Holding::Ball => vec![(first, second)],
+        Holding::Hinge(axes) | Holding::Axle(axes) => [1, -1]
+            .map(|side| {
+                (
+                    along(first, axes.first, side),
+                    along(second, axes.second, side),
+                )
+            })
+            .to_vec(),
+    }
+}
+
+/// A joint the plugin made, and the ends of the two ships that it is made at.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Coupled {
     pub(super) id: CouplingId,
@@ -106,7 +135,11 @@ struct Groups {
 }
 
 impl Groups {
-    fn of(frame: &Frame, couplings: &BTreeMap<CouplingKey, Coupled>, frame_key: FrameKey) -> Self {
+    fn of(
+        frame: &Frame,
+        couplings: &BTreeMap<CouplingKey, Vec<Coupled>>,
+        frame_key: FrameKey,
+    ) -> Self {
         // (A planet is in a group that it is coupled to as a body that no pull moves: it weighs nothing here, and the group cannot move.)
         let mut groups = Self {
             parent: frame
@@ -130,7 +163,7 @@ impl Groups {
         };
         for ((first, second), _) in couplings
             .iter()
-            .filter(|(_, coupled)| coupled.frame == frame_key)
+            .filter(|(_, joints)| joints.iter().any(|coupled| coupled.frame == frame_key))
         {
             groups.join(*first, *second);
         }
@@ -180,6 +213,16 @@ impl Groups {
     }
 }
 
+/// Where an end is from its ship's centre of mass, in the world's axes. The speed of an end is the centre of mass' and what the ship's turning adds there, worked out from the centre of mass this plugin keeps, as for
+/// docking: Rapier's own is the one before a ship made this tick has a mass.
+fn arm_of(bearer: &EndBearer, end: BlockFace) -> [f64; 3] {
+    let at = end.local_centre();
+    turn(
+        bearer.grid.pose.rotation_matrix(),
+        [0, 1, 2].map(|axis| at[axis] - bearer.centre_of_mass[axis]),
+    )
+}
+
 fn velocity_at(state: &BodyState, arm: [f64; 3]) -> [f64; 3] {
     let spun = cross(state.angular_velocity, arm);
     [0, 1, 2].map(|axis| state.linear_velocity[axis] + spun[axis])
@@ -199,10 +242,11 @@ impl Bodies {
         self.keep_the_stiffness_true(world);
         self.record_couplings(world);
         self.tell_the_desk_the_pivots(world);
-        let now = self.couplings.len() as u64;
+        let now = self.couplings.values().map(Vec::len).sum::<usize>() as u64;
         let holding = |wanted: fn(&Holding) -> bool| {
             self.couplings
                 .values()
+                .flatten()
                 .filter(|coupled| wanted(&coupled.holding))
                 .count() as u64
         };
@@ -223,13 +267,13 @@ impl Bodies {
     pub(super) fn part_the_pairs_asked_to_be_parted(&mut self, world: &mut ServerWorld) {
         let desk = self.config.joint_desk.clone();
         for pair in desk.take_requests() {
-            if self.couplings.contains_key(&pair) {
+            if let Some(joints) = self.couplings.get(&pair).map(Vec::len) {
                 // (A group on a rail comes off it where it is, as for a hit: the rail is for the group as a whole, on its anchor, and would put the anchor alone at the group's
                 // centre of mass. The two parts are on rails again when they have been quiet for a while.)
                 world.take_group_off_its_rail(pair.0);
                 self.let_go(pair);
                 desk.hold_apart(pair);
-                self.count(|report| report.couplings_parted += 1);
+                self.count(|report| report.couplings_parted += joints as u64);
             }
         }
         if desk.holds_any_apart() {
@@ -259,11 +303,12 @@ impl Bodies {
         }
     }
 
-    /// Tells the joint desk where each coupling is, for the command that parts one (the middle of the first car's end, where the ball is to within a quarter of a metre).
+    /// Tells the joint desk where each joint is, for the command that parts one (the middle of the first car's end, where the ball is to within a quarter of a metre).
     fn tell_the_desk_the_pivots(&self, world: &ServerWorld) {
-        let pivots = self
+        let pivots: Vec<_> = self
             .couplings
             .iter()
+            .flat_map(|(key, joints)| joints.iter().map(move |coupled| (key, coupled)))
             .filter_map(|(key, coupled)| {
                 let ship = world.data().grids().get(key.0)?;
                 let place = ship.pose.local_to_world(WorldPosition::new(
@@ -330,11 +375,23 @@ impl Bodies {
                     pair.relative_velocity,
                     pair.relative_spin,
                 ) || (pair.saved && settings.together_again(&pair.how)));
-            if can_couple && self.make_coupling(settings, frame_key, pair) {
+            // (Ends that hold nothing are not coupled, whatever else lets a pair be: hinges whose lines cross.)
+            let holding = settings.holding(&pair.first_view, &pair.second_view);
+            if can_couple
+                && let Some(holding) = holding
+                && self.make_coupling(
+                    settings,
+                    frame_key,
+                    (pair.first, pair.second),
+                    (pair.first_end, pair.second_end),
+                    holding,
+                )
+            {
                 groups.join(pair.first, pair.second);
                 coupled.insert((pair.first, pair.second));
             }
         }
+        self.couple_further_ends(world, settings, frame_key);
         // The rest are pulled, nearest first, each group by one other at most.
         let mut pulling: Vec<&JointPair> = candidates
             .iter()
@@ -439,20 +496,21 @@ impl Bodies {
 
     /// Lets go the couplings whose ships or ends are gone, and makes the joints again of those whose ships are in another frame than the joint (a group is moved whole).
     fn keep_couplings(&mut self, world: &ServerWorld, settings: &JointSettings) {
-        let states: Vec<(CouplingKey, CouplingState)> = self
+        let states: Vec<(CouplingKey, CouplingId, CouplingState)> = self
             .couplings
             .iter()
-            .map(|(key, coupled)| (*key, self.coupling_state(world, *key, *coupled)))
+            .flat_map(|(key, joints)| joints.iter().map(move |coupled| (*key, *coupled)))
+            .map(|(key, coupled)| (key, coupled.id, self.coupling_state(world, key, coupled)))
             .collect();
-        for (key, state) in states {
+        for (key, id, state) in states {
             match state {
                 CouplingState::Holds => {}
                 CouplingState::Moved(frame_key) => {
-                    if !self.remake_joint(settings, key, frame_key) {
-                        self.let_go(key);
+                    if !self.remake_joint(settings, key, id, frame_key) {
+                        self.let_go_of_joint(key, id);
                     }
                 }
-                CouplingState::Gone => self.let_go(key),
+                CouplingState::Gone => self.let_go_of_joint(key, id),
             }
         }
     }
@@ -462,15 +520,20 @@ impl Bodies {
         &mut self,
         settings: &JointSettings,
         key: CouplingKey,
+        id: CouplingId,
         frame_key: FrameKey,
     ) -> bool {
-        let Some(coupled) = self.couplings.get(&key).copied() else {
+        let Some(coupled) = self.joint(key, id) else {
             return false;
         };
         if !self.join_bodies(settings, frame_key, key, &coupled) {
             return false;
         }
-        if let Some(record) = self.couplings.get_mut(&key) {
+        if let Some(record) = self
+            .couplings
+            .get_mut(&key)
+            .and_then(|joints| joints.iter_mut().find(|record| record.id == id))
+        {
             record.frame = frame_key;
             // (The joint is made again as a ball; if the world says the pair is rigid, it is made rigid again at the turn the bodies have in the new frame, in this tick.)
             record.rigid = false;
@@ -479,11 +542,40 @@ impl Bodies {
         true
     }
 
-    /// Takes a coupling away: the joint if the body world still has it, and the dials and the sleep of a ship that is in no other.
+    /// A joint of a pair, by its number.
+    fn joint(&self, key: CouplingKey, id: CouplingId) -> Option<Coupled> {
+        self.couplings
+            .get(&key)?
+            .iter()
+            .find(|coupled| coupled.id == id)
+            .copied()
+    }
+
+    /// Takes every joint of a pair away.
     fn let_go(&mut self, key: CouplingKey) {
-        let Some(coupled) = self.couplings.remove(&key) else {
+        let ids: Vec<CouplingId> = self
+            .couplings
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .map(|coupled| coupled.id)
+            .collect();
+        for id in ids {
+            self.let_go_of_joint(key, id);
+        }
+    }
+
+    /// Takes one joint away: from the body world if it still has it, and the dials and the sleep of a ship that is in no other. A pair with no joint left is not coupled.
+    fn let_go_of_joint(&mut self, key: CouplingKey, joint: CouplingId) {
+        let Some(coupled) = self.joint(key, joint) else {
             return;
         };
+        if let Some(joints) = self.couplings.get_mut(&key) {
+            joints.retain(|record| record.id != joint);
+            if joints.is_empty() {
+                self.couplings.remove(&key);
+            }
+        }
         // (A frame that is gone took its bodies with it.)
         if let Some(frame) = self.frames.get_mut(&coupled.frame) {
             let _ = frame.bodies.decouple(coupled.id);
@@ -534,18 +626,8 @@ impl Bodies {
         found
     }
 
-    /// For every two ships of a frame that have ends that pull on each other, and are not coupled, the closest pair of ends, in order of ship. Ships that are frozen and pairs of
-    /// which neither can move have none.
-    fn joint_pairs(
-        &self,
-        world: &ServerWorld,
-        settings: &JointSettings,
-        frame_key: FrameKey,
-    ) -> Vec<JointPair> {
-        let mut pairs = Vec::new();
-        let Some(frame) = self.frames.get(&frame_key) else {
-            return pairs;
-        };
+    /// The ships and planets of a frame that have ends to couple, in order of identifier (a pair is named by the lower identifier first, as the world and the joint desk have it).
+    fn end_bearers<'a>(&'a self, world: &'a ServerWorld, frame: &'a Frame) -> Vec<EndBearer<'a>> {
         let mut bearers: Vec<EndBearer> = frame
             .ships
             .iter()
@@ -576,6 +658,22 @@ impl Bodies {
         }));
         // (A pair is named by the lower identifier first, as the world and the joint desk have it.)
         bearers.sort_by_key(|bearer| bearer.id);
+        bearers
+    }
+
+    /// For every two ships of a frame that have ends that pull on each other, and are not coupled, the closest pair of ends, in order of ship. Ships that are frozen and pairs of
+    /// which neither can move have none.
+    fn joint_pairs(
+        &self,
+        world: &ServerWorld,
+        settings: &JointSettings,
+        frame_key: FrameKey,
+    ) -> Vec<JointPair> {
+        let mut pairs = Vec::new();
+        let Some(frame) = self.frames.get(&frame_key) else {
+            return pairs;
+        };
+        let bearers = self.end_bearers(world, frame);
         for (index, first) in bearers.iter().enumerate() {
             let (first_id, first_ship) = (first.id, first.grid);
             for second in &bearers[index + 1..] {
@@ -629,16 +727,8 @@ impl Bodies {
                 ) else {
                     continue;
                 };
-                // (The speed of an end is the centre of mass' and what the ship's turning adds at the end's distance from it, worked out from the centre of mass this plugin
-                // keeps, as for docking: Rapier's own is the one before a ship made this tick has a mass.)
-                let arm = |bearer: &EndBearer, end: BlockFace| {
-                    let at = end.local_centre();
-                    turn(
-                        bearer.grid.pose.rotation_matrix(),
-                        [0, 1, 2].map(|axis| at[axis] - bearer.centre_of_mass[axis]),
-                    )
-                };
-                let (first_arm, second_arm) = (arm(first, first_end), arm(second, second_end));
+                let (first_arm, second_arm) =
+                    (arm_of(first, first_end), arm_of(second, second_end));
                 let (first_velocity, second_velocity) = (
                     velocity_at(&first_state, first_arm),
                     velocity_at(&second_state, second_arm),
@@ -665,32 +755,153 @@ impl Bodies {
         pairs
     }
 
-    /// Couples two ships at their ends: a ball joint at the middle of the two faces, or two pivots on the line through that middle for two hinges or two axles on one line (see
-    /// [`Coupled::holding`]); the faces are at one place to within the coupling distance and the solver pulls the pivots together. Both ships get the extra substeps of the settings and may not sleep. Whether it was made.
+    /// Couples further ends of the ships of a frame that are coupled already (see the module): ends that are in no joint, that are together as a new coupling asks or at one place as a saved pair's are, that hold
+    /// something, and whose pivots fit those the pair has. The nearest first.
+    fn couple_further_ends(
+        &mut self,
+        world: &ServerWorld,
+        settings: &JointSettings,
+        frame_key: FrameKey,
+    ) {
+        for (key, first_end, second_end) in self.further_ends(world, settings, frame_key) {
+            // (Asked again here: a pair of ends taken just now may have used an end of this one, or may not fit with it.)
+            if self.is_in_a_joint(key.0, first_end) || self.is_in_a_joint(key.1, second_end) {
+                continue;
+            }
+            let grids = world.data().grids();
+            let (Some(joints), Some(first), Some(second)) =
+                (self.couplings.get(&key), grids.get(key.0), grids.get(key.1))
+            else {
+                continue;
+            };
+            let from = first.pose.position;
+            let Some(holding) = settings.holding(
+                &BlockFaceView::of(first_end, &first.pose, from),
+                &BlockFaceView::of(second_end, &second.pose, from),
+            ) else {
+                continue;
+            };
+            let pivots: Vec<(QuarterPoint, QuarterPoint)> = joints
+                .iter()
+                .flat_map(|coupled| {
+                    pivots_of(coupled.holding, coupled.first_end, coupled.second_end)
+                })
+                .chain(pivots_of(holding, first_end, second_end))
+                .collect();
+            if pivots_fit_together(&pivots) {
+                self.make_coupling(settings, frame_key, key, (first_end, second_end), holding);
+            }
+        }
+    }
+
+    /// Whether an end of a ship is in a joint already.
+    fn is_in_a_joint(&self, id: GridId, end: BlockFace) -> bool {
+        self.couplings.iter().any(|(&(first, second), joints)| {
+            joints.iter().any(|coupled| {
+                (first == id && coupled.first_end == end)
+                    || (second == id && coupled.second_end == end)
+            })
+        })
+    }
+
+    /// The pairs of ends of coupled ships of a frame that could be coupled as the ships go now, nearest first.
+    fn further_ends(
+        &self,
+        world: &ServerWorld,
+        settings: &JointSettings,
+        frame_key: FrameKey,
+    ) -> Vec<(CouplingKey, BlockFace, BlockFace)> {
+        let Some(frame) = self.frames.get(&frame_key) else {
+            return Vec::new();
+        };
+        if self.couplings.is_empty() {
+            return Vec::new();
+        }
+        let bearers = self.end_bearers(world, frame);
+        let bearer = |id: GridId| {
+            bearers
+                .binary_search_by_key(&id, |bearer| bearer.id)
+                .ok()
+                .map(|index| &bearers[index])
+        };
+        let mut found: Vec<(f64, CouplingKey, BlockFace, BlockFace)> = Vec::new();
+        for &key in self.couplings.keys() {
+            let (Some(first), Some(second)) = (bearer(key.0), bearer(key.1)) else {
+                continue;
+            };
+            if first.kind == BodyKind::Fixed && second.kind == BodyKind::Fixed {
+                continue;
+            }
+            let from = first.grid.pose.position;
+            for first_end in first.ends.values().flatten() {
+                let first_view = BlockFaceView::of(*first_end, &first.grid.pose, from);
+                for second_end in second.ends.values().flatten() {
+                    let second_view = BlockFaceView::of(*second_end, &second.grid.pose, from);
+                    let how = approach(&first_view, &second_view);
+                    // (Neither rule couples ends farther apart than this, and almost every pair of ends is.)
+                    if how.distance > settings.couple_distance
+                        || self.is_in_a_joint(first.id, *first_end)
+                        || self.is_in_a_joint(second.id, *second_end)
+                    {
+                        continue;
+                    }
+                    let (Some(first_state), Some(second_state)) = (
+                        frame.bodies.state(BodyId(first.id.get())),
+                        frame.bodies.state(BodyId(second.id.get())),
+                    ) else {
+                        continue;
+                    };
+                    let first_velocity = velocity_at(&first_state, arm_of(first, *first_end));
+                    let second_velocity = velocity_at(&second_state, arm_of(second, *second_end));
+                    let relative_velocity =
+                        [0, 1, 2].map(|axis| second_velocity[axis] - first_velocity[axis]);
+                    let relative_spin = [0, 1, 2].map(|axis| {
+                        second_state.angular_velocity[axis] - first_state.angular_velocity[axis]
+                    });
+                    if settings.can_couple(
+                        &first_view,
+                        &second_view,
+                        &how,
+                        relative_velocity,
+                        relative_spin,
+                    ) || settings.together_again(&how)
+                    {
+                        found.push((how.distance, key, *first_end, *second_end));
+                    }
+                }
+            }
+        }
+        // (A stable sort: ends at the same distance stay in the order of pair and ends.)
+        found.sort_by(|(near, ..), (far, ..)| near.total_cmp(far));
+        found
+            .into_iter()
+            .map(|(_, key, first_end, second_end)| (key, first_end, second_end))
+            .collect()
+    }
+
+    /// Makes a joint of two ships at two of their ends (see [`pivots_of`]): the faces are at one place to within the coupling distance and the solver pulls the pivots together. Both ships get the extra substeps of
+    /// the settings and may not sleep. Whether it was made.
     fn make_coupling(
         &mut self,
         settings: &JointSettings,
         frame_key: FrameKey,
-        pair: &JointPair,
+        key: CouplingKey,
+        (first_end, second_end): (BlockFace, BlockFace),
+        holding: Holding,
     ) -> bool {
-        // (Ends that hold nothing are not coupled, whatever else lets a pair be: hinges whose lines cross.)
-        let Some(holding) = settings.holding(&pair.first_view, &pair.second_view) else {
-            return false;
-        };
         let coupled = Coupled {
             id: CouplingId(self.next_coupling),
             frame: frame_key,
-            first_end: pair.first_end,
-            second_end: pair.second_end,
+            first_end,
+            second_end,
             holding,
             rigid: false,
         };
-        let key = (pair.first, pair.second);
         if !self.join_bodies(settings, frame_key, key, &coupled) {
             return false;
         }
         self.next_coupling += 1;
-        self.couplings.insert(key, coupled);
+        self.couplings.entry(key).or_default().push(coupled);
         self.count(|report| report.couplings_made += 1);
         true
     }
@@ -707,24 +918,15 @@ impl Bodies {
             return false;
         };
         let (first, second) = (BodyId(key.0.get()), BodyId(key.1.get()));
-        let (first_centre, second_centre) = (
-            coupled.first_end.local_centre(),
-            coupled.second_end.local_centre(),
-        );
-        // (A ball is one pivot at the middle of the two faces. A hinge is two, along the line of each end, paired by the end of it that points the same way in the world: two ball joints
-        // that share two points are a hinge about the line through them.)
-        let pivots: Vec<PivotPair> = match coupled.holding {
-            Holding::Ball => vec![PivotPair {
-                first: first_centre,
-                second: second_centre,
-            }],
-            Holding::Hinge(axes) | Holding::Axle(axes) => [1.0, -1.0]
-                .map(|side| PivotPair {
-                    first: along(first_centre, axes.first, side * HINGE_PIVOT_OFFSET),
-                    second: along(second_centre, axes.second, side * HINGE_PIVOT_OFFSET),
+        let voxels = |point: QuarterPoint| point.map(|part| part as f64 / 4.0);
+        let pivots: Vec<PivotPair> =
+            pivots_of(coupled.holding, coupled.first_end, coupled.second_end)
+                .into_iter()
+                .map(|(first, second)| PivotPair {
+                    first: voxels(first),
+                    second: voxels(second),
                 })
-                .to_vec(),
-        };
+                .collect();
         // (Contacts between the two ships stay on: the owner, 2026-11-09.)
         if frame
             .bodies

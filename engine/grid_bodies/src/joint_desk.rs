@@ -17,7 +17,8 @@ pub type CoupledPair = (GridId, GridId);
 
 #[derive(Debug, Default)]
 struct Desk {
-    pivots: BTreeMap<CoupledPair, (LevelIndex, WorldPosition)>,
+    /// The places of the joints, one or more of a pair.
+    pivots: Vec<(CoupledPair, (LevelIndex, WorldPosition))>,
     requests: BTreeSet<CoupledPair>,
     held_apart: BTreeSet<CoupledPair>,
     locks_wanted: BTreeSet<CoupledPair>,
@@ -40,12 +41,15 @@ impl JointDesk {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Tells where the pivot of each coupling there is now is, the places of the last tick replaced (the plugin does this in every tick).
-    pub fn set_pivots(&self, pivots: BTreeMap<CoupledPair, (LevelIndex, WorldPosition)>) {
-        self.desk().pivots = pivots;
+    /// Tells where the pivot of each joint there is now is, the places of the last tick replaced (the plugin does this in every tick). A pair held by several joints is told once for each.
+    pub fn set_pivots(
+        &self,
+        pivots: impl IntoIterator<Item = (CoupledPair, (LevelIndex, WorldPosition))>,
+    ) {
+        self.desk().pivots = pivots.into_iter().collect();
     }
 
-    /// The couplings in `level` whose pivots are within `reach` voxels of `place`, nearest first (a tie is the pair that is first in order), each with how far its pivot is.
+    /// The pairs in `level` that have a pivot within `reach` voxels of `place`, nearest first (a tie is the pair that is first in order), each once with how far its nearest pivot is.
     pub fn couplings_within(
         &self,
         level: LevelIndex,
@@ -53,20 +57,20 @@ impl JointDesk {
         reach: f64,
     ) -> Vec<(f64, CoupledPair)> {
         let desk = self.desk();
-        let mut near: Vec<(f64, CoupledPair)> = desk
-            .pivots
-            .iter()
-            .filter(|(_, (pivot_level, _))| *pivot_level == level)
-            .map(|(pair, (_, pivot))| {
-                let arm = pivot.relative_to(place);
-                (
-                    arm.iter().map(|part| part * part).sum::<f64>().sqrt(),
-                    *pair,
-                )
-            })
-            .filter(|(distance, _)| *distance <= reach)
+        let mut nearest: BTreeMap<CoupledPair, f64> = BTreeMap::new();
+        for (pair, (pivot_level, pivot)) in &desk.pivots {
+            let arm = pivot.relative_to(place);
+            let distance = arm.iter().map(|part| part * part).sum::<f64>().sqrt();
+            if *pivot_level == level && distance <= reach {
+                let found = nearest.entry(*pair).or_insert(distance);
+                *found = found.min(distance);
+            }
+        }
+        let mut near: Vec<(f64, CoupledPair)> = nearest
+            .into_iter()
+            .map(|(pair, distance)| (distance, pair))
             .collect();
-        // (`pivots` is in order of pair, and the sort is stable.)
+        // (In order of pair, and the sort is stable.)
         near.sort_by(|(near, _), (far, _)| near.total_cmp(far));
         near
     }

@@ -475,6 +475,111 @@ fn a_coupled_pair_that_the_edge_of_a_frame_runs_between_goes_to_another_frame_wh
 }
 
 #[test]
+fn ends_that_are_near_enough_but_do_not_fit_are_not_coupled_as_a_second_joint() {
+    // The first car has two ends 5 voxels apart. The second has two that are 5 along and 1 back from each other, 5.099 apart, and is made turned by atan(1/5) so that both of its ends are within the coupling distance of 0.3 of the first's:
+    // either could be coupled, but the two together would strain the cars against each other for ever.
+    let (mut scene, report) = Scene::reporting();
+    weightless(&mut scene);
+    let stone = common::docking::stone();
+    let mut first: Vec<_> = (0..6).map(|z| ([0, 0, z], stone, PLAIN)).collect();
+    for z in [0, 5] {
+        first.push((
+            [1, 0, z],
+            joint_block(),
+            ball_end_toward(FaceDirection::PositiveX),
+        ));
+    }
+    let mut second: Vec<_> = (0..5).map(|z| ([1, 0, z], stone, PLAIN)).collect();
+    second.extend((0..6).map(|z| ([2, 0, z], stone, PLAIN)));
+    for at in [[0, 0, 0], [1, 0, 5]] {
+        second.push((at, joint_block(), ball_end_toward(FaceDirection::NegativeX)));
+    }
+    make(&mut scene, pose(20.0, 230.0, 20.0), false, first);
+    let angle = -libm::atan(0.2);
+    let turn =
+        Orientation::from_components([0.0, libm::sin(angle / 2.0), 0.0, libm::cos(angle / 2.0)])
+            .unwrap();
+    // (Its first pivot, (0, 0.5, 0.5) in its own voxels, 0.15 voxels east of the first car's first, at (22, 230.5, 20.5).)
+    let at = [
+        22.15 - 0.5 * libm::sin(angle),
+        230.0,
+        20.5 - 0.5 * libm::cos(angle),
+    ];
+    make(
+        &mut scene,
+        GridPose::new(WorldPosition::new(BrickCoordinate::ORIGIN, at), turn),
+        false,
+        second,
+    );
+    let gaps = [
+        ([2.0, 0.5, 0.5], [0.0, 0.5, 0.5]),
+        ([2.0, 0.5, 5.5], [1.0, 0.5, 5.5]),
+    ]
+    .map(|(on_the_first, on_the_second)| {
+        pivot_gap(
+            &scene,
+            (ship_id(0), on_the_first),
+            (ship_id(1), on_the_second),
+        )
+    });
+    assert!(
+        gaps.iter().all(|gap| *gap < 0.3),
+        "both are near enough to be coupled: {gaps:?}"
+    );
+    scene.ticks(40);
+    assert_eq!((report().couplings, report().couplings_made), (1, 1));
+}
+
+#[test]
+fn a_pair_held_by_two_joints_goes_to_another_frame_with_both() {
+    // Two cars two voxels wide, each with two ends side by side that face the other's, and the pair of them put over the edge of its frame as above.
+    let (mut scene, report) = Scene::reporting();
+    weightless(&mut scene);
+    let car = |ends_at: i128, look: FaceDirection| {
+        (0..4)
+            .flat_map(|x| {
+                (0..2).map(move |z| {
+                    if x == ends_at {
+                        ([x, 0, z], joint_block(), ball_end_toward(look))
+                    } else {
+                        ([x, 0, z], common::docking::stone(), PLAIN)
+                    }
+                })
+            })
+            .collect()
+    };
+    make(
+        &mut scene,
+        pose(100.0, 1000.0, 20.0),
+        false,
+        car(3, FaceDirection::PositiveX),
+    );
+    make(
+        &mut scene,
+        pose(107.0, 1000.0, 20.0),
+        false,
+        car(0, FaceDirection::NegativeX),
+    );
+    until_coupled(&mut scene, &report, 400);
+    scene.ticks(20);
+    assert_eq!((report().couplings, report().couplings_made), (2, 2));
+    let moved_before = report().couplings_moved;
+    let east_now = world_of(&scene, ship_id(0), [0.0; 3])[0];
+    move_cars(&mut scene, [ship_id(0), ship_id(1)], 32_125.0 - east_now);
+    scene.ticks(40);
+    assert_eq!((report().couplings, report().couplings_made), (2, 2));
+    assert_eq!(report().couplings_moved, moved_before + 2, "both joints");
+    for row in [0.5, 1.5] {
+        let gap = pivot_gap(
+            &scene,
+            (ship_id(0), [4.0, 0.5, row]),
+            (ship_id(1), [0.0, 0.5, row]),
+        );
+        assert!(gap < 0.005, "{gap} m");
+    }
+}
+
+#[test]
 fn a_group_goes_to_the_frame_its_cars_are_both_put_in_even_when_one_of_them_is_near_another_frame_and_the_other_is_not()
  {
     // As above, with a second held ship 16 kilometres on, which has a frame of its own: the west car of the pair, put in the frame of the place it is in, would be near that
@@ -586,9 +691,9 @@ fn a_chain_of_three_cars_is_two_couplings_and_cars_that_do_not_face_are_not_coup
 }
 
 #[test]
-fn two_cars_with_two_pairs_of_ends_between_them_are_coupled_at_one_pair() {
-    // The first car has a joint end on its east and one on its north; the second has two that face them, side by side: each pair is close. One ball is made between two cars
-    // for now (a second ball on the same two cars is for the integer rule of the decision file), at the closest pair.
+fn two_cars_with_two_pairs_of_ends_that_fit_are_coupled_at_both() {
+    // The first car has two joint ends on its east, side by side, and the second two that face them, as far apart: the two balls fit (the integer rule of the decision file), and both are made.
+    // (Pairs that do not fit: `joints_two_pairs_on_rails.rs`.)
     let (mut scene, report) = Scene::reporting();
     weightless(&mut scene);
     let mut first = stones(0, 3);
@@ -623,8 +728,16 @@ fn two_cars_with_two_pairs_of_ends_between_them_are_coupled_at_one_pair() {
     make(&mut scene, pose(27.0, 230.0, 20.4), false, second);
     until_coupled(&mut scene, &report, 600);
     scene.ticks(100);
-    assert_eq!(report().couplings, 1);
-    assert_eq!(report().couplings_made, 1);
+    assert_eq!(report().couplings, 2);
+    assert_eq!(report().couplings_made, 2);
+    for row in [0.5, 1.5] {
+        let gap = pivot_gap(
+            &scene,
+            (ship_id(0), [4.0, 0.5, row]),
+            (ship_id(1), [0.0, 0.5, row]),
+        );
+        assert!(gap < 0.01, "the pivots of the row at {row} are {gap} apart");
+    }
 }
 
 #[test]

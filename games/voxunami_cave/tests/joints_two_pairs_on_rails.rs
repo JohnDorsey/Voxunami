@@ -1,6 +1,5 @@
-//! Two cars with two pairs of joint ends between them, one or both riding a rail (step 4c-5-4b of `docs/decisions/joints-and-cars.md`). `joint_coupling.rs` has the free case: **the
-//! two cars are coupled at one pair, the closest, and nothing is made of the other** (several balls on one pair of cars are for the integer rule of the decision file, which is not
-//! built). Over the rails the pairs of ends are found by `rail_joints.rs`, which asks for the closest pair of ends of two ships and not for every pair, and the coupling is the bodies'
+//! Two cars with two pairs of joint ends between them, one or both riding a rail (step 4c-5-4b of `docs/decisions/joints-and-cars.md`): **pairs that do not fit (the ends of one car farther apart than those of the
+//! other) couple at one, the closest; pairs that fit couple at both** (the integer rule of the decision file; `joint_coupling.rs` has the free case). Over the rails the pairs of ends are found by `rail_joints.rs`, which asks for the closest pair of ends of two ships and not for every pair, and the coupling is the bodies'
 //! in the tick after both are taken off their rails; this is the same scene as the free one with the cars riding rails in the same ways as in `joints_on_rails.rs`.
 
 mod common;
@@ -254,20 +253,18 @@ fn two_cars_with_two_pairs_of_ends_between_them_are_coupled_at_the_nearer_pair_a
 }
 
 #[test]
-fn two_cars_with_two_pairs_of_ends_alike_are_coupled_at_one_of_them_and_only_one_whether_they_ride_rails_or_are_free()
- {
-    // (A tie: which pair is decided by the order of the ends, and a test cannot say which, but it is one, and the same ones come together: the two cars do not strain at the other.)
+fn two_cars_with_two_pairs_of_ends_alike_are_coupled_at_both_whether_they_ride_rails_or_are_free() {
     for riding in [Riding::Neither, Riding::First, Riding::Both] {
         let run = run(riding, 1, OFFSET_FOR_THE_FIRST_PAIR);
         assert_eq!(
             (run.couplings, run.couplings_made),
-            (1, 1),
-            "{riding:?}: one coupling"
+            (2, 2),
+            "{riding:?}: both pairs"
         );
         let [first, second] = run.gaps_at_the_end;
         assert!(
-            first.min(second) < 1.0e-3,
-            "{riding:?}: one of the pairs is together: {first:e} and {second:e}"
+            first.max(second) < 1.0e-3,
+            "{riding:?}: both pairs are together: {first:e} and {second:e}"
         );
     }
 }

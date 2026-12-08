@@ -1,6 +1,6 @@
 //! Two joint ends of one group that face each other, near, while the group rides a rail or is free (step 4c-5-4b of `docs/decisions/joints-and-cars.md`). **Two ships of one group are not
-//! a pair for a pull or a coupling** (`couplings.rs`: "two ships of one group are not coupled again, a loop is for later"; `rail_joints.rs` and `rail_ports.rs`: `are_of_one_group`), so
-//! such ends must be left alone: no force on the group, no second coupling, and a group on a rail stays on its rail, exactly. Without that rule the ends would pull on each other
+//! a pair for a pull, and only two that are coupled to each other get a further joint** (`couplings.rs`, "several joints"; a loop through a third ship is for later; `rail_joints.rs` and `rail_ports.rs`:
+//! `are_of_one_group`): such ends are not drawn together, no loop is made, and a group on a rail stays on its rail, exactly. Without that rule the ends would pull on each other
 //! (the pull is sized for two ships, and one group's would be a force on its own rail), and a coupling of a group to itself would be a loop.
 //!
 //! The group is two cars or three, coupled by balls as a chain's are. The first has an arm over the others (two stones up, then along) that ends in a joint end facing the last, **in
@@ -104,6 +104,16 @@ fn the_ends_apart(scene: &Scene, ships: &[GridId], cars: usize, arm_z: i128) -> 
     length([0, 1, 2].map(|axis| arm[axis] - other[axis]))
 }
 
+/// The joints there should be: the balls between the cars, and for the one case where the ends that face each other are of two cars that are coupled, and touch (and fit: the cars lie as they were made), a second ball
+/// between those two.
+fn joints_there_should_be(cars: usize, arm_z: i128) -> u64 {
+    if (cars, arm_z) == (2, 2) {
+        2
+    } else {
+        cars as u64 - 1
+    }
+}
+
 /// What a run of the group for 100 ticks gave.
 struct Run {
     /// The most the ends' distance was from what it was at the start, in voxels.
@@ -158,8 +168,11 @@ fn two_ends_of_a_group_that_face_each_other_are_left_alone_by_a_group_on_a_rail_
         let run = run(cars, arm_z, true);
         assert_eq!(
             (run.couplings, run.couplings_made),
-            (cars as u64 - 1, cars as u64 - 1),
-            "{cars} cars, arm at {arm_z}: the balls between the cars, and no coupling of the group to itself"
+            (
+                joints_there_should_be(cars, arm_z),
+                joints_there_should_be(cars, arm_z)
+            ),
+            "{cars} cars, arm at {arm_z}: no loop, and a further joint only where two coupled cars touch"
         );
         assert_eq!(
             run.rail_changed_at, None,
@@ -187,8 +200,11 @@ fn two_ends_of_a_free_group_that_face_each_other_are_not_pulled_together_or_coup
         let run = run(cars, arm_z, false);
         assert_eq!(
             (run.couplings, run.couplings_made),
-            (cars as u64 - 1, cars as u64 - 1),
-            "{cars} cars, arm at {arm_z}: the balls between the cars, and no coupling of the group to itself"
+            (
+                joints_there_should_be(cars, arm_z),
+                joints_there_should_be(cars, arm_z)
+            ),
+            "{cars} cars, arm at {arm_z}: no loop, and a further joint only where two coupled cars touch"
         );
         assert!(
             run.most_moved < 1.0e-3,

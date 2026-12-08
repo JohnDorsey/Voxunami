@@ -58,7 +58,7 @@ This file records the talk that came before any code; the measurements behind th
   - *The pivot is the middle of the end's face* (a quarter of a metre beyond the bar's tip), so two coupled ends have their tips half a metre apart, as this file says the ball is drawn.
   - *Coupled cars keep 4 extra substeps and may not sleep* (set when coupled, undone when the car is in no coupling): a coupled pair given 5 cm/s kept going for ten seconds; without the switch it went to sleep after half a second (since 2026-11-11 no body sleeps unless it touches something, so in space the switch is not what keeps them awake, and on the ground it still is: item 7)
     and stopped dead, 2 cm in ten seconds.
-  - *One ball for two cars, in one frame:* the closest pair of ends of two cars makes the coupling and the other ends of the same two cars are left (the integer rule is for later); a coupling is let go when either car or end is gone, and
+  - *Two cars in one frame:* the closest pair of ends of two cars couples them (further pairs of ends of the same two cars: "Several joints between two cars", below); a coupling is let go when either car or end is gone, and
     otherwise not (a joint never breaks).
   - *A group is always in one frame (step 4a, built the same day).* A car leaves its frame at 32 km from the frame's origin and its joint died with its body; one car of a pair crosses first (by my arithmetic, not measured: about one crossing in a hundred for a pair four metres
     long at 6 km/s, a tick being 300 m of flight; more for a long train). Now the cars coupled to one that leaves leave with it and are put in a frame together (a car goes to its coupled partner's frame if it is near enough), and the joint is made again in the
@@ -137,7 +137,7 @@ This file records the talk that came before any code; the measurements behind th
 - **Planned, not built: the owner will set the kind of joint per ship with commands.** The options named (2026-11-09): impulse joints for everything (the first, above); a multibody with impulse joints for
   the loops; a multibody with an MLCP solver for the loops. This is why the physics layer is given a **coupling = two cars and a list of pivot pairs**, never one joint per block: the choice of solver is
   inside that one box, and nothing outside it (the blocks, the coupling logic, the commands) may know which kind it is.
-- The **integer consistency rule** applies when a second joint couples the same two cars: the squared distance between the pivots must be equal in both cars' grids, in half-voxel integers
+- The **integer consistency rule** (built 2026-12-07: "Several joints between two cars", below) applies when a second joint couples the same two cars: the squared distance between the pivots must be equal in both cars' grids, in half-voxel integers
   (and, from four joints, the handedness). Without it the cars are permanently strained by the mismatch (measured: 1.44 times it). It does not apply to the closing link of a loop of
   three or more cars; that depends on the pose.
 - Future, not scheduled: several couplings per pair reduced to one equivalent constraint (two on a line are a hinge, three not on a line are rigid), then a direct solver for loops
@@ -434,5 +434,14 @@ the ground and came back, perhaps spinning more slowly. Both reproduced, and one
   the impact, by up to 0.19, as the frame of the group is moved by sums that round differently at different speeds. Open, with an ignored test (`group_on_a_rail.rs`).
 - **Seen on the way:** the planet hit (`group_hit_beside_a_planet_on_a_rail.rs`) misses its bound at 45 of 80 starting distances; it passes by luck of its distance. Not fixed.
 - **Not a break of determinism:** nothing in the simulation reads a clock (searched), so a stall cannot change what happens; the lost spin was the solver's runaway, the same on every machine.
-- **Still open:** a second joint between the same two bodies is not made (a rod with an axle at each end held to the ground by both: the second never couples; "One ball for two cars, in one frame" under "Coupling, lock, unlock"
-  is why). Confirmed: with the far end on another anchored ship, both couple.
+- **The third thing seen there**, a rod that could not be held to the ground by an axle at each end, was the rule of one joint for two cars: see below.
+
+## Several joints between two cars (built 2026-12-07)
+The owner could not hold a rod to the ground with an axle at each end, and asked for it. **Two ships may be held by any number of joints** (`plugin/couplings.rs`).
+- **The first** is made as before (the closest pair of ends that can be coupled). **A further one** is made when two ends that are in no joint are within the coupling distance, in line and slow enough (or within a centimetre, as for a saved
+  pair), hold something, and **fit**: the pivots of the one ship are those of the other turned and moved, not mirrored (`joints.rs`, `pivots_fit_together`). This is the integer rule above, taken over every pivot, the two of a hinge or an axle
+  included, so in quarter voxels. Ends that do not fit are left, however near.
+- **Nothing pulls further ends together** (mine): the two ships are one group, and groups are pulled, not their parts. A rod on one axle is already in line with the other support; a rod hanging on one ball must be brought to its other end.
+- **The pair is the unit** (mine): decouple parts every joint of the two (as unlock cuts every locked pair), immobilize and mobilize act on all, a lock is made at whichever joint is in line. A joint whose end is dug out goes alone.
+- **The save is as it was** (pairs of ships): after a load the first joint is made again and the others in the same tick.
+- **A loop through a third ship is still not made.**
