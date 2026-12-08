@@ -9,6 +9,7 @@
 
 pub mod client_commands;
 pub mod client_plugin;
+mod clipboard;
 mod coarse_overrides;
 #[cfg(test)]
 mod coarse_view_tests;
@@ -26,11 +27,13 @@ mod orthographic_cut;
 pub mod package;
 mod package_data;
 mod packs;
+mod permission_files;
 #[cfg(test)]
 mod planet_view_tests;
 mod player_identity;
 pub mod prepare;
 pub mod screen;
+mod script_colors;
 pub mod serve;
 pub mod session;
 pub mod shader_pack_settings;

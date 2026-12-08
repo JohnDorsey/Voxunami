@@ -1,6 +1,7 @@
 //! What the plugin host does, checked through a real server and the pretend game of
 //! `world_storage::test_support`.
 
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,12 +10,13 @@ use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use entities::{ComponentBag, EntityKindSpec, ItemSpec};
 use namespaced_id::NamespacedId;
 use plugin_host::{
-    Argument, CASCADE_LIMIT, CommandSpec, EntityDespawned, EntitySpawned, Event, HandlerSpec,
-    Phase, PlayerJoined, PlayerLeft, Plugin, PluginHost, Registrar, RegistrationError, SaveScope,
-    ShipParked, SystemSpec, Verdict,
+    Argument, CASCADE_LIMIT, CommandClass, CommandSpec, CommandValue, DefaultAccess,
+    EntityDespawned, EntitySpawned, Event, HandlerSpec, ListKeeper, Ops, Phase, PlayerJoined,
+    PlayerLeft, Plugin, PluginHost, Registrar, RegistrationError, Roots, SETUP_CODE_WAIT_TICKS,
+    SaveScope, ShipParked, SystemSpec, Verdict,
 };
-use protocol::{ClientMessage, EntityId, Message, ServerMessage};
-use server::test_support::log_in;
+use protocol::{ClientMessage, EntityId, Message, PlayerKey, ServerMessage};
+use server::test_support::{log_in, test_identity};
 use server::{GameLogic, GridView, Server, ServerConfig};
 use transport::Connection;
 use transport::loopback::{LoopbackConnection, loopback_listener};
@@ -216,12 +218,37 @@ fn game() -> Game {
 fn build(
     make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
 ) -> Result<Rig, RegistrationError> {
+    build_with_roots(make, Roots::nobody())
+}
+
+fn build_with_roots(
+    make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
+    roots: Roots,
+) -> Result<Rig, RegistrationError> {
+    build_in(sample_world(&game()), make, roots)
+}
+
+fn build_in(
+    world: world_storage::WorldData,
+    make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
+    roots: Roots,
+) -> Result<Rig, RegistrationError> {
+    build_with_lists(world, make, roots, Ops::none())
+}
+
+fn build_with_lists(
+    world: world_storage::WorldData,
+    make: impl FnOnce(ChannelIndex, ChannelIndex) -> Vec<Box<dyn Plugin>>,
+    roots: Roots,
+    ops: Ops,
+) -> Result<Rig, RegistrationError> {
     let game = game();
-    let world = sample_world(&game);
     let layout = world.main().overrides.layout().clone();
     let block = layout.channel_index(&id("core:block")).unwrap();
     let temperature = layout.channel_index(&id("core:temperature")).unwrap();
-    let host = PluginHost::new(make(block, temperature), &world)?;
+    let host = PluginHost::new(make(block, temperature), &world)?
+        .with_roots(roots)
+        .with_ops(ops);
     let (malformed, declared, checked) = (
         host.malformed_messages_counter(),
         host.declared_messages(),
@@ -260,6 +287,12 @@ impl Rig {
             self.joined,
         );
         client
+    }
+
+    /// The sections a save of the world would hold.
+    fn save_sections(&mut self) -> Vec<Section> {
+        self.server.save(&game().registries()).unwrap();
+        self.server.world().opaque_sections().to_vec()
     }
 
     fn voxel(&mut self, channel: ChannelIndex, x: i128) -> u32 {
@@ -472,7 +505,10 @@ fn plugins_that_cannot_be_registered_are_refused_with_the_reason() {
         Some(RegistrationError::DuplicateMessage(id("test:kind")))
     );
     let command = |registrar: &mut Registrar<'_>| {
-        registrar.command(CommandSpec::new("go", "goes"), |_, _, _| {});
+        registrar.command(
+            CommandSpec::new("go", "goes").class(CommandClass::Change),
+            |_, _, _| {},
+        );
     };
     assert_eq!(
         registration_error(vec![plugin("test:a", command), plugin("test:b", command)]),
@@ -969,6 +1005,7 @@ fn a_command_gets_its_arguments_and_an_unknown_one_is_answered_with_the_usages()
             let log = Arc::clone(&log);
             registrar.command(
                 CommandSpec::new("tp", "teleports")
+                    .class(CommandClass::Change)
                     .argument(Argument::number("x"))
                     .argument(Argument::number("y"))
                     .argument(Argument::number("z")),
@@ -985,7 +1022,10 @@ fn a_command_gets_its_arguments_and_an_unknown_one_is_answered_with_the_usages()
                     context.reply(client, "teleported");
                 },
             );
-            registrar.command(CommandSpec::new("fly", "flies"), |_, _, _| {});
+            registrar.command(
+                CommandSpec::new("fly", "flies").class(CommandClass::Change),
+                |_, _, _| {},
+            );
         })]
     })
     .unwrap();
@@ -1001,9 +1041,9 @@ fn a_command_gets_its_arguments_and_an_unknown_one_is_answered_with_the_usages()
         client.replies(),
         [
             "teleported",
-            "unknown command; try /fly, /help [COMMAND], /tp X Y Z",
-            "unknown command; try /fly, /help [COMMAND], /tp X Y Z",
-            "unknown command; try /fly, /help [COMMAND], /tp X Y Z",
+            "unknown command; try /fly, /help [COMMAND], /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
+            "unknown command; try /fly, /help [COMMAND], /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
+            "unknown command; try /fly, /help [COMMAND], /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /tp X Y Z",
         ]
     );
 }
@@ -1274,6 +1314,7 @@ fn plugin_with_commands() -> Box<dyn Plugin> {
     plugin("test:p", |registrar| {
         registrar.command(
             CommandSpec::new("give", "gives a block to a player")
+                .class(CommandClass::Change)
                 .argument(Argument::identifier("block"))
                 .argument(Argument::integer("count").optional()),
             |context, client, arguments| {
@@ -1289,7 +1330,9 @@ fn plugin_with_commands() -> Box<dyn Plugin> {
             },
         );
         registrar.command(
-            CommandSpec::new("say", "says words").argument(Argument::rest("words")),
+            CommandSpec::new("say", "says words")
+                .class(CommandClass::Change)
+                .argument(Argument::rest("words")),
             |context, client, arguments| {
                 context.reply(client, &arguments.rest(0).join("+"));
             },
@@ -1356,6 +1399,8 @@ fn help_lists_every_command_or_explains_one() {
             "/give BLOCK [COUNT]: gives a block to a player",
             "/help [COMMAND]: lists the commands; /help NAME says what one does",
             "/say WORDS...: says words",
+            "/shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls: says who may call and change the functions scripts share, and calls one",
+            "/shared_variable grant|revoke|list|rules|why: says who may use the variables scripts share",
             "/say WORDS...: says words",
             "/give BLOCK [COUNT]: gives a block to a player",
             "there is no command nothing; /help lists them",
@@ -1364,10 +1409,309 @@ fn help_lists_every_command_or_explains_one() {
     );
 }
 
+/// A command with subcommands, two deep: `/zone` alone, `list`, `go NAME`, and `mark` with `add N` and `remove N`.
+fn plugin_with_a_tree() -> Box<dyn Plugin> {
+    plugin("test:p", |registrar| {
+        registrar.command(
+            CommandSpec::new("zone", "works with zones")
+                .class(CommandClass::Read)
+                .runs_alone()
+                .subcommand(CommandSpec::new("list", "lists the zones"))
+                .subcommand(
+                    CommandSpec::new("go", "goes to a zone")
+                        .class(CommandClass::Change)
+                        .argument(Argument::word("name")),
+                )
+                .subcommand(
+                    CommandSpec::new("mark", "marks zones")
+                        .class(CommandClass::Change)
+                        .subcommand(
+                            CommandSpec::new("add", "marks a zone")
+                                .argument(Argument::integer("n")),
+                        )
+                        .subcommand(
+                            CommandSpec::new("remove", "unmarks a zone")
+                                .class(CommandClass::Permission)
+                                .argument(Argument::integer("n")),
+                        ),
+                ),
+            |context, client, arguments| {
+                let which = arguments.subcommand().join(" ");
+                let text = match arguments.subcommand() {
+                    ["go"] => format!("{which} {}", arguments.word(0)),
+                    ["mark", _] => format!("{which} {}", arguments.integer(0)),
+                    _ => format!("[{which}]"),
+                };
+                context.reply(client, &text);
+            },
+        );
+    })
+}
+
+const ZONE_USAGE: &str =
+    "usage: /zone, /zone list, /zone go NAME, /zone mark add N, /zone mark remove N";
+
+#[test]
+fn a_command_goes_down_its_subcommands_and_its_arguments_are_those_of_the_one_it_ends_at() {
+    let mut rig = build(|_, _| vec![plugin_with_a_tree()]).unwrap();
+    assert_eq!(
+        replies_to(
+            &mut rig,
+            &[
+                "/zone",
+                "/zone list",
+                "/zone go moon",
+                "/zone mark add 5",
+                "/zone mark remove -2",
+            ]
+        ),
+        ["[]", "[list]", "go moon", "mark add 5", "mark remove -2"]
+    );
+}
+
+#[test]
+fn a_word_that_is_no_subcommand_and_a_node_that_is_not_finished_are_answered_with_the_usage_of_the_node_got_to()
+ {
+    let mut rig = build(|_, _| vec![plugin_with_a_tree()]).unwrap();
+    let mark = "usage: /zone mark add N, /zone mark remove N";
+    assert_eq!(
+        replies_to(
+            &mut rig,
+            &[
+                "/zone fly",
+                "/zone go",
+                "/zone go a b",
+                "/zone list now",
+                "/zone mark",
+                "/zone mark add",
+                "/zone mark fly 1",
+                "/zone mark add x",
+                "/zone mark remove 1.5",
+            ]
+        ),
+        [
+            ZONE_USAGE,
+            "usage: /zone go NAME",
+            "usage: /zone go NAME",
+            "usage: /zone list",
+            mark,
+            "usage: /zone mark add N",
+            mark,
+            "usage: /zone mark add N; N must be a whole number",
+            "usage: /zone mark remove N; N must be a whole number",
+        ]
+    );
+}
+
+#[test]
+fn a_command_that_has_subcommands_and_does_not_run_alone_answers_a_bare_call_with_its_usage() {
+    let mut rig = build(|_, _| {
+        vec![plugin("test:p", |registrar| {
+            registrar.command(
+                CommandSpec::new("pen", "works with pens")
+                    .class(CommandClass::Change)
+                    .subcommand(CommandSpec::new("up", "lifts it"))
+                    .subcommand(CommandSpec::new("down", "lowers it")),
+                |context, client, arguments| {
+                    context.reply(client, &format!("{:?}", arguments.subcommand()));
+                },
+            );
+        })]
+    })
+    .unwrap();
+    assert_eq!(
+        replies_to(&mut rig, &["/pen", "/pen up", "/pen sideways", "/nonsense"]),
+        [
+            "usage: /pen up, /pen down",
+            "[\"up\"]",
+            "usage: /pen up, /pen down",
+            "unknown command; try /help [COMMAND], /pen up|down, /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why",
+        ]
+    );
+}
+
+#[test]
+fn help_comes_from_the_tree_for_a_command_a_subcommand_and_one_below_it() {
+    let mut rig = build(|_, _| vec![plugin_with_a_tree()]).unwrap();
+    let help = "/help [COMMAND]: lists the commands; /help NAME says what one does";
+    let zone = [
+        "/zone [list|go|mark]: works with zones",
+        "/zone list: lists the zones",
+        "/zone go NAME: goes to a zone",
+        "/zone mark add|remove: marks zones",
+        "/zone mark add N: marks a zone",
+        "/zone mark remove N: unmarks a zone",
+    ];
+    // every command in a line of its own
+    let functions = "/shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls: says who may call and change the functions scripts share, and calls one";
+    let shared = "/shared_variable grant|revoke|list|rules|why: says who may use the variables scripts share";
+    assert_eq!(
+        replies_to(&mut rig, &["/help"]),
+        [help, functions, shared, zone[0]]
+    );
+    // one command: a line for it and one for each subcommand below it
+    assert_eq!(replies_to(&mut rig, &["/help zone"]), zone);
+    assert_eq!(replies_to(&mut rig, &["/help zone mark"]), zone[3..]);
+    assert_eq!(replies_to(&mut rig, &["/help zone mark add"]), [zone[4]]);
+    assert_eq!(replies_to(&mut rig, &["/help zone go"]), [zone[2]]);
+    assert_eq!(
+        replies_to(&mut rig, &["/help zone nothing", "/nonsense"]),
+        [
+            help,
+            "unknown command; try /help [COMMAND], /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /zone [list|go|mark]",
+        ]
+    );
+}
+
+#[test]
+fn every_command_and_subcommand_has_an_id_in_its_pack_and_a_class_that_a_subcommand_may_take_from_above()
+ {
+    let host = PluginHost::new(vec![plugin_with_a_tree()], &sample_world(&game())).unwrap();
+    let nodes: Vec<(String, Option<CommandClass>, bool)> = host
+        .command_nodes()
+        .iter()
+        .map(|node| (node.id.to_string(), node.class, node.runs))
+        .collect();
+    let read = Some(CommandClass::Read);
+    let change = Some(CommandClass::Change);
+    let permission = Some(CommandClass::Permission);
+    assert_eq!(
+        nodes,
+        [
+            ("engine:help".to_owned(), read, true),
+            // `/perm`, the host's own too: all of it is about permissions
+            ("engine:perm".to_owned(), permission, true),
+            ("engine:perm.become_root".to_owned(), permission, true),
+            ("engine:perm.group".to_owned(), permission, false),
+            ("engine:perm.group.add".to_owned(), permission, true),
+            ("engine:perm.group.remove".to_owned(), permission, true),
+            ("engine:perm.group.members".to_owned(), read, true),
+            ("engine:perm.group.list".to_owned(), read, true),
+            ("engine:perm.group.create".to_owned(), permission, true),
+            ("engine:perm.group.delete".to_owned(), permission, true),
+            ("engine:perm.group.manage".to_owned(), permission, true),
+            ("engine:perm.group.unmanage".to_owned(), permission, true),
+            ("engine:perm.grant".to_owned(), permission, true),
+            ("engine:perm.deny".to_owned(), permission, true),
+            ("engine:perm.revoke".to_owned(), permission, true),
+            ("engine:perm.ban".to_owned(), permission, true),
+            ("engine:perm.unban".to_owned(), permission, true),
+            // the questions only read
+            ("engine:perm.why".to_owned(), read, true),
+            ("engine:perm.what".to_owned(), read, true),
+            ("engine:perm.who".to_owned(), read, true),
+            ("engine:perm.rules".to_owned(), read, true),
+            ("engine:perm.log".to_owned(), read, true),
+            // `/shared_function` and `/shared_variable`, the host's own too: they read, and their changes of grants are about
+            // permissions; `call` makes something happen, as code does
+            ("engine:shared_function".to_owned(), read, false),
+            (
+                "engine:shared_function.call".to_owned(),
+                Some(CommandClass::Automation),
+                true,
+            ),
+            ("engine:shared_function.grant".to_owned(), permission, true),
+            ("engine:shared_function.revoke".to_owned(), permission, true),
+            ("engine:shared_function.mark".to_owned(), permission, true),
+            ("engine:shared_function.unmark".to_owned(), permission, true),
+            ("engine:shared_function.lend".to_owned(), permission, true),
+            (
+                "engine:shared_function.take_back".to_owned(),
+                permission,
+                true,
+            ),
+            ("engine:shared_function.list".to_owned(), read, true),
+            ("engine:shared_function.rules".to_owned(), read, true),
+            ("engine:shared_function.why".to_owned(), read, true),
+            ("engine:shared_function.calls".to_owned(), read, true),
+            ("engine:shared_variable".to_owned(), read, false),
+            ("engine:shared_variable.grant".to_owned(), permission, true),
+            ("engine:shared_variable.revoke".to_owned(), permission, true),
+            ("engine:shared_variable.list".to_owned(), read, true),
+            ("engine:shared_variable.rules".to_owned(), read, true),
+            ("engine:shared_variable.why".to_owned(), read, true),
+            //`/zone` runs alone and reads; `list` takes that; `go` and `mark` change; `add` takes that and `remove` grants
+            ("test:zone".to_owned(), read, true),
+            ("test:zone.list".to_owned(), read, true),
+            ("test:zone.go".to_owned(), change, true),
+            ("test:zone.mark".to_owned(), change, false),
+            ("test:zone.mark.add".to_owned(), change, true),
+            ("test:zone.mark.remove".to_owned(), permission, true),
+            // running code, observing other players from it and creating shared variables are permissions that no
+            // command carries
+            (
+                "engine:script.run".to_owned(),
+                Some(CommandClass::Automation),
+                true
+            ),
+            ("engine:script.observe_other_players".to_owned(), read, true),
+            (
+                "engine:script.create_shared_variables".to_owned(),
+                Some(CommandClass::Automation),
+                true
+            ),
+            (
+                "engine:script.create_shared_functions".to_owned(),
+                Some(CommandClass::Automation),
+                true
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_command_the_server_runs_with_no_class_stops_the_host_from_starting_and_names_it() {
+    let no_class = |registrar: &mut Registrar<'_>| {
+        registrar.command(CommandSpec::new("loose", "has none"), |_, _, _| {});
+    };
+    assert_eq!(
+        registration_error(vec![plugin("test:a", no_class)]),
+        Some(RegistrationError::CommandWithoutClass(
+            "test:loose".to_owned()
+        ))
+    );
+    // a subcommand that no class reaches is named by its whole id
+    let one_child_without = |registrar: &mut Registrar<'_>| {
+        registrar.command(
+            CommandSpec::new("tree", "has a branch")
+                .subcommand(CommandSpec::new("left", "").class(CommandClass::Read))
+                .subcommand(CommandSpec::new("right", "")),
+            |_, _, _| {},
+        );
+    };
+    assert_eq!(
+        registration_error(vec![plugin("test:a", one_child_without)]),
+        Some(RegistrationError::CommandWithoutClass(
+            "test:tree.right".to_owned()
+        ))
+    );
+    // a command with subcommands that does not run alone needs no class of its own when each below it has one
+    let classed_below = |registrar: &mut Registrar<'_>| {
+        registrar.command(
+            CommandSpec::new("tree", "has a branch")
+                .subcommand(CommandSpec::new("left", "").class(CommandClass::Read))
+                .subcommand(CommandSpec::new("right", "").class(CommandClass::Change)),
+            |_, _, _| {},
+        );
+    };
+    assert_eq!(
+        registration_error(vec![plugin("test:a", classed_below)]),
+        None
+    );
+    // the window's commands, typed with a dot, are not asked of the server's permissions
+    let window = |registrar: &mut Registrar<'_>| {
+        registrar.command(CommandSpec::new("look", "").with_prefix('.'), |_, _, _| {});
+    };
+    assert_eq!(registration_error(vec![plugin("test:a", window)]), None);
+}
+
 #[test]
 fn help_belongs_to_the_host_and_a_game_without_commands_has_none() {
     let help = |registrar: &mut Registrar<'_>| {
-        registrar.command(CommandSpec::new("help", "my own"), |_, _, _| {});
+        registrar.command(
+            CommandSpec::new("help", "my own").class(CommandClass::Change),
+            |_, _, _| {},
+        );
     };
     assert_eq!(
         registration_error(vec![plugin("test:a", help)]),
@@ -1378,6 +1722,283 @@ fn help_belongs_to_the_host_and_a_game_without_commands_has_none() {
         replies_to(&mut rig, &["/help"]),
         ["this game has no commands"]
     );
+}
+
+// ---------------------------------------------------------------- holes in a command line (scripting spec 4)
+
+/// Commands that give values, so that holes have something to be worth, and write down which ran.
+fn plugin_with_values(log: &Log) -> Box<dyn Plugin> {
+    let log = Arc::clone(log);
+    plugin("test:values", move |registrar| {
+        let gives = |name: &'static str, value: CommandValue| {
+            let log = Arc::clone(&log);
+            (
+                CommandSpec::new(name, "gives a value").class(CommandClass::Change),
+                move |context: &mut plugin_host::Context<'_>,
+                      _: protocol::ClientId,
+                      _: &plugin_host::Arguments<'_>| {
+                    note(&log, name);
+                    context.give(value.clone());
+                },
+            )
+        };
+        let text = |text: &str| CommandValue::Text(text.to_owned());
+        for (spec, run) in [
+            gives("two", CommandValue::Integer(2)),
+            gives("half", CommandValue::Float(0.5)),
+            gives("yes", CommandValue::Bool(true)),
+            gives("name", text("Alex")),
+            gives("pair", text("1 2")),
+            gives("five_as_text", text("5")),
+            gives("empty", text("")),
+            gives("braces", text(r"{/two} \ }")),
+            gives("nothing", CommandValue::None),
+        ] {
+            registrar.command(spec, run);
+        }
+        let broken_log = Arc::clone(&log);
+        registrar.command(
+            CommandSpec::new("broken", "fails").class(CommandClass::Change),
+            move |context, _, _| {
+                note(&broken_log, "broken");
+                context.fail("it broke");
+            },
+        );
+        let chatty_log = Arc::clone(&log);
+        registrar.command(
+            CommandSpec::new("chatty", "replies and gives").class(CommandClass::Change),
+            move |context, client, _| {
+                note(&chatty_log, "chatty");
+                context.reply(client, "hello");
+                context.give(CommandValue::Text("x".to_owned()));
+            },
+        );
+        registrar.command(
+            CommandSpec::new("go", "takes a number")
+                .class(CommandClass::Change)
+                .argument(Argument::number("x")),
+            |context, client, arguments| {
+                context.reply(client, &format!("go {}", arguments.number(0)))
+            },
+        );
+        registrar.command(
+            CommandSpec::new("pick", "takes a word")
+                .class(CommandClass::Change)
+                .argument(Argument::word("word")),
+            |context, client, arguments| {
+                context.reply(client, &format!("pick {}", arguments.word(0)))
+            },
+        );
+    })
+}
+
+fn rig_with_values() -> (Rig, Log) {
+    let log = new_log();
+    let rig = build(|_, _| vec![plugin_with_commands(), plugin_with_values(&log)]).unwrap();
+    (rig, log)
+}
+
+#[test]
+fn a_hole_inside_the_rest_of_a_command_is_pasted_as_text_and_its_words_are_words() {
+    let (mut rig, _) = rig_with_values();
+    assert_eq!(
+        replies_to(
+            &mut rig,
+            &[
+                "/say {/two}",
+                "/say a{/name}b",
+                "/say {/pair} end",
+                "/say x{/pair}y",
+                "/say {/half} {/yes} {/nothing}",
+                "say {/two}",
+            ]
+        ),
+        ["2", "aAlexb", "1+2+end", "x1+2y", "0.5+True+None", "2"]
+    );
+}
+
+#[test]
+fn a_hole_that_is_a_whole_argument_fills_a_slot_with_a_value_of_the_right_kind() {
+    let (mut rig, _) = rig_with_values();
+    assert_eq!(
+        replies_to(
+            &mut rig,
+            &[
+                "/give base_blocks:lamp {/two}",
+                "/go {/two}",
+                "/go {/half}",
+                "/pick {/name}",
+            ]
+        ),
+        ["gave 2 of base_blocks:lamp", "go 2", "go 0.5", "pick Alex"]
+    );
+}
+
+#[test]
+fn a_value_of_the_wrong_kind_is_refused_and_names_the_slot_and_the_hole() {
+    let (mut rig, _) = rig_with_values();
+    // the hole ran before the command was refused, and the answer says so
+    let ran = " (1 hole before it already ran and is not undone)";
+    let expected = [
+        "usage: /give BLOCK [COUNT]; COUNT must be a whole number, and hole 1 (at character 11) gave a number with a fraction",
+        "usage: /give BLOCK [COUNT]; COUNT must be a whole number, and hole 1 (at character 11) gave text",
+        "usage: /give BLOCK [COUNT]; COUNT must be a whole number, and hole 1 (at character 11) gave text",
+        "usage: /give BLOCK [COUNT]; BLOCK must be an identifier like namespace:name, and hole 1 (at character 7) gave text",
+        "usage: /go X; X must be a number, and hole 1 (at character 5) gave a truth value (True or False)",
+        "usage: /go X; X must be a number, and hole 1 (at character 5) gave text",
+        "usage: /pick WORD; WORD must be a word, and hole 1 (at character 7) gave a whole number",
+        "usage: /pick WORD; WORD must be a word, and hole 1 (at character 7) gave text that is empty or holds a blank or control character",
+    ];
+    assert_eq!(
+        replies_to(
+            &mut rig,
+            &[
+                "/give a:b {/half}",
+                "/give a:b {/name}",
+                "/give a:b {/five_as_text}",
+                "/give {/name}",
+                "/go {/yes}",
+                "/go {/name}",
+                "/pick {/two}",
+                "/pick {/pair}",
+            ]
+        ),
+        expected.map(|reply| format!("{reply}{ran}")),
+        "nothing is converted by guessing: the text 5 is not a whole number, and text with a space is not a word"
+    );
+}
+
+#[test]
+fn a_hole_joined_to_text_cannot_fill_a_slot_that_is_not_the_rest() {
+    let (mut rig, _) = rig_with_values();
+    assert_eq!(
+        replies_to(&mut rig, &["/give a:b 1{/two}", "/go {/two}{/two}"]),
+        [
+            "usage: /give BLOCK [COUNT]; COUNT is made of text and a hole, and only the argument that takes the rest can be (1 hole before it already ran and is not undone)",
+            "usage: /go X; X is made of text and a hole, and only the argument that takes the rest can be (2 holes before it already ran and are not undone)",
+        ]
+    );
+}
+
+#[test]
+fn a_rest_that_needs_a_word_and_gets_none_is_answered_with_the_usage() {
+    let (mut rig, _) = rig_with_values();
+    assert_eq!(
+        replies_to(&mut rig, &["/say {/empty}", "/say a {/empty}"]),
+        [
+            "usage: /say WORDS... (1 hole before it already ran and is not undone)",
+            "a"
+        ]
+    );
+}
+
+#[test]
+fn a_failing_hole_stops_the_line_and_says_which_hole_and_what_already_ran() {
+    let (mut rig, log) = rig_with_values();
+    assert_eq!(
+        replies_to(
+            &mut rig,
+            &[
+                "/say a {/broken} {/two}",
+                "/say {/name} {/broken}",
+                "/say {/nonsense}"
+            ]
+        ),
+        [
+            "hole 1 (at character 8): it broke",
+            "hole 2 (at character 14): it broke (1 hole before it already ran and is not undone)",
+            "hole 1 (at character 6): unknown command; try /braces, /broken, /chatty, /empty, /five_as_text, /give BLOCK [COUNT], /go X, /half, /help [COMMAND], /name, /nothing, /pair, /pick WORD, /say WORDS..., /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /two, /yes",
+        ]
+    );
+    // `say` never ran, and the hole after the failing one never ran
+    assert_eq!(lines(&log), ["broken", "name", "broken"]);
+}
+
+#[test]
+fn a_command_that_fails_after_its_holes_ran_says_so() {
+    let (mut rig, _) = rig_with_values();
+    assert_eq!(
+        replies_to(&mut rig, &["/go {/half} {/two}"]),
+        ["usage: /go X (2 holes before it already ran and are not undone)"]
+    );
+}
+
+#[test]
+fn what_a_nested_command_says_is_said_and_each_command_gives_only_its_own_value() {
+    let (mut rig, log) = rig_with_values();
+    assert_eq!(
+        replies_to(
+            &mut rig,
+            &[
+                "/say {/chatty}",
+                "/say {/two} {/nothing}",
+                "/say {/help say}"
+            ]
+        ),
+        ["hello", "x", "2+None", "/say WORDS...: says words", "None"]
+    );
+    assert_eq!(lines(&log), ["chatty", "two", "nothing"]);
+}
+
+#[test]
+fn what_a_hole_gives_is_never_read_as_a_hole() {
+    let (mut rig, log) = rig_with_values();
+    assert_eq!(replies_to(&mut rig, &["/say {/braces}"]), [r"{/two}+\+}"]);
+    assert_eq!(
+        lines(&log),
+        ["braces"],
+        "the braces in what it gave ran nothing"
+    );
+}
+
+#[test]
+fn escapes_keep_a_brace_or_a_backslash_as_text() {
+    let (mut rig, log) = rig_with_values();
+    assert_eq!(
+        replies_to(&mut rig, &[r"/say \{/two\} a\\b \n"]),
+        [r"{/two}+a\b+\n"]
+    );
+    assert!(lines(&log).is_empty());
+}
+
+#[test]
+fn a_line_with_a_hole_that_is_not_closed_or_that_the_server_cannot_run_is_answered_with_why() {
+    let (mut rig, _) = rig_with_values();
+    let replies = replies_to(
+        &mut rig,
+        &["/say {/two", "/say {.name}", "/say {>1+1}", "/say {*a}"],
+    );
+    assert_eq!(replies.len(), 4);
+    assert!(
+        replies[0].starts_with("the hole that opens at character 6 is never closed"),
+        "{}",
+        replies[0]
+    );
+    assert_eq!(
+        replies[1],
+        "hole 1 (at character 6): a command of the window can only be run by the window, before the line is sent"
+    );
+    assert_eq!(
+        replies[2],
+        "hole 1 (at character 6): you may not use code: it is for ops"
+    );
+    assert!(
+        replies[3].starts_with("{* and {** at character 6 are kept"),
+        "{}",
+        replies[3]
+    );
+}
+
+#[test]
+fn the_name_of_a_command_cannot_be_a_hole() {
+    let (mut rig, log) = rig_with_values();
+    assert_eq!(
+        replies_to(&mut rig, &["/{/name} a"]),
+        [
+            "a hole cannot be the name of a command: holes are for the words after it (1 hole before it already ran and is not undone)"
+        ]
+    );
+    assert_eq!(lines(&log), ["name"]);
 }
 
 // ---------------------------------------------------------------- entities
@@ -1991,4 +2612,587 @@ fn work_is_pending_while_any_plugin_says_it_has_some() {
     assert!(!host.work_pending());
     // And a host with no plugin that says so has none.
     assert!(!PluginHost::new(Vec::new(), &world).unwrap().work_pending());
+}
+
+/// The answers to holes a client asked about, as they came, and the replies that came with them.
+fn hole_answers(client: &mut Client) -> (Vec<plugin_host::HoleAnswer>, Vec<String>) {
+    let (mut answers, mut replies) = (Vec::new(), Vec::new());
+    while let Some(frame) = client.connection.receive().unwrap_or(None) {
+        match ServerMessage::decode(&frame) {
+            Ok(ServerMessage::CommandReply { text }) => replies.push(text),
+            Ok(ServerMessage::GameMessage { kind, payload })
+                if kind == plugin_host::HoleAnswer::kind() =>
+            {
+                answers.push(plugin_host::HoleAnswer::decode(&payload).unwrap());
+            }
+            _ => {}
+        }
+    }
+    (answers, replies)
+}
+
+fn ask_about(client: &mut Client, request: u32, line: &str) {
+    client.send(&ClientMessage::GameMessage {
+        kind: plugin_host::HoleRequest::kind(),
+        payload: plugin_host::HoleRequest {
+            request,
+            line: line.to_owned(),
+        }
+        .encode(),
+    });
+}
+
+#[test]
+fn a_hole_the_window_asks_about_is_run_and_answered_with_its_value_or_why_it_failed() {
+    let (mut rig, log) = rig_with_values();
+    let mut client = rig.join();
+    rig.server.step();
+    let _ = client.replies();
+    ask_about(&mut client, 7, "/chatty");
+    ask_about(&mut client, 8, "/pick {/name}");
+    ask_about(&mut client, 9, "/broken");
+    ask_about(&mut client, 10, "/go {/broken}");
+    rig.server.step();
+    rig.server.step();
+    let (answers, replies) = hole_answers(&mut client);
+    let outcomes: Vec<(u32, Result<CommandValue, String>)> = answers
+        .into_iter()
+        .map(|answer| (answer.request, answer.outcome))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (7, Ok(CommandValue::Text("x".to_owned()))),
+            (8, Ok(CommandValue::None)),
+            (9, Err("it broke".to_owned())),
+            (10, Err("hole 1 (at character 5): it broke".to_owned())),
+        ]
+    );
+    // what the commands replied is said as ever; a failure is the window's to say, so the server does not
+    assert_eq!(replies, ["hello", "pick Alex"]);
+    assert_eq!(lines(&log), ["chatty", "name", "broken", "broken"]);
+    assert_eq!(rig.malformed.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_value_no_hole_could_take_is_answered_as_a_failure_and_a_bad_request_is_counted() {
+    let mut rig = build(|_, _| {
+        vec![plugin("test:big", |registrar| {
+            registrar.command(
+                CommandSpec::new("big", "gives too much").class(CommandClass::Read),
+                |context, _, _| context.give(CommandValue::Text("y".repeat(2000))),
+            );
+        })]
+    })
+    .unwrap();
+    let mut client = rig.join();
+    rig.server.step();
+    let _ = client.replies();
+    ask_about(&mut client, 1, "/big");
+    client.send(&ClientMessage::GameMessage {
+        kind: plugin_host::HoleRequest::kind(),
+        payload: vec![255; 3],
+    });
+    rig.server.step();
+    rig.server.step();
+    let (answers, _) = hole_answers(&mut client);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(
+        answers[0].outcome,
+        Err("its result is 2000 bytes long and a result may be at most 1024".to_owned())
+    );
+    assert_eq!(rig.malformed.load(Ordering::Relaxed), 1);
+}
+
+// ---- who may use which command (scripting-spec.md 6 and 7) ----
+
+// groups, rules, bans and the questions about them
+#[path = "host_parts/rules.rs"]
+mod rules;
+
+// code after `>` and in `{>}` holes
+#[path = "host_parts/scripts.rs"]
+mod scripts;
+
+// commands called from code
+#[path = "host_parts/script_commands.rs"]
+mod script_commands;
+
+// what scripts read of the game
+#[path = "host_parts/script_data.rs"]
+mod script_data;
+
+// `help()` in code
+#[path = "host_parts/script_saves.rs"]
+mod script_saves;
+
+#[path = "host_parts/script_shared.rs"]
+mod script_shared;
+
+#[path = "host_parts/script_shared_grants.rs"]
+mod script_shared_grants;
+
+#[path = "host_parts/script_shared_saves.rs"]
+mod script_shared_saves;
+
+#[path = "host_parts/script_functions.rs"]
+mod script_functions;
+
+#[path = "host_parts/script_function_grants.rs"]
+mod script_function_grants;
+
+#[path = "host_parts/script_function_marks.rs"]
+mod script_function_marks;
+
+// code of several lines, from the script box
+#[path = "host_parts/script_boxes.rs"]
+mod script_boxes;
+
+#[path = "host_parts/script_function_loans.rs"]
+mod script_function_loans;
+
+#[path = "host_parts/script_help.rs"]
+mod script_help;
+
+/// What a program that runs a server keeps of one of its lists, and what it is told.
+#[derive(Clone, Default)]
+struct Kept {
+    keys: Arc<Mutex<Vec<Vec<PlayerKey>>>>,
+    notes: Log,
+    /// Why the list cannot be written, if it cannot.
+    failure: Option<&'static str>,
+}
+
+impl ListKeeper for Kept {
+    fn keep(&mut self, keys: &BTreeSet<PlayerKey>) -> Result<(), String> {
+        self.keys
+            .lock()
+            .unwrap()
+            .push(keys.iter().copied().collect());
+        self.failure.map_or(Ok(()), |why| Err(why.to_owned()))
+    }
+
+    fn note(&mut self, line: &str) {
+        note(&self.notes, line.to_owned());
+    }
+}
+
+fn key_of(ordinal: u8) -> PlayerKey {
+    test_identity(ordinal).player_key()
+}
+
+fn short_key_of(ordinal: u8) -> String {
+    key_of(ordinal).to_string()[..8].to_owned()
+}
+
+/// `/build` is for everyone, `/rule tides` for ops (the subcommand says nothing of its own), `/word` replies its words.
+fn plugin_with_access() -> Box<dyn Plugin> {
+    plugin("test:access", |registrar| {
+        registrar.command(
+            CommandSpec::new("build", "builds").class(CommandClass::Change),
+            |context, client, _| context.reply(client, "built"),
+        );
+        registrar.command(
+            CommandSpec::new("rule", "changes a rule")
+                .class(CommandClass::Change)
+                .default_access(DefaultAccess::Ops)
+                .subcommand(CommandSpec::new("tides", "turns the tides")),
+            |context, client, _| context.reply(client, "ruled"),
+        );
+        registrar.command(
+            CommandSpec::new("word", "says its words")
+                .class(CommandClass::Read)
+                .argument(Argument::rest("words").optional()),
+            |context, client, arguments| context.reply(client, &arguments.rest(0).join(" ")),
+        );
+    })
+}
+
+fn rig_with_roots(roots: Roots) -> Rig {
+    build_with_roots(|_, _| vec![plugin_with_access()], roots).unwrap()
+}
+
+fn say(rig: &mut Rig, client: &mut Client, command: &str) -> Vec<String> {
+    client.send(&ClientMessage::Command {
+        text: command.to_owned(),
+    });
+    rig.server.step();
+    rig.server.step();
+    client.replies()
+}
+
+const NOT_FOR_YOU: &str = "you may not use /rule tides: it is for ops";
+const CODE: &str = "1a2b-3c4d-5e6f-7081";
+
+#[test]
+fn a_command_for_ops_is_refused_with_words_to_a_player_who_is_not_one_and_stops_a_line() {
+    // an empty list of roots means nobody
+    let mut rig = rig_with_roots(Roots::nobody());
+    let mut alex = rig.join();
+    let _ = alex.replies();
+    assert_eq!(say(&mut rig, &mut alex, "/build"), ["built"]);
+    assert_eq!(say(&mut rig, &mut alex, "/rule tides"), [NOT_FOR_YOU]);
+    assert_eq!(
+        say(&mut rig, &mut alex, "/word {/rule tides} after"),
+        [format!("hole 1 (at character 7): {NOT_FOR_YOU}")]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm"),
+        ["you may use what everyone may"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm group add op player"),
+        ["you may not use /perm group add: only root may"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm become_root 1234"),
+        ["this server has no setup code to give"]
+    );
+}
+
+#[test]
+fn root_may_use_everything_and_decides_who_is_an_op_and_an_op_may_not_say_who_is() {
+    let mut rig = rig_with_roots(Roots::of([key_of(1)]));
+    let mut root = rig.join();
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(say(&mut rig, &mut root, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm"),
+        ["you are root: you may use everything"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        ["there are no ops"]
+    );
+    // the second player to join is called player_2, and a nickname is looked up without regard to case
+    let second = format!("player_2 ({})", short_key_of(2));
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group add op PLAYER_2"),
+        [format!("{second} is now an op")]
+    );
+    assert_eq!(other.replies(), ["you are now an op"]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group add op player_2"),
+        [format!("{second} is an op already")]
+    );
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), ["ruled"]);
+    assert_eq!(say(&mut rig, &mut other, "/perm"), ["you are an op"]);
+    assert_eq!(
+        say(&mut rig, &mut other, "/perm group remove op player"),
+        ["you may not use /perm group remove: only root may"]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        [format!("the ops: {second}")]
+    );
+    // by the key, which works for a player who is not here
+    let third = key_of(3);
+    assert_eq!(
+        say(&mut rig, &mut root, &format!("/perm group add op {third}")),
+        [format!("{} is now an op", short_key_of(3))]
+    );
+    // in the order of the keys, one who is not here by the whole key
+    let mut members = [(key_of(2), second.clone()), (third, third.to_string())];
+    members.sort();
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        [format!("the ops: {}, {}", members[0].1, members[1].1)]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group remove op player_2"),
+        [format!("{second} is no longer an op")]
+    );
+    assert_eq!(other.replies(), ["you are no longer an op"]);
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), [NOT_FOR_YOU]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group remove op player_2"),
+        [format!("{second} is not an op")]
+    );
+    for (wrong, why) in [
+        (
+            "/perm group add op nobody_at_all",
+            "there is no player nobody_at_all here: name one who is connected, or give their key",
+        ),
+        (
+            "/perm group add wizards player_2",
+            "there is no group wizards; there is op",
+        ),
+        (
+            "/perm group add everyone player_2",
+            "every player is in everyone: it cannot be changed",
+        ),
+    ] {
+        assert_eq!(say(&mut rig, &mut root, wrong), [why], "{wrong}");
+    }
+}
+
+#[test]
+fn an_in_process_server_makes_every_player_root() {
+    let mut rig = rig_with_roots(Roots::everyone());
+    let mut anyone = rig.join();
+    let _ = anyone.replies();
+    assert_eq!(say(&mut rig, &mut anyone, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        say(&mut rig, &mut anyone, "/perm"),
+        ["you are root: you may use everything"]
+    );
+}
+
+#[test]
+fn the_list_of_commands_and_help_show_each_player_what_they_may_use() {
+    let mut rig = rig_with_roots(Roots::of([key_of(1)]));
+    let mut root = rig.join();
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(
+        say(&mut rig, &mut other, "/nonsense"),
+        [
+            "unknown command; try /build, /help [COMMAND], /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
+        ]
+    );
+    assert_eq!(
+        say(&mut rig, &mut root, "/nonsense"),
+        [
+            "unknown command; try /build, /help [COMMAND], /perm [group|grant|deny|revoke|ban|unban|why|what|who|rules|log], /rule tides, /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
+        ]
+    );
+    assert_eq!(say(&mut rig, &mut other, "/help").len(), 5);
+    assert_eq!(say(&mut rig, &mut root, "/help").len(), 7);
+    assert_eq!(
+        say(&mut rig, &mut other, "/help rule"),
+        ["you may not use /rule: it is for ops"]
+    );
+    assert_eq!(say(&mut rig, &mut root, "/help rule").len(), 2);
+}
+
+#[test]
+fn the_first_player_to_give_the_setup_code_becomes_root_and_wrong_codes_are_counted_and_slowed() {
+    let kept = Kept::default();
+    let roots = Roots::nobody()
+        .with_setup_code(CODE)
+        .kept_by(Box::new(kept.clone()));
+    let mut rig = rig_with_roots(roots);
+    let mut alex = rig.join();
+    let mut second = rig.join();
+    let (_, _) = (alex.replies(), second.replies());
+    assert_eq!(
+        say(&mut rig, &mut alex, "/nonsense"),
+        [
+            "unknown command; try /build, /help [COMMAND], /perm [become_root], /shared_function call|grant|revoke|mark|unmark|lend|take_back|list|rules|why|calls, /shared_variable grant|revoke|list|rules|why, /word [WORDS...]"
+        ]
+    );
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm become_root 0000-0000-0000-0000"),
+        ["that is not the code"]
+    );
+    // the next attempt, by anyone, has to wait
+    let right = format!("/perm become_root {CODE}");
+    assert_eq!(
+        say(&mut rig, &mut second, &right),
+        ["a wrong code was given a moment ago: wait and try again"]
+    );
+    for _ in 0..SETUP_CODE_WAIT_TICKS {
+        rig.server.step();
+    }
+    // the case and the dashes do not matter
+    assert_eq!(
+        say(&mut rig, &mut alex, "/perm become_root 1A2B3C4D5E6F7081"),
+        ["you are root now: you may use everything"]
+    );
+    assert_eq!(say(&mut rig, &mut alex, "/rule tides"), ["ruled"]);
+    assert_eq!(*kept.keys.lock().unwrap(), [vec![key_of(1)]]);
+    assert_eq!(
+        say(&mut rig, &mut second, &right),
+        ["this server has no setup code to give"]
+    );
+    let notes = lines(&kept.notes);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes[0].starts_with("a wrong setup code from player ("),
+        "{notes:?}"
+    );
+    assert!(notes[1].ends_with(") is root now"), "{notes:?}");
+    assert!(
+        notes.iter().all(|line| !line.contains("1a2b")),
+        "the code is not written down: {notes:?}"
+    );
+}
+
+#[test]
+fn a_server_that_has_a_root_already_takes_no_setup_code() {
+    let mut rig = rig_with_roots(Roots::of([key_of(9)]).with_setup_code(CODE));
+    let mut alex = rig.join();
+    let _ = alex.replies();
+    assert_eq!(
+        say(&mut rig, &mut alex, &format!("/perm become_root {CODE}")),
+        ["this server has no setup code to give"]
+    );
+}
+
+#[test]
+fn the_console_is_root_and_runs_what_needs_no_player() {
+    let mut rig = rig_with_roots(Roots::nobody());
+    let mut alex = rig.join();
+    let _ = alex.replies();
+    assert_eq!(
+        rig.server.run_console_command("perm group add op player"),
+        [format!("player ({}) is now an op", short_key_of(1))]
+    );
+    rig.server.step();
+    assert_eq!(alex.replies(), ["you are now an op"]);
+    assert_eq!(say(&mut rig, &mut alex, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        rig.server.run_console_command("/perm"),
+        ["you are the console: you may use everything"]
+    );
+    assert_eq!(
+        rig.server.run_console_command("/build"),
+        ["/build needs a player: the console is not one"]
+    );
+    assert_eq!(rig.server.run_console_command("/help").len(), 7);
+}
+
+#[test]
+fn the_ops_are_those_the_server_is_told_of_and_each_change_is_handed_back_to_be_kept() {
+    let kept = Kept::default();
+    let mut rig = build_with_lists(
+        sample_world(&game()),
+        |_, _| vec![plugin_with_access()],
+        Roots::of([key_of(1)]),
+        Ops::of([key_of(2)]).kept_by(Box::new(kept.clone())),
+    )
+    .unwrap();
+    let mut root = rig.join();
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), ["ruled"]);
+    assert!(
+        kept.keys.lock().unwrap().is_empty(),
+        "nothing has changed yet"
+    );
+    let third = key_of(3);
+    say(&mut rig, &mut root, &format!("/perm group add op {third}"));
+    say(&mut rig, &mut root, "/perm group remove op player_2");
+    assert_eq!(
+        say(&mut rig, &mut other, "/rule tides"),
+        ["you are no longer an op", NOT_FOR_YOU]
+    );
+    say(
+        &mut rig,
+        &mut root,
+        &format!("/perm group remove op {third}"),
+    );
+    // what changes nothing is not written again
+    say(&mut rig, &mut root, "/perm group remove op player_2");
+    let mut both = vec![key_of(2), third];
+    both.sort();
+    assert_eq!(*kept.keys.lock().unwrap(), [both, vec![third], vec![]]);
+    assert!(
+        rig.save_sections()
+            .iter()
+            .all(|section| section.identifier != id("engine:permissions")),
+        "the world holds nothing about them"
+    );
+}
+
+#[test]
+fn a_world_brings_no_ops_with_it_and_what_one_was_once_given_is_left_as_it_is() {
+    // what the first build of ops wrote into a world: one group, "op", of one key (the second player's)
+    let mut payload = vec![1, 2, b'o', b'p', 1];
+    payload.extend_from_slice(key_of(2).bytes());
+    let old = Section {
+        identifier: id("engine:permissions"),
+        version: 1,
+        payload,
+    };
+    let mut world = sample_world(&game());
+    world.set_opaque_section(old.clone());
+    let mut rig = build_in(
+        world,
+        |_, _| vec![plugin_with_access()],
+        Roots::of([key_of(1)]),
+    )
+    .unwrap();
+    let mut root = rig.join();
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), [NOT_FOR_YOU]);
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group members op"),
+        ["there are no ops"]
+    );
+    say(&mut rig, &mut root, "/perm group add op player_2");
+    // nothing reads or writes it any more, so it is kept like any data nobody knows
+    assert!(rig.save_sections().contains(&old));
+}
+
+#[test]
+fn an_op_whose_list_cannot_be_written_is_one_until_the_server_stops_and_that_is_said() {
+    let kept = Kept {
+        failure: Some("the disk is full"),
+        ..Kept::default()
+    };
+    let mut rig = build_with_lists(
+        sample_world(&game()),
+        |_, _| vec![plugin_with_access()],
+        Roots::of([key_of(1)]),
+        Ops::none().kept_by(Box::new(kept.clone())),
+    )
+    .unwrap();
+    let mut root = rig.join();
+    let mut other = rig.join();
+    let (_, _) = (root.replies(), other.replies());
+    assert_eq!(
+        say(&mut rig, &mut root, "/perm group add op player_2"),
+        [format!(
+            "player_2 ({}) is now an op until the server stops, but the list of ops could not be written: the disk is full",
+            short_key_of(2)
+        )]
+    );
+    assert_eq!(other.replies(), ["you are now an op"]);
+    assert_eq!(say(&mut rig, &mut other, "/rule tides"), ["ruled"]);
+    assert_eq!(
+        lines(&kept.notes),
+        ["the list of ops could not be written: the disk is full"]
+    );
+}
+
+#[test]
+fn help_of_a_command_that_is_only_partly_for_a_player_says_only_that_part() {
+    // a command whose subcommands are all for ops, though it says nothing of itself
+    let part = || {
+        plugin("test:part", |registrar| {
+            registrar.command(
+                CommandSpec::new("tide", "moves the sea")
+                    .class(CommandClass::Change)
+                    .subcommand(
+                        CommandSpec::new("turn", "turns it").default_access(DefaultAccess::Ops),
+                    ),
+                |_, _, _| {},
+            );
+        })
+    };
+    let mut rig = build(|_, _| vec![part()]).unwrap();
+    let mut player = rig.join();
+    let _ = player.replies();
+    assert_eq!(
+        say(&mut rig, &mut player, "/help perm"),
+        ["/perm: says what you may use"],
+        "nothing about groups, or about a code there is none of"
+    );
+    assert_eq!(
+        say(&mut rig, &mut player, "/help tide"),
+        ["you may not use any of /tide"]
+    );
+    let mut with_a_code =
+        build_with_roots(|_, _| vec![part()], Roots::nobody().with_setup_code(CODE)).unwrap();
+    let mut player = with_a_code.join();
+    let _ = player.replies();
+    let lines = say(&mut with_a_code, &mut player, "/help perm");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].starts_with("/perm become_root CODE: "),
+        "{lines:?}"
+    );
 }

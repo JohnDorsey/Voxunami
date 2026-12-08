@@ -200,12 +200,32 @@ pub fn show_screen(
     size: (u32, u32),
     focus: Option<u32>,
 ) -> ui::Layout {
-    let laid = ui::layout(
+    show_screen_with_editor(renderer, screen, size, focus, None)
+}
+
+/// [`show_screen`] with a text editor the window has open (the script box), drawn over the screen at the bottom left: the
+/// panels of that corner stack above it.
+pub fn show_screen_with_editor(
+    renderer: &mut VoxelRenderer,
+    screen: &crate::screen::Screen,
+    size: (u32, u32),
+    focus: Option<u32>,
+    editor: Option<&ui::EditorDrawing>,
+) -> ui::Layout {
+    let taken: Vec<(ui::Anchor, ui::Rect)> = editor
+        .iter()
+        .map(|editor| (ui::Anchor::BottomLeft, editor.area))
+        .collect();
+    let mut laid = ui::layout_beside(
         &screen.uis,
         (size.0 as i32, size.1 as i32),
         ui::scale_for_height(size.1),
         focus,
+        &taken,
     );
+    if let Some(editor) = editor {
+        laid.draws.extend(editor.draws.iter().cloned());
+    }
     let rectangles: Vec<OverlayRect> = ui::paint(&laid)
         .into_iter()
         .map(|painted| OverlayRect {

@@ -435,6 +435,31 @@ impl Movement {
         Some(thrusters)
     }
 
+    /// Whether a player's suit thrusters are on.
+    pub fn thrusters_on(&self, client: ClientId) -> bool {
+        self.bodies
+            .get(&client)
+            .is_some_and(|player| player.body.thrusters_on())
+    }
+
+    /// How fast a player's body goes in its level, in voxels a second along the level's axes: what it does against the ship
+    /// or planet it is aboard and what that does where it is, or, in a level, what it does against the planet that carries it
+    /// and what that planet does (see [`Carried`]). `None` for a player with no body.
+    pub fn velocity_in_level(&self, world: &ServerWorld, client: ClientId) -> Option<[f64; 3]> {
+        let player = self.bodies.get(&client)?;
+        if player.frame.root_level().is_some() {
+            return Some(in_the_world(
+                player.body.velocity(),
+                planet_speed(world, player.carrier),
+            ));
+        }
+        let grid = world.data().grids().get(player.frame)?;
+        let place = grid.pose.local_to_world(player.body.eye_position())?;
+        let own = grid.pose.direction_to_world(player.body.velocity());
+        let carried = grid.velocity_at(place);
+        Some([0, 1, 2].map(|axis| own[axis] + carried[axis]))
+    }
+
     pub fn is_flying(&self, client: ClientId) -> bool {
         self.bodies
             .get(&client)

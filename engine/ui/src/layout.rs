@@ -8,10 +8,10 @@ use crate::wrap::wrap_text;
 
 /// How wide and tall a letter is, in units.
 pub const GLYPH: i32 = 8;
-const PADDING: i32 = 4;
-const GAP: i32 = 4;
-const BORDER: i32 = 1;
-const MARGIN: i32 = 8;
+pub(crate) const PADDING: i32 = 4;
+pub(crate) const GAP: i32 = 4;
+pub(crate) const BORDER: i32 = 1;
+pub(crate) const MARGIN: i32 = 8;
 const BUTTON_PADDING: i32 = 4;
 const BAR_HEIGHT: i32 = 8;
 const SWATCH: i32 = 16;
@@ -386,13 +386,35 @@ fn cut_to_height(panel: &mut Panel, units: i32, columns: usize) {
     }
 }
 
+/// Which of the nine places of the screen an anchor is, counted along the rows.
+pub(crate) fn slot_of(anchor: Anchor) -> usize {
+    Anchor::ALL
+        .iter()
+        .position(|other| *other == anchor)
+        .expect("every anchor is in the list")
+}
+
 /// Lays out these interfaces, in order (later ones over earlier), on a screen of `screen` pixels at `scale` (a whole
 /// number from 1), with the keyboard focus on the button `focus`. Panels at one anchor stack away from the edge.
 pub fn layout(uis: &[Ui], screen: (i32, i32), scale: i32, focus: Option<u32>) -> Layout {
+    layout_beside(uis, screen, scale, focus, &[])
+}
+
+/// [`layout`] on a screen where something else (an editor) is already at some anchors: the panels there stack beyond it.
+pub fn layout_beside(
+    uis: &[Ui],
+    screen: (i32, i32),
+    scale: i32,
+    focus: Option<u32>,
+    taken: &[(Anchor, Rect)],
+) -> Layout {
     let scale = scale.max(1);
     let mut result = Layout::default();
     // How far each anchor's stack has grown, in pixels, away from the edge (or down from the middle).
     let mut stacked = [0i32; 9];
+    for (anchor, area) in taken {
+        stacked[slot_of(*anchor)] += area.height + GAP * scale;
+    }
     for (index, ui) in uis.iter().enumerate() {
         // Text wider than the screen is broken into lines, and text taller than it is cut.
         let content = screen.0 / scale - 2 * MARGIN - 2 * (PADDING + BORDER);
@@ -404,10 +426,7 @@ pub fn layout(uis: &[Ui], screen: (i32, i32), scale: i32, focus: Option<u32>) ->
         );
         let size = measure_panel(&root);
         let (width, height) = (size.width * scale, size.height * scale);
-        let slot = Anchor::ALL
-            .iter()
-            .position(|anchor| *anchor == ui.anchor)
-            .expect("every anchor is in the list");
+        let slot = slot_of(ui.anchor);
         let margin = MARGIN * scale;
         let x = match slot % 3 {
             0 => margin,

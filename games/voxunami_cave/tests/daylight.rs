@@ -121,7 +121,12 @@ fn a_new_world_begins_on_a_morning_on_the_ground_of_the_planet_with_the_planet_i
 fn at_midnight_the_planet_hides_the_sun_and_the_sky_is_black_and_at_noon_it_is_blue() {
     let (mut scene, mut player) = scene_with_a_player();
     let _ = &mut scene;
-    assert!(player.client_command(".time midnight").contains("00:00"));
+    assert!(
+        player
+            .client_command(".time midnight")
+            .unwrap()
+            .contains("00:00")
+    );
     let night = player.sun_view().unwrap();
     assert_eq!(night.hours, 0.0);
     assert_eq!(night.daylight, 0.0);
@@ -130,7 +135,12 @@ fn at_midnight_the_planet_hides_the_sun_and_the_sky_is_black_and_at_noon_it_is_b
     assert_eq!(night.heavens.star_light, 1.0);
     assert_eq!(night.heavens.sun_color, [0.0; 3]);
     assert_eq!(night.night_light, 40);
-    assert!(player.client_command(".time noon").contains("12:00"));
+    assert!(
+        player
+            .client_command(".time noon")
+            .unwrap()
+            .contains("12:00")
+    );
     let noon = player.sun_view().unwrap();
     assert_eq!(noon.daylight, 1.0);
     // By day the stars are out of the sky, and the sun is a disc in it with the air's glow round it.
@@ -241,6 +251,7 @@ fn pictures_at(
     assert!(
         player
             .client_command(&format!(".time {time}"))
+            .unwrap()
             .contains("the sun stays at")
     );
     let mut pictures = Vec::new();

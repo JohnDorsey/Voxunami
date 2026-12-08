@@ -364,12 +364,19 @@ impl Presence {
         if line.name != "level" {
             return false;
         }
-        self.level_command(client, &line.arguments, world);
+        let (Ok(reply) | Err(reply)) = self.level_command(client, &line.arguments, world);
+        world.reply(client, &reply);
         true
     }
 
-    /// The `/level` command, given the words after its name: see [`Presence::handle_command`].
-    pub fn level_command(&mut self, client: ClientId, arguments: &[&str], world: &mut ServerWorld) {
+    /// The `/level` command, given the words after its name: what to tell the player, as an error if what was asked could not
+    /// be done. See [`Presence::handle_command`], and [`plugin_host::Context::answer`](../plugin_host/struct.Context.html).
+    pub fn level_command(
+        &mut self,
+        client: ClientId,
+        arguments: &[&str],
+        world: &mut ServerWorld,
+    ) -> Result<String, String> {
         let here = self.level_of(world.data(), client);
         let name_of = |world: &ServerWorld, level: LevelIndex| {
             world
@@ -378,10 +385,7 @@ impl Presence {
                 .map_or_else(|| level.to_string(), ToString::to_string)
         };
         match arguments {
-            [] => {
-                let text = format!("you are in {}", name_of(world, here));
-                world.reply(client, &text);
-            }
+            [] => Ok(format!("you are in {}", name_of(world, here))),
             ["list"] => {
                 let levels: Vec<String> = world
                     .data()
@@ -394,21 +398,17 @@ impl Presence {
                         }
                     })
                     .collect();
-                world.reply(client, &format!("levels: {}", levels.join(", ")));
+                Ok(format!("levels: {}", levels.join(", ")))
             }
-            ["go", wanted] => match find_level(world, wanted) {
-                Ok(level) if level == here => {
-                    let text = format!("you are already in {}", name_of(world, level));
-                    world.reply(client, &text);
+            ["go", wanted] => {
+                let level = find_level(world, wanted)?;
+                if level == here {
+                    return Ok(format!("you are already in {}", name_of(world, level)));
                 }
-                Ok(level) => {
-                    self.move_to_level(client, level, world);
-                    let text = format!("you are now in {}", name_of(world, level));
-                    world.reply(client, &text);
-                }
-                Err(problem) => world.reply(client, &problem),
-            },
-            _ => world.reply(client, "usage: /level, /level list, /level go NAME"),
+                self.move_to_level(client, level, world);
+                Ok(format!("you are now in {}", name_of(world, level)))
+            }
+            _ => Err("usage: /level, /level list, /level go NAME".to_owned()),
         }
     }
 }

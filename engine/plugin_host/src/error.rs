@@ -22,6 +22,16 @@ pub enum RegistrationError {
     DuplicateMessage(NamespacedId),
     #[error("the command {0} is registered twice")]
     DuplicateCommand(String),
+    #[error("what a script sees of a {subject} is declared twice under the name {name}")]
+    DuplicateScriptAttribute { subject: &'static str, name: String },
+    #[error(
+        "{0:?} is no name for what a script sees: lowercase letters, digits and _, starting with a letter"
+    )]
+    BadScriptAttributeName(String),
+    #[error(
+        "the command {0} has no class: say whether it reads, changes, grants or automates (CommandSpec::class), on it or on the command above it"
+    )]
+    CommandWithoutClass(String),
     #[error("the entity kind {0} is declared twice")]
     DuplicateEntityKind(NamespacedId),
     #[error("the item {0} is declared twice")]

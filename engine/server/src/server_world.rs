@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use entities::{ComponentBag, Entity, EntityCatalog, EntityError, EntityStore};
 use namespaced_id::NamespacedId;
-use protocol::{ClientId, EntityId, MAXIMUM_COMMAND_LENGTH, Message, PlayerKey, Tick, VoxelChange};
+use protocol::{
+    ClientId, EntityId, MAXIMUM_COMMAND_LENGTH, Message, Nickname, PlayerKey, Speaker, Tick,
+    VoxelChange,
+};
 use terrain::GenerationOutcome;
 use voxel_grid::{Brick, ChannelIndex, Grid};
 use voxel_space::{
@@ -168,6 +171,13 @@ struct Carriage {
     ships: Vec<(GridId, GridId)>,
 }
 
+/// How far the sphere of a planet reaches, in voxels: one and a half times the reach of its ground (the farthest brick its
+/// terrain makes, from the middle), and no more than [`GREATEST_INFLUENCE`]. `None` for a ship that is no planet.
+fn sphere_of(planet: &MovingGrid) -> Option<f64> {
+    let reach = coasting::terrain_reach(planet.terrain?.extent);
+    Some((reach * INFLUENCE_PER_REACH).min(GREATEST_INFLUENCE))
+}
+
 /// The planet among `carriers` that carries a place of a level: the one whose sphere the place is in, and if it is in several, the smallest (a moon's before its
 /// planet's); the one that carried it, a quarter farther out.
 fn pick_carrier(
@@ -192,6 +202,16 @@ fn pick_carrier(
     best.map(|(_, id)| id)
 }
 
+/// A line of chat that this tick's updates carry.
+#[derive(Clone, Debug)]
+pub(crate) struct ChatLine {
+    /// The one client it is for, or everyone.
+    pub(crate) only_for: Option<ClientId>,
+    /// Who said it, or `None` for the server.
+    pub(crate) speaker: Option<Speaker>,
+    pub(crate) text: String,
+}
+
 /// The world as game logic sees it during a tick: the terrain and edits of every level, and the way to
 /// change them and to talk to clients. Everything done here is replicated to the clients that watch it.
 #[derive(Debug)]
@@ -201,6 +221,8 @@ pub struct ServerWorld {
     catalog: Arc<EntityCatalog>,
     tick: Tick,
     clients: BTreeMap<ClientId, PlayerKey>,
+    /// What each client is called, made when it joined and kept until it leaves: valid, and never the name of another client here.
+    nicknames: BTreeMap<ClientId, Nickname>,
     /// The ships each client was told of as far away in the latest tick it was sent updates, for the plugins that send what a far ship is drawn from (see
     /// [`ServerWorld::far_ships_of`]).
     far_ships: BTreeMap<ClientId, BTreeSet<GridId>>,
@@ -219,6 +241,8 @@ pub struct ServerWorld {
     pub(crate) edits: BTreeMap<(GridId, BrickCoordinate), BrickEdits>,
     pub(crate) outgoing: Vec<OutgoingGameMessage>,
     pub(crate) replies: Vec<(ClientId, String)>,
+    /// The lines of chat of this tick, in the order they were said.
+    pub(crate) chat: Vec<ChatLine>,
     /// The channels whose changes are logged for whoever asks (see [`ServerWorld::take_changes`]).
     watched: BTreeSet<ChannelIndex>,
     changes: Vec<ChannelChange>,
@@ -305,6 +329,7 @@ impl ServerWorld {
             catalog,
             tick: Tick::ZERO,
             clients: BTreeMap::new(),
+            nicknames: BTreeMap::new(),
             far_ships: BTreeMap::new(),
             focus: BTreeMap::new(),
             generated: RefCell::new(GeneratedBrickCache::default()),
@@ -314,6 +339,7 @@ impl ServerWorld {
             edits: BTreeMap::new(),
             outgoing: Vec::new(),
             replies: Vec::new(),
+            chat: Vec::new(),
             watched: BTreeSet::new(),
             changes: Vec::new(),
             grid_forces: Vec::new(),
@@ -674,8 +700,20 @@ impl ServerWorld {
         self.clients.keys().copied()
     }
 
-    pub(crate) fn add_client(&mut self, client: ClientId, key: PlayerKey) {
+    pub(crate) fn add_client(&mut self, client: ClientId, key: PlayerKey, nickname: Nickname) {
         self.clients.insert(client, key);
+        self.nicknames.insert(client, nickname);
+    }
+
+    /// What a connected client is called. A label that a stranger chose, unique among the clients here while they are here
+    /// and never a reason to trust anyone: a player is their key ([`ServerWorld::player_key`]).
+    pub fn nickname(&self, client: ClientId) -> Option<&Nickname> {
+        self.nicknames.get(&client)
+    }
+
+    /// The nicknames in use now.
+    pub(crate) fn nicknames_in_use(&self) -> impl Iterator<Item = &Nickname> + Clone {
+        self.nicknames.values()
     }
 
     /// The ships a client has been told of as far away, as of the updates the latest tick sent it (the tick before this one, to a system that runs in it): their bricks
@@ -691,6 +729,7 @@ impl ServerWorld {
 
     pub(crate) fn remove_client(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.nicknames.remove(&client);
         self.far_ships.remove(&client);
         self.focus.remove(&client);
     }
@@ -1864,8 +1903,33 @@ impl ServerWorld {
     pub fn influence_radius(&self, planet: GridId) -> Option<f64> {
         let ship = self.data.grids().get(planet)?;
         ship.rail.as_ref()?;
-        let reach = coasting::terrain_reach(ship.terrain?.extent);
-        Some((reach * INFLUENCE_PER_REACH).min(GREATEST_INFLUENCE))
+        sphere_of(ship)
+    }
+
+    /// The planet a place of a level is near, on a rail or not: as [`ServerWorld::planet_carrying`] chooses, among the
+    /// spheres of every planet that is in memory. `was_near` is kept a quarter farther out than its sphere. For telling
+    /// where something is; what a planet carries is only what is on a rail.
+    pub fn planet_near(
+        &self,
+        level: LevelIndex,
+        position: WorldPosition,
+        was_near: Option<GridId>,
+    ) -> Option<GridId> {
+        let spheres: Vec<Carrier> = self
+            .data
+            .grids()
+            .iter()
+            .filter_map(|(id, planet)| {
+                Some(Carrier {
+                    id,
+                    level: planet.level,
+                    position: planet.pose.position,
+                    velocity: planet.linear_velocity,
+                    radius: sphere_of(planet)?,
+                })
+            })
+            .collect();
+        pick_carrier(&spheres, level, position, was_near)
     }
 
     /// The planet on a rail in a level that carries a place: the one whose sphere of influence ([`ServerWorld::influence_radius`]) it is in, and if it is in
@@ -2118,6 +2182,21 @@ impl ServerWorld {
             kind,
             payload,
         });
+    }
+
+    /// How many answers to commands are waiting to be sent: a mark for [`ServerWorld::replies_since`].
+    pub fn reply_count(&self) -> usize {
+        self.replies.len()
+    }
+
+    /// What has been answered to `client` since there were `mark` answers waiting ([`ServerWorld::reply_count`], earlier in
+    /// the same tick), in order: how the game reads what a command it ran for someone said to them.
+    pub fn replies_since(&self, mark: usize, client: ClientId) -> impl Iterator<Item = &str> {
+        self.replies
+            .iter()
+            .skip(mark)
+            .filter(move |(to, _)| *to == client)
+            .map(|(_, text)| text.as_str())
     }
 
     /// Queues text for one client as the answer to a command, delivered at the end of this tick.

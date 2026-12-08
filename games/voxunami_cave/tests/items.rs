@@ -7,7 +7,7 @@ use entities::{Inventory, ItemStack};
 use game_shell::GameContent;
 use namespaced_id::NamespacedId;
 use player_presence::{PLAYER_INVENTORY_SLOTS, PlayerClient, player_kind};
-use plugin_host::{Argument, CommandSpec, Plugin, Registrar};
+use plugin_host::{Argument, CommandClass, CommandSpec, Plugin, Registrar};
 use voxel_space::VoxelCoordinate;
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::request_block;
@@ -102,12 +102,14 @@ fn worlds_are_creative_until_told_otherwise_and_the_mode_is_asked_and_set_with_a
         reply_to(&mut rig, &mut player, "/gamemode"),
         ["this world is in survival mode"]
     );
-    for wrong in ["/gamemode adventure", "/gamemode survival now"] {
-        assert_eq!(
-            reply_to(&mut rig, &mut player, wrong),
-            ["usage: /gamemode [creative|survival]"],
-            "{wrong}"
-        );
+    for (wrong, usage) in [
+        (
+            "/gamemode adventure",
+            "usage: /gamemode, /gamemode creative, /gamemode survival",
+        ),
+        ("/gamemode survival now", "usage: /gamemode survival"),
+    ] {
+        assert_eq!(reply_to(&mut rig, &mut player, wrong), [usage], "{wrong}");
     }
     assert_eq!(
         reply_to(&mut rig, &mut player, "/gamemode creative"),
@@ -254,6 +256,7 @@ impl Plugin for Filler {
     fn register(&self, registrar: &mut Registrar<'_>) {
         registrar.command(
             CommandSpec::new("fill", "fills slots")
+                .class(CommandClass::Change)
                 .argument(Argument::number("slots"))
                 .argument(Argument::number("stone")),
             move |context, client, arguments| {

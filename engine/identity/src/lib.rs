@@ -92,12 +92,13 @@ impl Identity {
             .to_bytes()
     }
 
-    /// The hello a client of `game` sends to say who it is.
-    pub fn hello(&self, game: &NamespacedId) -> ClientMessage {
+    /// The hello a client of `game` sends to say who it is and what it would like to be called.
+    pub fn hello(&self, game: &NamespacedId, nickname: &str) -> ClientMessage {
         ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             game: game.clone(),
             player_key: self.player_key(),
+            nickname: nickname.to_owned(),
         }
     }
 
@@ -174,6 +175,18 @@ fn write_new_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         options.mode(0o600);
     }
     options.open(path)?.write_all(bytes)
+}
+
+/// A code that makes a player root on a server that has none yet: 64 bits from the operating system's randomness, written as
+/// four groups of four hexadecimal digits.
+pub fn setup_code() -> String {
+    let mut bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut bytes);
+    let groups: Vec<String> = bytes
+        .chunks(2)
+        .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
+        .collect();
+    groups.join("-")
 }
 
 /// Where a server gets the bytes it challenges players with.
@@ -274,11 +287,12 @@ mod tests {
         let identity = Identity::from_secret([2; 32]);
         let game = game("test:game");
         assert_eq!(
-            identity.hello(&game),
+            identity.hello(&game, "Alex"),
             ClientMessage::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 game: game.clone(),
                 player_key: identity.player_key(),
+                nickname: "Alex".to_owned(),
             }
         );
         let challenge = ServerMessage::Challenge { nonce: [4; 32] }.encode();
@@ -407,6 +421,23 @@ mod tests {
             assert!(!challenges[..index].contains(challenge));
         }
         assert_ne!(ChallengeSource::counter(2).next_challenge(), challenges[0]);
+    }
+
+    #[test]
+    fn a_setup_code_is_four_groups_of_four_digits_and_never_the_same_twice() {
+        let codes: Vec<String> = (0..8).map(|_| setup_code()).collect();
+        for (index, code) in codes.iter().enumerate() {
+            let groups: Vec<&str> = code.split('-').collect();
+            assert_eq!(groups.len(), 4, "{code}");
+            assert!(
+                groups
+                    .iter()
+                    .all(|group| group.len() == 4
+                        && group.bytes().all(|byte| byte.is_ascii_hexdigit())),
+                "{code}"
+            );
+            assert!(!codes[..index].contains(code));
+        }
     }
 
     #[test]

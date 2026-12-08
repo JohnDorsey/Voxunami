@@ -8,8 +8,8 @@ use game_shell::GameContent;
 use lattice::ActiveVoxels;
 use namespaced_id::NamespacedId;
 use plugin_host::{
-    Argument, CommandSpec, Context, HandlerSpec, Phase, PlayerJoined, Plugin, Registrar, SaveScope,
-    SystemSpec,
+    Argument, CommandClass, CommandSpec, Context, DefaultAccess, HandlerSpec, Phase, PlayerJoined,
+    Plugin, Registrar, SaveScope, SystemSpec,
 };
 use protocol::{ClientId, Message};
 use server::{Audience, GridView, ServerWorld};
@@ -57,19 +57,23 @@ impl LightState {
     /// (the number of levels, 16 if not said) and `/light multiscale LEVELS WIDTH...` (the widths of
     /// the cells, finest first) change it. Changing clears every light there is, and has the new one
     /// look at every lamp and fire in the world, so it spreads from them again.
-    fn light_command(&mut self, arguments: &[&str], context: &mut Context<'_>) -> String {
-        const USAGE: &str = "usage: /light, /light classic, /light multiscale [32|16|8|4], /light multiscale LEVELS WIDTH... (widths 1 to 32, growing)";
+    fn light_command(
+        &mut self,
+        arguments: &[&str],
+        usage: &str,
+        context: &mut Context<'_>,
+    ) -> Result<String, String> {
         if arguments.is_empty() {
-            return format!("the light is {}", self.light_model.name());
+            return Ok(format!("the light is {}", self.light_model.name()));
         }
         let Some(model) = LightModel::from_arguments(arguments) else {
-            return USAGE.to_owned();
+            return Err(format!("usage: {usage} (widths 1 to 32, growing)"));
         };
         if model == self.light_model {
-            return format!("the light is already {}", model.name());
+            return Ok(format!("the light is already {}", model.name()));
         }
         self.change_light_model(model, context);
-        format!("the light is now {}", model.name())
+        Ok(format!("the light is now {}", model.name()))
     }
 
     fn change_light_model(&mut self, model: LightModel, context: &mut Context<'_>) {
@@ -270,14 +274,30 @@ impl Plugin for LightPlugin {
 
         let commanded = Arc::clone(&state);
         registrar.command(
-            CommandSpec::new(
-                "light",
-                "which light the world has; /light classic; /light multiscale [LEVELS [WIDTH...]]",
-            )
-            .argument(Argument::rest("subcommand").optional()),
+            CommandSpec::new("light", "says which light the world has")
+                .class(CommandClass::Read)
+                .default_access(DefaultAccess::Ops)
+                .runs_alone()
+                .subcommand(
+                    CommandSpec::new("classic", "changes to the classic light")
+                        .class(CommandClass::Change),
+                )
+                .subcommand(
+                    CommandSpec::new(
+                        "multiscale",
+                        "changes to the multiscale light, of this many levels (16 if not said) and, if you like, cells of these widths",
+                    )
+                    .class(CommandClass::Change)
+                    .argument(Argument::rest("numbers").optional())
+                    .shown_as(&["[32|16|8|4]", "LEVELS WIDTH..."]),
+                ),
             move |context, client, arguments| {
-                let reply = locked(&commanded).light_command(arguments.rest(0), context);
-                context.reply(client, &reply);
+                let mut words: Vec<&str> = arguments.subcommand().to_vec();
+                if arguments.subcommand() == ["multiscale"] {
+                    words.extend_from_slice(arguments.rest(0));
+                }
+                let outcome = locked(&commanded).light_command(&words, arguments.usage(), context);
+                context.answer(client, outcome);
             },
         );
 

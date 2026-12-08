@@ -73,7 +73,7 @@ impl Ships {
     }
 
     /// `/ship sit`: gets up, if they sit; otherwise sits in the seat they look at, in the ship they are aboard.
-    pub(super) fn sit(&self, world: &mut ServerWorld, client: ClientId) -> String {
+    pub(super) fn sit(&self, world: &mut ServerWorld, client: ClientId) -> Result<String, String> {
         let mut pilots = self.pilots();
         let mut seats = self.seats();
         if let Some(seated) = seats.remove(&client) {
@@ -85,14 +85,15 @@ impl Ships {
                 movement.unbuckle(client);
             }
             Self::send_readout(world, client, Vec::new());
-            return format!(
+            return Ok(format!(
                 "you get up from the command seat of ship {}; the engines stop",
                 number(seated.ship)
-            );
+            ));
         }
         if pilots.contains_key(&client) {
-            return "you pilot with the hover controls: let go of them first (/ship pilot)"
-                .to_owned();
+            return Err(
+                "you pilot with the hover controls: let go of them first (/ship pilot)".to_owned(),
+            );
         }
         let presence = lock(&self.presence);
         let hit = block_looked_at(
@@ -114,15 +115,16 @@ impl Ships {
                 })
         });
         let Some(hit) = seat else {
-            return "you are not looking at a command seat (stand beside one, within reach)"
-                .to_owned();
+            return Err(
+                "you are not looking at a command seat (stand beside one, within reach)".to_owned(),
+            );
         };
         let ship = hit.grid;
         if presence.frame_of(world.data(), client) != Some(ship) {
-            return "stand on the ship to sit in its seat".to_owned();
+            return Err("stand on the ship to sit in its seat".to_owned());
         }
         if pilots.values().any(|piloted| *piloted == ship) {
-            return format!("someone else is flying ship {}", number(ship));
+            return Err(format!("someone else is flying ship {}", number(ship)));
         }
         pilots.insert(client, ship);
         seats.insert(
@@ -140,10 +142,10 @@ impl Ships {
             // would be left behind by it).
             movement.buckle(client, ship);
         }
-        format!(
+        Ok(format!(
             "you sit in the command seat of ship {}: W S pitch, A D yaw, Q E roll, shift raises the throttle and control lowers it; /ship sit gets you up",
             number(ship)
-        )
+        ))
     }
 
     /// What the ship is made of, from its voxels.

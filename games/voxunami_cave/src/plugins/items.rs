@@ -14,8 +14,8 @@ use game_shell::GameContent;
 use namespaced_id::NamespacedId;
 use player_presence::{SharedPresence, lock};
 use plugin_host::{
-    Argument, CommandSpec, Context, HandlerSpec, Phase, PlayerJoined, Plugin, Registrar, SaveScope,
-    SystemSpec, Verdict,
+    CommandClass, CommandSpec, Context, Datum, DefaultAccess, HandlerSpec, Phase, PlayerJoined,
+    Plugin, Registrar, SaveScope, ScriptAttribute, Subject, SystemSpec, Verdict,
 };
 use protocol::{ClientId, EntityId, Message};
 use server::{Audience, GridView};
@@ -121,36 +121,43 @@ impl Plugin for ItemsPlugin {
         registrar.declares_message::<GameModeIs>();
         let mode = read_game_mode(registrar.world().opaque_sections()).unwrap_or_default();
         let rules = Arc::new(Mutex::new(Rules { mode }));
-
-        // /gamemode [creative|survival]
         let shared = Arc::clone(&rules);
-        registrar.command(
-            CommandSpec::new(
-                "gamemode",
-                "which game mode this world is in; /gamemode creative; /gamemode survival",
-            )
-            .argument(Argument::rest("mode").optional()),
-            move |context, client, arguments| {
-                let mut rules = locked(&shared);
-                let reply = match arguments.rest(0) {
-                    [] => format!("this world is in {} mode", rules.mode.name()),
-                    [wanted] => match GameMode::parse(wanted) {
-                        Some(mode) => {
-                            rules.mode = mode;
-                            context.world().send(
-                                Audience::Everyone,
-                                GameModeIs::kind(),
-                                GameModeIs(mode).encode(),
-                            );
-                            format!("this world is now in {} mode", mode.name())
-                        }
-                        None => "usage: /gamemode [creative|survival]".to_owned(),
-                    },
-                    _ => "usage: /gamemode [creative|survival]".to_owned(),
-                };
-                context.reply(client, &reply);
-            },
+        registrar.script_attribute(
+            ScriptAttribute::new(Subject::Server, "game_mode", "creative or survival")
+                .seen_by_anyone(),
+            move |_, _| Ok(Datum::Text(locked(&shared).mode.name().to_owned())),
         );
+
+        // /gamemode, /gamemode creative, /gamemode survival
+        let shared = Arc::clone(&rules);
+        let mut gamemode = CommandSpec::new("gamemode", "says which game mode this world is in")
+            .class(CommandClass::Read)
+            .default_access(DefaultAccess::Ops)
+            .runs_alone();
+        for mode in [GameMode::Creative, GameMode::Survival] {
+            gamemode = gamemode.subcommand(
+                CommandSpec::new(mode.name(), "changes the world to this mode")
+                    .class(CommandClass::Change),
+            );
+        }
+        registrar.command(gamemode, move |context, client, arguments| {
+            let mut rules = locked(&shared);
+            let reply = match arguments.subcommand() {
+                [] => format!("this world is in {} mode", rules.mode.name()),
+                [wanted] => {
+                    let mode = GameMode::parse(wanted).expect("a subcommand is named by a mode");
+                    rules.mode = mode;
+                    context.world().send(
+                        Audience::Everyone,
+                        GameModeIs::kind(),
+                        GameModeIs(mode).encode(),
+                    );
+                    format!("this world is now in {} mode", mode.name())
+                }
+                other => unreachable!("/gamemode has no subcommand {other:?}"),
+            };
+            context.reply(client, &reply);
+        });
         // A player who joins is told the mode.
         let shared = Arc::clone(&rules);
         registrar.on::<PlayerJoined>(

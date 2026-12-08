@@ -15,12 +15,14 @@ coarse_streaming.workspace = true
 content_registry.workspace = true
 data_packs.workspace = true
 identity.workspace = true
+line_language.workspace = true
 namespaced_id.workspace = true
 player_presence.workspace = true
 protocol.workspace = true
 region_octree.workspace = true
 renderer.workspace = true
 replay.workspace = true
+script_host.workspace = true
 serde_json.workspace = true
 plugin_host.workspace = true
 server.workspace = true
@@ -32,6 +34,8 @@ voxel_space.workspace = true
 world_storage.workspace = true
 world_view.workspace = true
 thiserror.workspace = true
+# The clipboard of the system, for the script box (no pictures, so no image libraries).
+arboard = { version = "3.6", default-features = false }
 ctrlc = "3"
 libm = "0.2"
 glam = "0.34.1"

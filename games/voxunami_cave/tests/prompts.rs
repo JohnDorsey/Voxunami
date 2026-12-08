@@ -11,7 +11,7 @@ use game_shell::files::{open_recording, record_connection};
 use game_shell::session::{Mode, Session};
 use game_shell::view::camera_at;
 use namespaced_id::NamespacedId;
-use plugin_host::{CommandSpec, HandlerSpec, Plugin, PromptAnswered, Registrar};
+use plugin_host::{CommandClass, CommandSpec, HandlerSpec, Plugin, PromptAnswered, Registrar};
 use transport::Connection;
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
@@ -32,7 +32,7 @@ impl Plugin for Asker {
 
     fn register(&self, registrar: &mut Registrar<'_>) {
         registrar.command(
-            CommandSpec::new("ask", "asks a question"),
+            CommandSpec::new("ask", "asks a question").class(CommandClass::Change),
             |context, client, _| {
                 let _ = context.prompt(client, "Delete the level?", &["Keep it", "Delete it"]);
             },
@@ -81,7 +81,7 @@ fn a_question_is_on_the_screen_until_it_is_answered_with_choose_and_the_plugin_h
 
     // A wrong number says so, and the question stays.
     assert_eq!(
-        player.client_command(".choose 3"),
+        player.client_command(".choose 3").unwrap(),
         "choose a number from 1 to 2"
     );
     tick(&mut rig, &mut player, 2);
@@ -89,7 +89,10 @@ fn a_question_is_on_the_screen_until_it_is_answered_with_choose_and_the_plugin_h
     assert_eq!(*answers.lock().unwrap(), []);
 
     // The right one is answered, the plugin hears it, and the screen forgets it.
-    assert_eq!(player.client_command(".choose 2"), "you chose Delete it");
+    assert_eq!(
+        player.client_command(".choose 2").unwrap(),
+        "you chose Delete it"
+    );
     tick(&mut rig, &mut player, 2);
     let heard = answers.lock().unwrap().clone();
     assert_eq!(heard.len(), 1, "{heard:?}");
@@ -100,7 +103,7 @@ fn a_question_is_on_the_screen_until_it_is_answered_with_choose_and_the_plugin_h
         player.hud_text()
     );
     assert_eq!(
-        player.client_command(".choose 1"),
+        player.client_command(".choose 1").unwrap(),
         "there is no question to answer"
     );
 }
@@ -125,6 +128,7 @@ fn a_replay_shows_the_question_while_it_was_asked_and_not_after() {
     let mut replay = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),

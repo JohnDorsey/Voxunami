@@ -9,13 +9,16 @@ use block_models::BlockTable;
 use client::{Client, ClientError, ClientEvent, Handshake, HandshakeProgress};
 use coarse_streaming::{CoarseNodes, DetailPlace, MAXIMUM_PLACES, SetDetail};
 use identity::Identity;
+use line_language::{Sigil, Step, WindowLine};
 use namespaced_id::NamespacedId;
 use player_presence::{
     LevelChange, PlayerClient, PlayerLook, PlayerPlaced, PlayerPose, PlayerState, PoseReport,
     player_kind,
 };
-use plugin_host::{FormId, Prompt, PromptClosed, UiAction, UiClose, UiResponse, UiShow};
-use protocol::{ClientId, Message};
+use plugin_host::{
+    FormId, HoleAnswer, HoleRequest, Prompt, PromptClosed, UiAction, UiClose, UiResponse, UiShow,
+};
+use protocol::{ClientId, Message, PlayerKey};
 use renderer::{Camera, SunOccluder};
 use transport::Connection;
 use voxel_grid::Grid;
@@ -217,9 +220,24 @@ pub struct Session<C: Connection, G: GameDefinition> {
     /// The level the meshes are of: the one the server last confirmed watching.
     meshed_level: Option<LevelIndex>,
     command_replies: Vec<String>,
+    /// The public key this session logged in with.
+    own_key: PlayerKey,
+    /// Lines that wait for the server to run a command of a hole, by the number of the request sent for it.
+    waiting_lines: BTreeMap<u32, WindowLine>,
+    next_hole_request: u32,
+    /// The lines of chat that have arrived, as they read on the screen, not yet taken.
+    chat_lines: Vec<String>,
     last_pose_sent: Option<PlayerPose>,
     /// What a server that moves the player was last told they are asking of their body.
     last_movement_sent: Option<(NamespacedId, Vec<u8>)>,
+}
+
+/// How a line of chat reads on the screen: `<Alex> hello` for a player, the text as it is for the server.
+fn chat_text(speaker: Option<&protocol::Speaker>, text: &str) -> String {
+    match speaker {
+        Some(speaker) => format!("<{}> {text}", speaker.nickname),
+        None => text.to_owned(),
+    }
 }
 
 /// A turn as the camera holds it.
@@ -229,17 +247,19 @@ fn frame_of(turn: Orientation) -> glam::Quat {
 
 impl<C: Connection, G: GameDefinition> Session<C, G> {
     /// Connects and builds the player's picture of the world, proving to the server that the player is
-    /// `identity`. `wait` is called between attempts to hear the server's welcome, and is where a program
+    /// `identity` and asking to be called `nickname` (the server may call them something else: see
+    /// `ServerInfo::nickname`). `wait` is called between attempts to hear the server's welcome, and is where a program
     /// that ticks its own server steps it.
     pub fn connect(
         connection: C,
         identity: &Identity,
+        nickname: &str,
         mode: Mode,
         view_radius_bricks: i128,
         start: Camera,
         mut wait: impl FnMut(),
     ) -> Result<Self, SessionError> {
-        let mut handshake = Handshake::start(connection, G::id(), identity)?;
+        let mut handshake = Handshake::start(connection, G::id(), identity, nickname)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         let welcomed = loop {
             match handshake.poll()? {
@@ -329,7 +349,11 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             level: LevelIndex::MAIN,
             watched_center: None,
             meshed_level: None,
+            own_key: identity.player_key(),
             command_replies: Vec::new(),
+            waiting_lines: BTreeMap::new(),
+            next_hole_request: 0,
+            chat_lines: Vec::new(),
             last_pose_sent: None,
             last_movement_sent: None,
         };
@@ -773,6 +797,9 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         };
         // The players are among the entities and, aboard a ship, where the ship puts them: they are made again when either changed.
         let mut players_changed = false;
+        // The lines that were waiting go on after everything else of the tick has been taken in: what the commands they asked
+        // for replied is part of it, and is shown before what the lines say now.
+        let mut hole_answers: Vec<HoleAnswer> = Vec::new();
         for event in update.events {
             match event {
                 ClientEvent::BrickChanged { grid, brick } if grid.root_level().is_some() => {
@@ -791,6 +818,9 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                     self.forget_ships_that_changed_tier();
                 }
                 ClientEvent::CommandReply { text } => self.command_replies.push(text),
+                ClientEvent::Chat { speaker, text } => {
+                    self.chat_lines.push(chat_text(speaker.as_ref(), &text));
+                }
                 ClientEvent::GameMessage { kind, payload } if kind == LevelChange::kind() => {
                     // The server moved the player. A recording shows the level by what it watches.
                     if self.mode == Mode::Playing
@@ -852,6 +882,12 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                         }
                     }
                 }
+                ClientEvent::GameMessage { kind, payload } if kind == HoleAnswer::kind() => {
+                    // What came of a command a line is waiting for. One that cannot be read is dropped.
+                    if let Ok(answer) = HoleAnswer::decode(&payload) {
+                        hole_answers.push(answer);
+                    }
+                }
                 ClientEvent::GameMessage { kind, payload } => {
                     // A kind no client plugin handles is another game's, or a message only a server needs.
                     self.client_host.message(&kind, &payload);
@@ -862,6 +898,9 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         }
         if players_changed {
             self.players = self.players_among_the_entities();
+        }
+        for answer in hole_answers {
+            self.hole_answered(answer);
         }
         let channels = self.client_host.view(self.view_channels.clone());
         self.terrain.mesher_mut().set_channels(channels.clone());
@@ -976,6 +1015,20 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             return;
         }
         let _ = self.client.send_command(text);
+    }
+
+    /// Sends the server a line of chat, for every player to read (it comes back, to the speaker too, with a later tick: see
+    /// [`Session::take_chat_lines`]). A replay says nothing to anyone.
+    pub fn send_chat(&mut self, text: &str) {
+        if self.mode != Mode::Playing {
+            return;
+        }
+        let _ = self.client.send_chat(text);
+    }
+
+    /// The lines of chat that have arrived since this was last called, oldest first, as they read on the screen.
+    pub fn take_chat_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.chat_lines)
     }
 
     /// The answers to commands that have arrived since this was last called, oldest first.
@@ -1542,6 +1595,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             tick,
             mode: self.mode,
             own_client,
+            own_key: self.own_key,
         });
         let result = with(&mut self.client_host, &mut context);
         let outgoing = context.into_outgoing();
@@ -1569,9 +1623,75 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         }
     }
 
-    /// Runs a line typed with a period (`.ambient 20`) and returns what to tell the player.
-    pub fn client_command(&mut self, line: &str) -> String {
-        self.with_client_context(|host, context| host.command(line, context))
+    /// Runs a line typed with a period (`.ambient 20`) and returns what to tell the player now. `None` is a line that holds a
+    /// command of the server (`.ambient {/light}`) and waits for it: what it says comes later, with the answers to commands
+    /// ([`Session::take_command_replies`]).
+    pub fn client_command(&mut self, line: &str) -> Option<String> {
+        let text = line.trim().trim_start_matches('.');
+        match WindowLine::new(Sigil::Client, text) {
+            Ok(line) => self.go_on_with(line),
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
+    /// Sends the server a line typed with a slash (`/tp 1 2 {.where}`), after running the `{.}` holes in it, which only this window
+    /// can run (see [`line_language`]). If one fails nothing is sent and the error is what to tell the player. A line in which a
+    /// `{.}` hole holds a command of the server is sent when that command has been run and answered; a failure then comes with
+    /// the answers to commands.
+    pub fn send_command_line(&mut self, line: &str) -> Result<(), String> {
+        let line = line.trim_start();
+        let Some(sigil) = line.chars().next().and_then(Sigil::from_character) else {
+            self.send_command(line);
+            return Ok(());
+        };
+        let line = WindowLine::new(sigil, &line[sigil.character().len_utf8()..])
+            .map_err(|error| error.to_string())?;
+        self.go_on_with(line).map_or(Ok(()), Err)
+    }
+
+    /// Goes on with a typed line: sends it if it is the server's and is ready, asks the server if it must wait, and returns
+    /// what to tell the player now, if anything.
+    fn go_on_with(&mut self, mut line: WindowLine) -> Option<String> {
+        let step = self.with_client_context(|host, context| host.go_on(&mut line, context));
+        match step {
+            Ok(Step::Send(text)) => {
+                self.send_command(&text);
+                None
+            }
+            Ok(Step::Show(value)) => Some(value.to_text()),
+            Ok(Step::Ask(question)) => {
+                if self.mode != Mode::Playing {
+                    return Some("a replay cannot ask the server anything".to_owned());
+                }
+                let request = self.next_hole_request;
+                self.next_hole_request = request.wrapping_add(1);
+                self.waiting_lines.insert(request, line);
+                self.send_game_message(
+                    HoleRequest::kind(),
+                    HoleRequest {
+                        request,
+                        line: question.line,
+                    }
+                    .encode(),
+                );
+                None
+            }
+            Err(failure) => Some(failure.to_string()),
+        }
+    }
+
+    /// The server answered for a hole. The line that waited goes on; in a replay, where no line waits, a failure the recorded
+    /// player was told of is shown.
+    fn hole_answered(&mut self, answer: HoleAnswer) {
+        let said = match self.waiting_lines.remove(&answer.request) {
+            Some(mut line) => match line.answer(answer.outcome) {
+                Ok(()) => self.go_on_with(line),
+                Err(failure) => Some(failure.to_string()),
+            },
+            None if self.mode == Mode::Replaying => answer.outcome.err(),
+            None => None,
+        };
+        self.command_replies.extend(said);
     }
 
     /// The HUD lines of the client plugins, one each (the question the server is waiting on is not among them: it is on the
@@ -1651,6 +1771,14 @@ mod package_tests {
     fn joined_with_bytes(
         package: Vec<u8>,
     ) -> Result<Session<Box<dyn Connection>, ExampleGame>, SessionError> {
+        joined_as("player", package)
+    }
+
+    /// A session joined asking to be called `nickname`.
+    fn joined_as(
+        nickname: &str,
+        package: Vec<u8>,
+    ) -> Result<Session<Box<dyn Connection>, ExampleGame>, SessionError> {
         let served = content();
         let world = served.new_world(7);
         let (listener, connector) = loopback_listener();
@@ -1669,6 +1797,7 @@ mod package_tests {
         Session::<_, ExampleGame>::connect(
             connection,
             &Identity::from_secret([1; 32]),
+            nickname,
             Mode::Playing,
             3,
             camera_at([16.0, 110.0, 16.0], 0.0, 0.0),
@@ -1676,6 +1805,29 @@ mod package_tests {
                 server.step();
             },
         )
+    }
+
+    #[test]
+    fn a_session_asks_the_server_for_the_name_the_player_chose_and_learns_what_it_was_given() {
+        let session = joined_as("Alex Smith", compiled_in().encode()).unwrap();
+        assert_eq!(
+            session.client().world().server_info().nickname.as_str(),
+            "Alex_Smith"
+        );
+    }
+
+    #[test]
+    fn chat_reads_as_the_name_in_angle_brackets_and_the_text_and_the_servers_own_words_as_they_are()
+    {
+        let speaker = protocol::Speaker {
+            key: protocol::PlayerKey::new([1; 32]),
+            nickname: protocol::Nickname::parse("Bo_2").unwrap(),
+        };
+        assert_eq!(chat_text(Some(&speaker), "hi {>1+1}"), "<Bo_2> hi {>1+1}");
+        assert_eq!(
+            chat_text(None, "you are chatting too fast"),
+            "you are chatting too fast"
+        );
     }
 
     /// The package the client's own copy of the game would make.

@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 
 use block_models::BlockTable;
 use client::{ClientEntities, ClientEntity};
+use line_language::{Call, CommandValue, Failure, Runner, Sigil, Step, WindowLine};
 use namespaced_id::NamespacedId;
 use player_presence::PlayerState;
 use plugin_host::{Arguments, CommandSpec, Prompt};
-use protocol::{ClientId, Message, Tick, check_message};
+use protocol::{ClientId, Message, PlayerKey, Tick, check_message};
 use renderer::Camera;
 use winit::keyboard::KeyCode;
 use world_view::{RayHit, ViewChannels};
@@ -131,6 +132,8 @@ pub(crate) struct SessionView<'a> {
     pub tick: Tick,
     pub mode: Mode,
     pub own_client: ClientId,
+    /// The player's public key: who they are to a server. A recording being watched has none of its own.
+    pub own_key: PlayerKey,
 }
 
 impl std::fmt::Debug for ClientContext<'_> {
@@ -238,6 +241,11 @@ impl<'a> ClientContext<'a> {
         self.view.own_client
     }
 
+    /// The player's public key, if they are playing: who they are to a server, which they may be asked for.
+    pub fn own_key(&self) -> Option<PlayerKey> {
+        (self.view.mode == Mode::Playing).then_some(self.view.own_key)
+    }
+
     pub fn mode(&self) -> Mode {
         self.view.mode
     }
@@ -285,7 +293,8 @@ type HudHook = Box<dyn FnMut(&ClientContext<'_>) -> Option<String> + Send>;
 type OverlayHook = Box<dyn FnMut(&ClientContext<'_>) -> Option<ui::Ui> + Send>;
 type AppearanceHook = Box<dyn Fn(&ClientEntity) -> Option<Appearance> + Send>;
 type ActionHook = Box<dyn FnMut(&mut ClientContext<'_>) + Send>;
-type CommandHook = Box<dyn FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> String + Send>;
+type CommandHook =
+    Box<dyn FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> Result<String, String> + Send>;
 
 struct KeyBinding {
     keys: Vec<KeyCode>,
@@ -451,11 +460,14 @@ impl ClientRegistrar<'_> {
     }
 
     /// A command the player types with a period (`.ambient`). The host checks the call against the spec,
-    /// which should have been made `with_prefix('.')`; the handler answers with the line to show.
+    /// which should have been made `with_prefix('.')`; the handler answers with the line to show, as an error if it did not do
+    /// what was asked and that is not already so: a line with the command in a hole stops there.
     pub fn command(
         &mut self,
         spec: CommandSpec,
-        run: impl FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> String + Send + 'static,
+        run: impl FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> Result<String, String>
+        + Send
+        + 'static,
     ) {
         let name = spec.name().to_owned();
         let entry = CommandEntry {
@@ -479,6 +491,53 @@ impl ClientRegistrar<'_> {
         }
     }
 }
+
+/// Runs the commands of the window that a line reaches: the line's own, if it is one, and its `{.}` holes. A server command or
+/// code is not run here: the window cannot wait for the server's answer in the middle of a line.
+struct WindowRunner<'host, 'view> {
+    host: &'host mut ClientHost,
+    context: &'host mut ClientContext<'view>,
+}
+
+impl Runner for WindowRunner<'_, '_> {
+    fn command(&mut self, sigil: Sigil, call: &Call) -> Result<CommandValue, String> {
+        // (a command of the server in a hole of the window is asked of the server by the line, and never gets here)
+        debug_assert_eq!(sigil, Sigil::Client);
+        let name = call.name.as_str();
+        if name.is_empty() {
+            return Ok(CommandValue::Text(self.host.usages()));
+        }
+        let parsed = match self.host.commands.get(name) {
+            Some(entry) => entry.spec.parse_items(&call.items),
+            None => {
+                return Err(format!(
+                    "unknown client command .{name}; {}",
+                    self.host.usages()
+                ));
+            }
+        };
+        let arguments = parsed?;
+        if name == "help" {
+            let wanted = arguments.present(0).then(|| arguments.word(0));
+            return self.host.help(wanted).map(CommandValue::Text);
+        }
+        if name == "keys" {
+            return Ok(CommandValue::Text(self.host.bindings()));
+        }
+        let entry = self
+            .host
+            .commands
+            .get_mut(name)
+            .expect("the command was just found");
+        (entry.run)(self.context, &arguments).map(CommandValue::Text)
+    }
+
+    fn code(&mut self, _: &str) -> Result<CommandValue, String> {
+        Err(NO_CODE_YET.to_owned())
+    }
+}
+
+const NO_CODE_YET: &str = "code in a command of the window cannot be run yet: the window would have to ask the server in the middle of the line";
 
 impl ClientHost {
     /// Registers the shell's own client commands, then every plugin's, in order of plugin identifier.
@@ -605,33 +664,18 @@ impl ClientHost {
         }
     }
 
-    /// Runs a typed line that starts with a period and returns what to tell the player.
-    pub(crate) fn command(&mut self, line: &str, context: &mut ClientContext<'_>) -> String {
-        let text = line.trim().trim_start_matches('.');
-        let mut words = text.split_whitespace();
-        let Some(name) = words.next() else {
-            return self.usages();
+    /// Goes on with a typed line as far as it can without the server: runs the `{.}` holes in it (and, for a line that starts
+    /// with a period, its own command), which only the window can run. See [`WindowLine`].
+    pub(crate) fn go_on(
+        &mut self,
+        line: &mut WindowLine,
+        context: &mut ClientContext<'_>,
+    ) -> Result<Step, Failure> {
+        let mut runner = WindowRunner {
+            host: self,
+            context,
         };
-        let words: Vec<&str> = words.collect();
-        let parsed = match self.commands.get(name) {
-            Some(entry) => entry.spec.parse(&words),
-            None => return format!("unknown client command .{name}; {}", self.usages()),
-        };
-        let arguments = match parsed {
-            Ok(arguments) => arguments,
-            Err(reply) => return reply,
-        };
-        if name == "help" {
-            return self.help(arguments.present(0).then(|| arguments.word(0)));
-        }
-        if name == "keys" {
-            return self.bindings();
-        }
-        let entry = self
-            .commands
-            .get_mut(name)
-            .expect("the command was just found");
-        (entry.run)(context, &arguments)
+        line.go_on(&mut runner)
     }
 
     /// `client commands: .ambient [LEVEL], .help [COMMAND]`.
@@ -645,18 +689,58 @@ impl ClientHost {
     }
 
     /// What `.help` says: every command with its summary, or the one asked about.
-    pub(crate) fn help(&self, wanted: Option<&str>) -> String {
+    pub(crate) fn help(&self, wanted: Option<&str>) -> Result<String, String> {
         let describe =
             |entry: &CommandEntry| format!("{}: {}", entry.spec.usage(), entry.spec.summary());
         match wanted {
-            None => self.usages(),
+            None => Ok(self.usages()),
             Some(name) => {
                 let name = name.trim_start_matches('.');
                 match self.commands.get(name) {
-                    Some(entry) => describe(entry),
-                    None => format!("there is no client command .{name}; {}", self.usages()),
+                    Some(entry) => Ok(describe(entry)),
+                    None => Err(format!(
+                        "there is no client command .{name}; {}",
+                        self.usages()
+                    )),
                 }
             }
+        }
+    }
+}
+
+/// What a line comes to at once, for tests of the window's commands: none of them waits for a server.
+#[cfg(test)]
+impl ClientHost {
+    /// What a line that starts with a period tells the player.
+    pub(crate) fn command(&mut self, line: &str, context: &mut ClientContext<'_>) -> String {
+        let text = line.trim().trim_start_matches('.');
+        let mut line = match WindowLine::new(Sigil::Client, text) {
+            Ok(line) => line,
+            Err(error) => return error.to_string(),
+        };
+        match self.go_on(&mut line, context) {
+            Ok(Step::Show(value)) => value.to_text(),
+            Ok(other) => panic!("a line of the window ended as {other:?}"),
+            Err(failure) => failure.to_string(),
+        }
+    }
+
+    /// What is sent for a line of the server, or what the player is told in its place.
+    pub(crate) fn line_for_the_server(
+        &mut self,
+        line: &str,
+        context: &mut ClientContext<'_>,
+    ) -> Result<String, String> {
+        let line = line.trim_start();
+        let Some(sigil) = line.chars().next().and_then(Sigil::from_character) else {
+            return Ok(line.to_owned());
+        };
+        let text = &line[sigil.character().len_utf8()..];
+        let mut line = WindowLine::new(sigil, text).map_err(|error| error.to_string())?;
+        match self.go_on(&mut line, context) {
+            Ok(Step::Send(line)) => Ok(line),
+            Ok(other) => panic!("a line of the server ended as {other:?}"),
+            Err(failure) => Err(failure.to_string()),
         }
     }
 }
@@ -796,6 +880,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         let result = with(&mut host, &mut context);
         (result, context.into_outgoing())
@@ -881,7 +966,7 @@ mod tests {
         );
         let command = |registrar: &mut ClientRegistrar<'_>| {
             registrar.command(CommandSpec::new("go", "goes").with_prefix('.'), |_, _| {
-                String::new()
+                Ok(String::new())
             });
         };
         assert_eq!(
@@ -892,7 +977,7 @@ mod tests {
         let ambient = |registrar: &mut ClientRegistrar<'_>| {
             registrar.command(
                 CommandSpec::new("ambient", "mine").with_prefix('.'),
-                |_, _| String::new(),
+                |_, _| Ok(String::new()),
             );
         };
         assert_eq!(
@@ -1064,6 +1149,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         assert_eq!(
             context
@@ -1153,7 +1239,7 @@ mod tests {
                 CommandSpec::new("pick", "picks a block")
                     .with_prefix('.')
                     .argument(Argument::integer("slot")),
-                |_, arguments| format!("picked {}", arguments.integer(0)),
+                |_, arguments| Ok(format!("picked {}", arguments.integer(0))),
             );
         })];
         let (replies, _) = with_host(plugins, |host, context| {
@@ -1169,6 +1255,192 @@ mod tests {
                 "usage: .pick SLOT",
                 "picked 4"
             ]
+        );
+    }
+
+    /// Commands of the window for the tests of holes: `.name` says Alex, `.pair` says two words, `.say` joins its words with
+    /// a plus, `.pick` takes a whole number, `.mark` writes down that it ran.
+    fn plugin_with_window_commands(log: &Log) -> Vec<Box<dyn ClientPlugin>> {
+        let log = Arc::clone(log);
+        vec![plugin("test:p", move |registrar| {
+            registrar.command(
+                CommandSpec::new("name", "says a name").with_prefix('.'),
+                |_, _| Ok("Alex".to_owned()),
+            );
+            registrar.command(
+                CommandSpec::new("pair", "says two words").with_prefix('.'),
+                |_, _| Ok("1 2".to_owned()),
+            );
+            registrar.command(
+                CommandSpec::new("say", "says words")
+                    .with_prefix('.')
+                    .argument(Argument::rest("words")),
+                |_, arguments| Ok(arguments.rest(0).join("+")),
+            );
+            registrar.command(
+                CommandSpec::new("pick", "picks a slot")
+                    .with_prefix('.')
+                    .argument(Argument::integer("slot")),
+                |_, arguments| Ok(format!("picked {}", arguments.integer(0))),
+            );
+            let log = Arc::clone(&log);
+            registrar.command(
+                CommandSpec::new("mark", "writes down that it ran").with_prefix('.'),
+                move |_, _| {
+                    log.lock().unwrap().push("mark".to_owned());
+                    Ok("marked".to_owned())
+                },
+            );
+        })]
+    }
+
+    #[test]
+    fn a_command_of_the_window_may_hold_commands_of_the_window_in_holes() {
+        let log: Log = Arc::default();
+        let (replies, _) = with_host(plugin_with_window_commands(&log), |host, context| {
+            [
+                ".say hi {.name}",
+                ".say {.say {.name} {.pair}} x",
+                ".say a{.name}b {.pair}",
+                r".say \{.name\} {.name}",
+                "say {.name}",
+            ]
+            .map(|line| host.command(line, context))
+        });
+        assert_eq!(
+            replies,
+            [
+                "hi+Alex",
+                "Alex+1+2+x",
+                "aAlexb+1+2",
+                "{.name}+Alex",
+                "Alex"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hole_that_fails_in_a_window_command_is_named_and_what_ran_before_is_said() {
+        let log: Log = Arc::default();
+        let (replies, _) = with_host(plugin_with_window_commands(&log), |host, context| {
+            [
+                ".pick {.name}",
+                ".say {.mark} {.nonsense}",
+                ".say {>1+1}",
+                ".say {.name",
+                ".{.name} x",
+            ]
+            .map(|line| host.command(line, context))
+        });
+        assert_eq!(
+            replies[0],
+            "usage: .pick SLOT; SLOT must be a whole number, and hole 1 (at character 7) gave text (1 hole before it already ran and is not undone)",
+            "a command of the window gives text, which is not a whole number, and nothing is converted by guessing"
+        );
+        assert!(
+            replies[1].starts_with(
+                "hole 2 (at character 14): unknown client command .nonsense; client commands: "
+            ) && replies[1].ends_with("(1 hole before it already ran and is not undone)"),
+            "{}",
+            replies[1]
+        );
+        assert_eq!(lines(&log), ["mark"]);
+        assert_eq!(
+            replies[2],
+            format!("hole 1 (at character 6): {NO_CODE_YET}")
+        );
+        assert!(
+            replies[3].starts_with("the hole that opens at character 6 is never closed"),
+            "{}",
+            replies[3]
+        );
+        assert!(replies[4].starts_with("a hole cannot be the name of a command"));
+    }
+
+    #[test]
+    fn a_line_for_the_server_has_its_holes_of_the_window_run_and_nothing_else_changed() {
+        let log: Log = Arc::default();
+        let (lines_made, _) = with_host(plugin_with_window_commands(&log), |host, context| {
+            [
+                "/tp 1 2 3",
+                "/say {.name} {/other {.name}} \\{.name\\}",
+                "/say {.pair}",
+                "  /say {.name}",
+                ">x = {.name} + {.pair}; y = \"{.name}\"",
+                "/say {>f({.name})}",
+                "hello {.name}",
+            ]
+            .map(|line| host.line_for_the_server(line, context))
+        });
+        let made: Vec<&str> = lines_made
+            .iter()
+            .map(|made| made.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            made,
+            [
+                "/tp 1 2 3",
+                "/say Alex {/other Alex} \\{.name\\}",
+                "/say 1 2",
+                "/say Alex",
+                ">x = 'Alex' + '1 2'; y = \"{.name}\"",
+                "/say {>f('Alex')}",
+                "hello {.name}",
+            ],
+            "text goes in as text, code gets literals, what is not a window hole is as it was typed, and chat is not read at all"
+        );
+    }
+
+    #[test]
+    fn a_line_for_the_server_that_cannot_be_made_ready_says_why_and_a_result_that_is_a_brace_is_escaped()
+     {
+        let log: Log = Arc::default();
+        let plugins = {
+            let mut plugins = plugin_with_window_commands(&log);
+            plugins.push(plugin("test:q", |registrar| {
+                registrar.command(
+                    CommandSpec::new("braces", "says braces").with_prefix('.'),
+                    |_, _| Ok("{/x} \\ }".to_owned()),
+                );
+                registrar.command(
+                    CommandSpec::new("long", "says a lot").with_prefix('.'),
+                    |_, _| Ok("a".repeat(1000)),
+                );
+            }));
+            plugins
+        };
+        let (made, _) = with_host(plugins, |host, context| {
+            (
+                host.line_for_the_server("/say {.braces}", context),
+                host.line_for_the_server("/say {.nope}", context),
+                host.line_for_the_server("/say {.long} {.long}", context),
+                host.line_for_the_server("/say {.name", context),
+                host.line_for_the_server(&format!("/say {}", "a".repeat(1010)), context),
+                host.line_for_the_server(&format!("/{}{{.long}}", "a".repeat(23)), context),
+                host.line_for_the_server(&format!("/{}{{.long}}", "a".repeat(24)), context),
+            )
+        });
+        assert_eq!(made.0.unwrap(), r"/say \{/x\} \\ \}");
+        assert!(
+            made.1
+                .unwrap_err()
+                .starts_with("hole 1 (at character 6): unknown client command .nope")
+        );
+        assert!(made.2.unwrap_err().contains("longer than 1024"));
+        assert!(made.3.unwrap_err().contains("never closed"));
+        assert_eq!(
+            made.4.unwrap().len(),
+            1015,
+            "a line with no hole is not touched"
+        );
+        assert_eq!(
+            made.5.unwrap().len(),
+            1024,
+            "the longest line there may be is allowed"
+        );
+        assert!(
+            made.6.unwrap_err().contains("1025 bytes"),
+            "and one byte more is not"
         );
     }
 
@@ -1279,6 +1551,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         assert_eq!(context.blocks_with(&FLAG), [id("a:one"), id("b:four")]);
     }

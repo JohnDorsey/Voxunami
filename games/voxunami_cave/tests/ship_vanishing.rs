@@ -375,11 +375,15 @@ fn a_vanish_that_is_asked_for_is_said_so_and_a_command_that_is_not_one_says_how_
     assert_eq!(say(&mut scene, &mut pilot, "/ship vanish off"), VANISH_OFF);
     assert_eq!(
         say(&mut scene, &mut pilot, "/ship vanish maybe"),
-        "usage: /ship create [all] | push X Y Z | hold on|off | pilot | sit | buckle | unbuckle | undock | vanish on|off | distance [SIMULATE [UNLOAD]|everywhere]"
+        "usage: /ship vanish on|off; STATE must be on or off"
     );
     assert_eq!(
         say(&mut scene, &mut pilot, "/ship vanish"),
-        "usage: /ship create [all] | push X Y Z | hold on|off | pilot | sit | buckle | unbuckle | undock | vanish on|off | distance [SIMULATE [UNLOAD]|everywhere]"
+        "usage: /ship vanish on|off"
+    );
+    assert_eq!(
+        say(&mut scene, &mut pilot, "/ship fly"),
+        "usage: /ship create [all], /ship push X Y Z, /ship hold on|off, /ship pilot, /ship sit, /ship buckle, /ship unbuckle, /ship undock, /ship vanish on|off, /ship distance, /ship distance SIMULATE [UNLOAD]"
     );
     // Away from every ship there is none to tell.
     pilot.send_command("/tp 40 300 40");
@@ -411,7 +415,7 @@ fn a_pilot_whose_ship_cannot_be_found_is_asked_and_can_go_to_the_spawn() {
     assert!(back.hud_text().starts_with(LOST), "{}", back.hud_text());
     assert!(!in_memory(&scene, 0));
     assert_eq!(
-        back.client_command(".choose 1"),
+        back.client_command(".choose 1").unwrap(),
         "you chose Go to the world spawn"
     );
     tick_and_follow(&mut scene, &mut back, 3);
@@ -433,7 +437,7 @@ fn voxel_space_in_voxels(pose: &voxel_space::EntityPose) -> [f64; 3] {
 fn a_pilot_whose_ship_cannot_be_found_can_quit_instead() {
     let (mut scene, mut back) = pilot_whose_ship_is_lost();
     assert_eq!(
-        back.client_command(".choose 3"),
+        back.client_command(".choose 3").unwrap(),
         "you chose Quit to the title"
     );
     scene.ticks(3);
@@ -463,7 +467,7 @@ fn a_pilot_whose_ship_would_land_in_a_block_is_asked_and_can_have_the_ship_moved
     let (mut scene, mut back, pose) = pilot_whose_ship_would_land_in_a_block();
     let place_in_the_ship = eyes_in_their_frame(&scene, 2);
     assert_eq!(
-        back.client_command(".choose 1"),
+        back.client_command(".choose 1").unwrap(),
         "you chose Move the ship to the nearest free place"
     );
     tick_and_follow(&mut scene, &mut back, 3);
@@ -482,7 +486,7 @@ fn a_pilot_whose_ship_would_land_in_a_block_is_asked_and_can_have_the_ship_moved
 fn a_pilot_whose_ship_would_land_in_a_block_can_have_the_block_broken() {
     let (mut scene, mut back, pose) = pilot_whose_ship_would_land_in_a_block();
     assert_eq!(
-        back.client_command(".choose 2"),
+        back.client_command(".choose 2").unwrap(),
         "you chose Break the terrain that is in the way"
     );
     tick_and_follow(&mut scene, &mut back, 3);
@@ -507,7 +511,7 @@ fn a_pilot_whose_ship_would_land_in_a_block_can_leave_the_ship_behind_and_the_sh
     let mut back = pilot_returns(&mut scene);
     assert!(back.hud_text().starts_with(BLOCKED), "{}", back.hud_text());
     assert_eq!(
-        back.client_command(".choose 5"),
+        back.client_command(".choose 5").unwrap(),
         "you chose Go to the world spawn and leave the ship behind"
     );
     tick_and_follow(&mut scene, &mut back, 3);

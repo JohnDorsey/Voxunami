@@ -1176,3 +1176,171 @@ fn a_walker_on_a_planet_cannot_buckle_to_it() {
         "ship 0 is a planet: there is nothing to be carried by"
     );
 }
+
+#[test]
+fn a_script_of_a_walker_on_a_planet_reads_the_planet_and_where_they_are_on_it() {
+    let mut scene = Scene::new();
+    let centre = make_the_planet(&mut scene);
+    let mut player = scene
+        .rig
+        .join_walking([0.5, TOP_OF_THE_PLANET + 15.0, 0.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+    tick_and_follow(&mut scene, &mut player, 80);
+    assert_eq!(player_pose(&scene, 1).grid, planet(), "aboard the planet");
+
+    // a planet is no ship, and standing on it puts the player on it
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">(get_calling_player().planet.number, get_calling_player().ship, get_calling_player().position_in_ship)"
+        ),
+        "(0, None, None)"
+    );
+    // their place on the planet is their place in its own coordinates
+    let [_, height, _] = in_voxels(player_pose(&scene, 1).position);
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">get_calling_player().position_in_planet.y",
+    );
+    let on_it: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
+    assert!((on_it - height).abs() < 0.05, "{on_it} against {height}");
+    // in the level they are where the planet's middle and their place on it add up to
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">get_calling_player().position_in_level.y - get_calling_player().position_in_planet.y",
+    );
+    let difference: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
+    assert!(
+        (difference - centre).abs() < 0.05,
+        "{difference} against {centre}"
+    );
+    let said = say(
+        &mut scene,
+        &mut player,
+        ">get_calling_player().planet.position_in_level.y",
+    );
+    let middle: f64 = said.parse().unwrap_or_else(|_| panic!("{said}"));
+    assert!((middle - centre).abs() < 1e-6, "{middle} against {centre}");
+    // standing still on it, they go nowhere against it
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">v = get_calling_player().velocity_in_planet
+abs(v.x) + abs(v.y) + abs(v.z) < 0.01"
+        ),
+        "True"
+    );
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player().velocity_in_ship is None"
+        ),
+        "True"
+    );
+    assert_eq!(
+        say(&mut scene, &mut player, ">get_calling_player().planet.name"),
+        "'voxunami_cave:small_planet_v1'"
+    );
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">server.planets.get_by_name('small_planet_v1') == get_calling_player().planet"
+        ),
+        "True"
+    );
+}
+
+#[test]
+fn a_planet_lists_the_players_who_name_it_and_the_level_lists_them_too() {
+    let mut scene = Scene::new();
+    make_the_planet(&mut scene);
+    let mut player = scene
+        .rig
+        .join_walking([0.5, TOP_OF_THE_PLANET + 15.0, 0.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player]);
+    tick_and_follow(&mut scene, &mut player, 80);
+    assert_eq!(player_pose(&scene, 1).grid, planet(), "aboard the planet");
+    // the player names the planet, and the planet lists the player
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">get_calling_player() in get_calling_player().planet.players"
+        ),
+        "True"
+    );
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">server.planets.get_all()[0].players == [get_calling_player()]"
+        ),
+        "True"
+    );
+    // a planet the player is not on or near has no one: only the players that name a planet are listed by it
+    scene.run(|world| {
+        let generator = world
+            .data()
+            .main()
+            .terrain
+            .generators()
+            .runtime_id(&voxunami_cave::generators::small_planet_generator_identifier())
+            .expect("the world has the planet's generator");
+        let other = world
+            .create_grid(
+                LevelIndex::MAIN,
+                GridPose::new(
+                    WorldPosition::new(BrickCoordinate::ORIGIN, [30_000_000.0, 0.0, 0.0]),
+                    Orientation::IDENTITY,
+                ),
+            )
+            .unwrap();
+        world
+            .set_grid_terrain(
+                other,
+                GridTerrain {
+                    generator,
+                    extent: BrickBox::around(BrickCoordinate::ORIGIN, 2000),
+                    mass: MASS,
+                },
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">[(planet.number, len(planet.players)) for planet in server.planets.get_all()]"
+        ),
+        "[(0, 1), (1, 0)]"
+    );
+    // another player on it is listed too
+    let mut second = scene
+        .rig
+        .join_walking([6.5, TOP_OF_THE_PLANET + 15.0, 0.5], 0.0, 0.0);
+    scene.rig.settle(&mut [&mut player, &mut second]);
+    tick_and_follow(&mut scene, &mut player, 80);
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">[p.nickname for p in server.planets.get_all()[0].players]"
+        ),
+        "['player', 'player_2']"
+    );
+    // everyone on a planet is in its level
+    assert_eq!(
+        say(
+            &mut scene,
+            &mut player,
+            ">all(p in p.level.players for p in server.planets.get_all()[0].players)"
+        ),
+        "True"
+    );
+}

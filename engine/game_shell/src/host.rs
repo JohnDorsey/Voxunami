@@ -6,10 +6,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use plugin_host::{Plugin, PluginHost};
+use plugin_host::{Ops, Plugin, PluginHost, Roots, Rules};
+use protocol::PlayerKey;
 use server::{FarShipSettings, Server, ServerConfig, ServerError, ShipSettings};
 use transport::loopback::{LoopbackConnection, LoopbackConnector, loopback_listener};
 use transport::tcp::{TcpConnection, TcpServerListener};
@@ -18,6 +20,7 @@ use world_storage::file::write_atomically;
 use world_storage::{DirectoryShipFiles, MemoryShipFiles, ShipFiles, WorldData};
 
 use crate::definition::{GameContent, GameDefinition};
+use crate::permission_files::{ops_file, ops_kept_in, rules_file, rules_kept_in};
 
 /// How far beyond the drawn distance a client watches, so every drawn brick has its neighbours.
 pub const WATCH_MARGIN_BRICKS: i128 = 2;
@@ -55,6 +58,27 @@ fn server_config<G: GameDefinition>(
     config
 }
 
+/// Who can reach a server, which decides what it takes on trust, and who may do what with it.
+struct Reach {
+    /// Challenges from a counter, so that a session is the same every time: only for clients in this process.
+    counted_challenges: bool,
+    roots: Roots,
+    ops: Ops,
+    rules: Rules,
+}
+
+impl Reach {
+    /// A server only this process can reach: every player of it is root.
+    fn this_process() -> Self {
+        Self {
+            counted_challenges: true,
+            roots: Roots::everyone(),
+            ops: Ops::none(),
+            rules: Rules::none(),
+        }
+    }
+}
+
 /// Where a server keeps the files of its ships, and how it keeps them.
 struct ShipKeeping {
     files: Box<dyn ShipFiles>,
@@ -69,13 +93,17 @@ fn new_server<G: GameDefinition>(
     view_radius_bricks: i128,
     listener: Box<dyn Listener>,
     plugins: Vec<Box<dyn Plugin>>,
-    counted_challenges: bool,
     ships: ShipKeeping,
+    reach: Reach,
 ) -> Result<Server, ServerError> {
     // A game's plugins are fixed when it is built, so a set that cannot be registered is a mistake in
     // the game that its tests find, not a condition to recover from.
     let logic = PluginHost::new(plugins, &world)
-        .unwrap_or_else(|error| panic!("the plugins of {} cannot be registered: {error}", G::id()));
+        .unwrap_or_else(|error| panic!("the plugins of {} cannot be registered: {error}", G::id()))
+        .with_roots(reach.roots)
+        .with_ops(reach.ops)
+        .with_rules(reach.rules)
+        .with_ticks_per_second(G::ticks_per_second());
     // Every message the plugins declare is tested on its samples before a client can send one.
     if let Err(errors) = logic.check_messages() {
         panic!("a message of {} does not round-trip: {errors:#?}", G::id());
@@ -84,7 +112,7 @@ fn new_server<G: GameDefinition>(
         server_config::<G>(
             content.package_data().encode(),
             view_radius_bricks,
-            counted_challenges,
+            reach.counted_challenges,
             ships.settings,
             ships.far_ships.or_else(G::far_ships),
         ),
@@ -98,7 +126,8 @@ fn new_server<G: GameDefinition>(
 }
 
 /// A server for `world`, and the way to connect to it from this process. The caller decides when
-/// it ticks. Its ships that are put away are kept in memory.
+/// it ticks. Its ships that are put away are kept in memory. Nothing outside the process can reach it, so every player of it is
+/// root (as the player at this computer is: scripting-spec.md 7.2); [`build_server_with_roots`] says otherwise.
 pub fn build_server<G: GameDefinition>(
     content: &G::Content,
     world: WorldData,
@@ -131,6 +160,25 @@ pub fn build_server_with<G: GameDefinition>(
     plugins: Vec<Box<dyn Plugin>>,
     ship_files: Box<dyn ShipFiles>,
 ) -> Result<(Server, LoopbackConnector), ServerError> {
+    build_server_with_roots::<G>(
+        content,
+        world,
+        view_radius_bricks,
+        plugins,
+        ship_files,
+        Roots::everyone(),
+    )
+}
+
+/// Like [`build_server_with`], with this said of who is root: for tests of what a player who is not may do.
+pub fn build_server_with_roots<G: GameDefinition>(
+    content: &G::Content,
+    world: WorldData,
+    view_radius_bricks: i128,
+    plugins: Vec<Box<dyn Plugin>>,
+    ship_files: Box<dyn ShipFiles>,
+    roots: Roots,
+) -> Result<(Server, LoopbackConnector), ServerError> {
     let (listener, connector) = loopback_listener();
     let server = new_server::<G>(
         content,
@@ -138,11 +186,16 @@ pub fn build_server_with<G: GameDefinition>(
         view_radius_bricks,
         Box::new(listener),
         plugins,
-        true,
         ShipKeeping {
             files: ship_files,
             settings: ShipSettings::default(),
             far_ships: None,
+        },
+        Reach {
+            counted_challenges: true,
+            roots,
+            ops: Ops::none(),
+            rules: Rules::none(),
         },
     )?;
     Ok((server, connector))
@@ -163,12 +216,12 @@ pub fn build_server_telling_of_far_ships<G: GameDefinition>(
         view_radius_bricks,
         Box::new(listener),
         plugins,
-        true,
         ShipKeeping {
             files: Box::new(MemoryShipFiles::new()),
             settings: ShipSettings::default(),
             far_ships: Some(far_ships),
         },
+        Reach::this_process(),
     )?;
     Ok((server, connector))
 }
@@ -219,14 +272,20 @@ pub struct HostSettings {
     /// Where players on other machines connect, if anywhere.
     pub network: Option<Box<dyn Listener>>,
     /// The file the world is kept in, if it is kept in one. The files of its ships are in the folder beside it, and an autosave
-    /// writes there.
-    pub world_file: Option<PathBuf>,
+    /// writes there. Said with [`HostSettings::keep_world_and_lists`], so that no world is kept without its ops and rules.
+    world_file: Option<PathBuf>,
     pub autosave: Option<Autosave>,
     /// Print a line when a player joins or leaves.
     pub announce_players: bool,
     /// How ships are kept: how near a player has to be for them to move, how far off for them to be put in files, and what a pilot's logout
     /// does to them.
     pub ships: ShipSettings,
+    /// Who is root. Nobody, unless said: a server that others can reach must not make a root of whoever comes.
+    pub roots: Roots,
+    /// Who is an op. Nobody, unless said or read from a list ([`HostSettings::keep_world_and_lists`]).
+    pub ops: Ops,
+    /// The groups and rules. None, unless said or read from their file ([`HostSettings::keep_world_and_lists`]).
+    pub rules: Rules,
 }
 
 impl HostSettings {
@@ -239,6 +298,38 @@ impl HostSettings {
             autosave: None,
             announce_players: false,
             ships: ShipSettings::default(),
+            roots: Roots::nobody(),
+            ops: Ops::none(),
+            rules: Rules::none(),
+        }
+    }
+
+    /// Keeps the world in `world_file`, if one is named, and reads the ops and the rules from their files, where every change
+    /// to them is then written: `ops_list` and `rules`, or the files beside the world file under its name with `.ops` and
+    /// `.rules` after it. With neither a world nor a file named, they last as long as the server. The error is why one could
+    /// not be read.
+    pub fn keep_world_and_lists(
+        &mut self,
+        world_file: Option<PathBuf>,
+        ops_list: Option<PathBuf>,
+        rules: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if let Some(list) = ops_file(world_file.as_deref(), ops_list) {
+            self.ops = ops_kept_in(list)?;
+        }
+        if let Some(file) = rules_file(world_file.as_deref(), rules) {
+            self.rules = rules_kept_in(file)?;
+        }
+        self.world_file = world_file;
+        Ok(())
+    }
+
+    /// A server started by the player at this computer, who is this key: they are root and nobody else is, whether or not
+    /// others can join over a network (scripting-spec.md 7.2).
+    pub fn of_the_player(view_radius_bricks: i128, player: PlayerKey) -> Self {
+        Self {
+            roots: Roots::of([player]),
+            ..Self::local(view_radius_bricks)
         }
     }
 }
@@ -282,12 +373,29 @@ fn panic_reason(panic: &(dyn std::any::Any + Send)) -> String {
 
 type ServerOutcome<G> = Result<(WorldData, <G as GameDefinition>::Content), ServerFailure>;
 
+/// A line for the server's console, and where to send what it says.
+type ConsoleLine = (String, Sender<Vec<String>>);
+
+/// Types lines at a running server's console. It may be handed to another thread.
+#[derive(Clone, Debug)]
+pub struct ServerConsole(Sender<ConsoleLine>);
+
+impl ServerConsole {
+    /// Runs a line between two ticks and returns what it says; `None` if the server has stopped.
+    pub fn run(&self, line: &str) -> Option<Vec<String>> {
+        let (said, hear) = channel();
+        self.0.send((line.to_owned(), said)).ok()?;
+        hear.recv().ok()
+    }
+}
+
 /// A server ticking on its own thread at the game's tick rate. It owns the game's content while it
 /// runs and hands it back, with the world, when it stops.
 pub struct ServerThread<G: GameDefinition> {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<ServerOutcome<G>>>,
     connector: LoopbackConnector,
+    console: ServerConsole,
 }
 
 impl<G: GameDefinition> fmt::Debug for ServerThread<G> {
@@ -321,13 +429,20 @@ impl<G: GameDefinition> ServerThread<G> {
             settings.view_radius_bricks,
             Box::new(listeners),
             plugins,
-            false,
             ShipKeeping {
                 files: ship_files,
                 settings: settings.ships,
                 far_ships: None,
             },
+            // (it may be reached over a network, so the challenges cannot be guessed)
+            Reach {
+                counted_challenges: false,
+                roots: settings.roots,
+                ops: settings.ops,
+                rules: settings.rules,
+            },
         )?;
+        let (console, typed) = channel::<ConsoleLine>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let (autosave, announce) = (settings.autosave, settings.announce_players);
@@ -343,6 +458,10 @@ impl<G: GameDefinition> ServerThread<G> {
                 let mut next_tick = Instant::now();
                 let mut last_save = Instant::now();
                 while !stopped.load(Ordering::Relaxed) {
+                    while let Ok((line, said)) = typed.try_recv() {
+                        // (whoever typed it may have gone)
+                        let _ = said.send(server.run_console_command(&line));
+                    }
                     let report = server.step();
                     if announce {
                         for client in &report.joined {
@@ -390,7 +509,13 @@ impl<G: GameDefinition> ServerThread<G> {
             stop,
             thread: Some(thread),
             connector,
+            console: ServerConsole(console),
         })
+    }
+
+    /// The server's console.
+    pub fn console(&self) -> ServerConsole {
+        self.console.clone()
     }
 
     /// Connects the player at this computer.

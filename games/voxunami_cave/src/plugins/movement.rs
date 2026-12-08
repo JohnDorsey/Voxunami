@@ -8,7 +8,9 @@ use game_shell::GameContent;
 use namespaced_id::NamespacedId;
 use player_presence::{PlayerPose, Presence, SharedPresence, lock};
 use plugin_host::{
-    Argument, Arguments, CommandSpec, HandlerSpec, Phase, PlayerLeft, Plugin, Registrar, SystemSpec,
+    Argument, Arguments, CommandClass, CommandSpec, Datum, DefaultAccess, HandlerSpec, Phase,
+    PlayerLeft, Plugin, Reading, Registrar, ScriptAttribute, Subject, SystemSpec, Thing,
+    velocity_in_grid,
 };
 use protocol::ClientId;
 use server::ServerWorld;
@@ -107,9 +109,6 @@ fn put_player_at(
     Some(now)
 }
 
-/// What `/tp` is told when it is not understood.
-const TP_USAGE: &str = "usage: /tp, /tp X Y Z, /tp PLACE [LATITUDE LONGITUDE | X Y Z]";
-
 /// What `/tp` with no words answers: the places of the world, and the ways to say where.
 fn list_places(world: &ServerWorld) -> String {
     let names: Vec<String> = places::places(world.data())
@@ -131,7 +130,7 @@ fn finite_number(text: &str) -> Option<f64> {
 }
 
 /// `/tp`: with no words, lists the places; with a place (its name has a colon), goes to it, and with numbers after it says where on it; with three numbers, goes to
-/// those coordinates of the level the player is in. Returns what to tell them.
+/// those coordinates of the level the player is in. Returns what to tell them, as an error if nothing was done.
 fn tp(
     movement: &mut Movement,
     presence: &mut Presence,
@@ -139,19 +138,26 @@ fn tp(
     client: ClientId,
     arguments: &Arguments<'_>,
     ground: (ChannelIndex, u32),
-) -> String {
+) -> Result<String, String> {
     let mut words: Vec<&str> = Vec::new();
     if arguments.present(0) {
         words.push(arguments.word(0));
         words.extend_from_slice(arguments.rest(1));
     }
     let Some((&first, rest)) = words.split_first() else {
-        return list_places(world);
+        return Ok(list_places(world));
     };
     if first.contains(':') {
-        go_to_a_place(movement, presence, world, client, first, rest, ground)
+        go_to_a_place(
+            movement,
+            presence,
+            world,
+            client,
+            (first, rest, arguments.usage()),
+            ground,
+        )
     } else {
-        go_to_coordinates(movement, presence, world, client, &words)
+        go_to_coordinates(movement, presence, world, client, &words, arguments.usage())
     }
 }
 
@@ -163,24 +169,25 @@ fn go_to_coordinates(
     world: &mut ServerWorld,
     client: ClientId,
     words: &[&str],
-) -> String {
+    usage: &str,
+) -> Result<String, String> {
     if words.len() != 3 {
-        return TP_USAGE.to_owned();
+        return Err(format!("usage: {usage}"));
     }
     let mut coordinates = [(0, 0.0); 3];
     for (index, (axis, word)) in ["X", "Y", "Z"].into_iter().zip(words).enumerate() {
         match places::parse_coordinate(word) {
             Some(parsed) => coordinates[index] = parsed,
-            None => return format!("usage: /tp X Y Z; {axis} must be a number"),
+            None => return Err(format!("usage: /tp X Y Z; {axis} must be a number")),
         }
     }
     // The position must be somewhere in the world.
     let Some(position) = places::position_of(coordinates) else {
-        return "that is outside the world".to_owned();
+        return Err("that is outside the world".to_owned());
     };
     let level = presence.level_of(world.data(), client);
     let Some(now) = put_player_at(movement, presence, world, level, client, position) else {
-        return "you have not joined yet".to_owned();
+        return Err("you have not joined yet".to_owned());
     };
     let [x, y, z] = [0, 1, 2].map(|axis| {
         words[axis]
@@ -193,13 +200,13 @@ fn go_to_coordinates(
     let moved = [now_x - x, now_y - y, now_z - z]
         .iter()
         .any(|difference| difference.abs() > 1.0e-3);
-    if moved {
+    Ok(if moved {
         format!(
             "teleported to {now_x} {now_y} {now_z} (moved from {x} {y} {z}, which is inside the terrain)"
         )
     } else {
         format!("teleported to {x} {y} {z}")
-    }
+    })
 }
 
 /// `/tp PLACE [LATITUDE LONGITUDE | X Y Z]`: see [`places`]. A place in another level takes the player there.
@@ -208,17 +215,16 @@ fn go_to_a_place(
     presence: &mut Presence,
     world: &mut ServerWorld,
     client: ClientId,
-    name: &str,
-    rest: &[&str],
+    (name, rest, usage): (&str, &[&str], &str),
     (block_channel, air): (ChannelIndex, u32),
-) -> String {
+) -> Result<String, String> {
     let unknown = || format!("there is no place {name}; /tp alone lists the places");
     let Some(place) = name
         .parse::<NamespacedId>()
         .ok()
         .and_then(|name| places::find(world.data(), &name))
     else {
-        return unknown();
+        return Err(unknown());
     };
     let here = presence.level_of(world.data(), client);
     // Where the player is, if it means something to the place: in its level.
@@ -236,13 +242,13 @@ fn go_to_a_place(
                 [] => BodyArrival::Nearest,
                 [latitude, longitude] => {
                     let Some(latitude) = finite_number(latitude) else {
-                        return "LATITUDE must be a number".to_owned();
+                        return Err("LATITUDE must be a number".to_owned());
                     };
                     let Some(longitude) = finite_number(longitude) else {
-                        return "LONGITUDE must be a number".to_owned();
+                        return Err("LONGITUDE must be a number".to_owned());
                     };
                     if !(-90.0..=90.0).contains(&latitude) {
-                        return "a latitude is from -90 to 90".to_owned();
+                        return Err("a latitude is from -90 to 90".to_owned());
                     }
                     BodyArrival::Direction {
                         latitude,
@@ -256,18 +262,14 @@ fn go_to_a_place(
                     {
                         match places::parse_coordinate(word) {
                             Some(parsed) => coordinates[index] = parsed,
-                            None => return format!("{axis} must be a number"),
+                            None => return Err(format!("{axis} must be a number")),
                         }
                     }
                     BodyArrival::Point(coordinates)
                 }
-                _ => return TP_USAGE.to_owned(),
+                _ => return Err(format!("usage: {usage}")),
             };
-            let landed =
-                match places::land_on_body(world, *grid, arrival, player, block_channel, air) {
-                    Ok(landed) => landed,
-                    Err(why) => return why,
-                };
+            let landed = places::land_on_body(world, *grid, arrival, player, block_channel, air)?;
             // (To a tenth of a degree, and no minus zero for a latitude that is a hair under the equator.)
             let tenth = |degrees: f64| (degrees * 10.0).round() / 10.0 + 0.0;
             let told = match landed.direction {
@@ -286,7 +288,7 @@ fn go_to_a_place(
         }
         PlaceKind::RiverKnot { index, knot } => {
             if !rest.is_empty() {
-                return format!("{} has no coordinates; /tp it alone", place.name);
+                return Err(format!("{} has no coordinates; /tp it alone", place.name));
             }
             let rivers = GreatRivers::new(world.data().world_seed);
             // The way they look: the angles their program last sent.
@@ -297,7 +299,7 @@ fn go_to_a_place(
                 });
             let eyes = rivers::eyes_in_view_of(&rivers, knot, forward);
             let Ok(voxel) = VoxelCoordinate::try_new(eyes[0], eyes[1], eyes[2]) else {
-                return "that is outside the world".to_owned();
+                return Err("that is outside the world".to_owned());
             };
             let away = [0, 1, 2].map(|axis| (eyes[axis] - knot.position[axis]) as f64);
             let distance = (away[0] * away[0] + away[1] * away[1] + away[2] * away[2]).sqrt();
@@ -330,7 +332,7 @@ fn go_to_a_place(
         }
     }
     let Some(now) = put_player_at(movement, presence, world, place.level, client, eyes) else {
-        return "you have not joined yet".to_owned();
+        return Err("you have not joined yet".to_owned());
     };
     // A place that was in the terrain is not where they are: they are moved out of it, which is said (it is a fault of the arrival if it is a body's ground).
     let [now_x, now_y, now_z] = voxels(now);
@@ -341,7 +343,7 @@ fn go_to_a_place(
     {
         note.push_str(" (moved out of the terrain)");
     }
-    format!("{told}{note}")
+    Ok(format!("{told}{note}"))
 }
 
 impl Plugin for MovementPlugin {
@@ -416,17 +418,19 @@ impl Plugin for MovementPlugin {
             locked(&bodies).ask(client, request);
         });
 
+        declare_script_data(registrar, &movement, &self.players);
+
         let bodies = Arc::clone(&movement);
         registrar.command(
-            CommandSpec::new("fly", "toggles flying and walking"),
+            CommandSpec::new("fly", "toggles flying and walking").class(CommandClass::Change),
             move |context, client, _| {
                 let flying = locked(&bodies).toggle_flying(client);
-                context.reply(
+                context.answer(
                     client,
                     match flying {
-                        Some(true) => "you are flying",
-                        Some(false) => "you are walking",
-                        None => "you have not joined yet",
+                        Some(true) => Ok("you are flying".to_owned()),
+                        Some(false) => Ok("you are walking".to_owned()),
+                        None => Err("you have not joined yet".to_owned()),
                     },
                 );
             },
@@ -436,15 +440,15 @@ impl Plugin for MovementPlugin {
             CommandSpec::new(
                 "thrusters",
                 "switches the suit thrusters: in the air the movement keys (and space and shift) push you, and nothing brakes you",
-            ),
+            ).class(CommandClass::Change),
             move |context, client, _| {
                 let thrusters = locked(&bodies).toggle_thrusters(client);
-                context.reply(
+                context.answer(
                     client,
                     match thrusters {
-                        Some(true) => "your thrusters are on",
-                        Some(false) => "your thrusters are off",
-                        None => "you have not joined yet",
+                        Some(true) => Ok("your thrusters are on".to_owned()),
+                        Some(false) => Ok("your thrusters are off".to_owned()),
+                        None => Err("you have not joined yet".to_owned()),
                     },
                 );
             },
@@ -456,11 +460,14 @@ impl Plugin for MovementPlugin {
                 "tp",
                 "goes to a place or to coordinates; /tp alone lists the places",
             )
+            .class(CommandClass::Change)
+            .default_access(DefaultAccess::Ops)
             .argument(Argument::word("where").optional())
-            .argument(Argument::rest("numbers").optional()),
+            .argument(Argument::rest("numbers").optional())
+            .shown_as(&["", "X Y Z", "PLACE [LATITUDE LONGITUDE | X Y Z]"]),
             move |context, client, arguments| {
                 let mut presence = lock(&players);
-                let reply = tp(
+                let outcome = tp(
                     &mut locked(&bodies),
                     &mut presence,
                     context.world(),
@@ -468,7 +475,7 @@ impl Plugin for MovementPlugin {
                     arguments,
                     ground,
                 );
-                context.reply(client, &reply);
+                context.answer(client, outcome);
             },
         );
 
@@ -559,4 +566,111 @@ impl Plugin for MovementPlugin {
             },
         );
     }
+}
+
+/// What scripts read of a player's body: how they move and how fast. A player's own business, as where they are is.
+fn declare_script_data(
+    registrar: &mut Registrar<'_>,
+    movement: &SharedMovement,
+    players: &SharedPresence,
+) {
+    type Of = fn(&Movement, &Reading<'_>, ClientId) -> Datum;
+    let switches: [(&'static str, &'static str, Of); 3] = [
+        (
+            "flying",
+            "whether they fly rather than walk",
+            |movement, _, client| Datum::Boolean(movement.is_flying(client)),
+        ),
+        (
+            "thrusters",
+            "whether their suit thrusters are on",
+            |movement, _, client| Datum::Boolean(movement.thrusters_on(client)),
+        ),
+        (
+            "buckled",
+            "whether they are buckled to the ship they are aboard",
+            |movement, _, client| Datum::Boolean(movement.buckled_to(client).is_some()),
+        ),
+    ];
+    for (name, summary, read) in switches {
+        let movement = Arc::clone(movement);
+        registrar.script_attribute(
+            ScriptAttribute::new(Subject::Player, name, summary),
+            move |reading, thing| {
+                let movement = locked(&movement);
+                let client = body_of(&movement, reading, thing)?;
+                Ok(read(&movement, reading, client))
+            },
+        );
+    }
+
+    /// What a velocity is measured against.
+    #[derive(Clone, Copy)]
+    enum Against {
+        Level,
+        Ship,
+        Planet,
+    }
+    for (name, summary, against) in [
+        (
+            "velocity_in_level",
+            "how fast they go, in voxels a second along the level's axes",
+            Against::Level,
+        ),
+        (
+            "velocity_in_ship",
+            "how fast they go against the ship they are aboard, in its axes, or None",
+            Against::Ship,
+        ),
+        (
+            "velocity_in_planet",
+            "how fast they go against the planet they are on or near, in its axes, or None",
+            Against::Planet,
+        ),
+    ] {
+        let (movement, players) = (Arc::clone(movement), Arc::clone(players));
+        registrar.script_attribute(
+            ScriptAttribute::new(Subject::Player, name, summary),
+            move |reading, thing| {
+                // (presence is locked and let go before the bodies are)
+                let place = player_presence::whereabouts(&players, reading, thing)?;
+                let velocity = {
+                    let movement = locked(&movement);
+                    let client = body_of(&movement, reading, thing)?;
+                    movement
+                        .velocity_in_level(reading.world(), client)
+                        .ok_or_else(|| "that player is not in the world yet".to_owned())?
+                };
+                let grid = match against {
+                    Against::Level => return Ok(Datum::Velocity(velocity)),
+                    Against::Ship => place.ship,
+                    Against::Planet => place.planet,
+                };
+                Ok(grid
+                    .and_then(|grid| {
+                        velocity_in_grid(
+                            reading.world().data(),
+                            grid,
+                            place.position_in_level,
+                            velocity,
+                        )
+                    })
+                    .map_or(Datum::None, Datum::Velocity))
+            },
+        );
+    }
+}
+
+/// The connection of the player an attribute is read of, who has a body.
+fn body_of(movement: &Movement, reading: &Reading<'_>, thing: Thing) -> Result<ClientId, String> {
+    let Thing::Player(key) = thing else {
+        unreachable!("declared for players");
+    };
+    let client = reading
+        .client_of(key)
+        .ok_or_else(|| "that player is not here".to_owned())?;
+    if !movement.has_body(client) {
+        return Err("that player is not in the world yet".to_owned());
+    }
+    Ok(client)
 }

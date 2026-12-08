@@ -13,7 +13,8 @@ use namespaced_id::NamespacedId;
 use physics::Collision;
 use player_presence::{Presence, SharedPresence, lock};
 use plugin_host::{
-    Argument, Arguments, CommandSpec, HandlerSpec, Phase, PlayerLeft, Plugin, Registrar, SystemSpec,
+    Argument, Arguments, CommandClass, CommandSpec, Datum, HandlerSpec, Phase, PlayerLeft, Plugin,
+    Registrar, ScriptAttribute, Subject, SystemSpec, Thing,
 };
 use protocol::ClientId;
 use server::{GridView, LogoutPolicy, ServerWorld, ShipSettings};
@@ -34,12 +35,8 @@ use crate::ships::{
     LOOK_REACH, MAXIMUM_BLOCKS, NEAR, PilotKeys, TICK_SECONDS, connected_blocks, pilot_force,
 };
 
-const JOINT_USAGE: &str =
-    "usage: /joint lock|unlock|mobilize [SECONDS]|immobilize [SECONDS]|decouple";
 /// How long a joint is braked over before it is made rigid, when the player does not say (owner, 2026-11-24).
 const DEFAULT_BRAKING_SECONDS: f64 = 1.0;
-const USAGE: &str = "usage: /ship create [all] | push X Y Z | hold on|off | pilot | sit | buckle | unbuckle | undock | vanish on|off | distance [SIMULATE [UNLOAD]|everywhere]";
-
 /// A distance in a command: a number of voxels that is not below zero, or `everywhere` (or `nowhere`) for none.
 fn distance_word(word: &str) -> Option<f64> {
     match word {
@@ -67,31 +64,130 @@ fn describe(settings: &ShipSettings) -> String {
 }
 
 /// `/ship distance`: shows, or changes, how far from every player a ship is simulated (and, if said, put in a file): the server's setting, from now on.
-/// One distance changes the simulation distance, and the other with it only if it would be less.
-fn distance(world: &mut ServerWorld, words: &[&str]) -> String {
+/// One distance changes the simulation distance, and the other with it only if it would be less. `usage` is how the command is typed.
+fn distance(world: &mut ServerWorld, words: &[&str], usage: &str) -> Result<String, String> {
     let current = *world.ship_settings();
+    let refused = || {
+        Err(format!(
+            "usage: {usage}; a distance is a number of voxels that is not below zero, or everywhere"
+        ))
+    };
     let (simulation, unload) = match words {
-        [] => return describe(&current),
+        [] => return Ok(describe(&current)),
         [one] => (distance_word(one), None),
         [one, other] => (distance_word(one), Some(distance_word(other))),
-        _ => return USAGE.to_owned(),
+        _ => return refused(),
     };
     let Some(simulation) = simulation else {
-        return USAGE.to_owned();
+        return refused();
     };
     let unload = match unload {
         Some(Some(unload)) => unload,
-        Some(None) => return USAGE.to_owned(),
+        Some(None) => return refused(),
         None => current.unload_distance.max(simulation),
     };
     match ShipSettings::new(simulation, unload) {
         Ok(settings) => {
             let settings = settings.with_logout_policy(current.logout_policy);
             world.set_ship_settings(settings);
-            describe(&settings)
+            Ok(describe(&settings))
         }
-        Err(error) => error.to_string(),
+        Err(error) => Err(error.to_string()),
     }
+}
+
+/// What `/ship` can be told.
+fn ship_command() -> CommandSpec {
+    let on_or_off = || Argument::choice("state", &["on", "off"]);
+    CommandSpec::new(
+        "ship",
+        "makes ships of what you built, and pushes, holds, pilots and puts them away",
+    )
+    .class(CommandClass::Change)
+    .subcommand(
+        CommandSpec::new(
+            "create",
+            "makes a ship of the blocks you built that are joined to the one you look at; with all, of ground and all",
+        )
+        .argument(Argument::choice("what", &["all"]).optional()),
+    )
+    .subcommand(
+        CommandSpec::new("push", "changes the ship's speed by this much, in voxels a second")
+            .argument(Argument::number("x"))
+            .argument(Argument::number("y"))
+            .argument(Argument::number("z")),
+    )
+    .subcommand(
+        CommandSpec::new("hold", "holds the ship where it is, or lets it go").argument(on_or_off()),
+    )
+    .subcommand(CommandSpec::new(
+        "pilot",
+        "flies the ship you are aboard with your keys, until you say so again or leave it",
+    ))
+    .subcommand(CommandSpec::new(
+        "sit",
+        "sits in the command seat you look at, or gets up",
+    ))
+    .subcommand(CommandSpec::new(
+        "buckle",
+        "holds you where you stand in the ship you are aboard",
+    ))
+    .subcommand(CommandSpec::new("unbuckle", "lets you go"))
+    .subcommand(CommandSpec::new(
+        "undock",
+        "cuts apart the nearest docked pair of ports, so that the ship becomes two",
+    ))
+    .subcommand(
+        CommandSpec::new(
+            "vanish",
+            "says whether the ship goes away with its pilot when they log out, and comes back with them",
+        )
+        .argument(on_or_off()),
+    )
+    .subcommand(
+        CommandSpec::new(
+            "distance",
+            "says, or changes, how far from every player ships are simulated and put in files (voxels, or everywhere)",
+        )
+        .argument(Argument::rest("distances").optional())
+        .shown_as(&["", "SIMULATE [UNLOAD]"]),
+    )
+}
+
+/// What `/joint` can be told.
+fn joint_command() -> CommandSpec {
+    let seconds = || Argument::number("seconds").optional();
+    CommandSpec::new(
+        "joint",
+        "locks, unlocks, stiffens, frees and parts cars that are coupled by their joints",
+    )
+    .class(CommandClass::Change)
+    .subcommand(CommandSpec::new(
+        "lock",
+        "turns the nearest two coupled cars into line and makes them one ship",
+    ))
+    .subcommand(CommandSpec::new(
+        "unlock",
+        "takes the lock of the nearest cars away",
+    ))
+    .subcommand(
+        CommandSpec::new(
+            "mobilize",
+            "lets a rigid joint turn again, after this many seconds (none)",
+        )
+        .argument(seconds()),
+    )
+    .subcommand(
+        CommandSpec::new(
+            "immobilize",
+            "brakes the nearest joint over this many seconds (one) and makes it rigid",
+        )
+        .argument(seconds()),
+    )
+    .subcommand(CommandSpec::new(
+        "decouple",
+        "parts the nearest two coupled cars",
+    ))
 }
 
 /// The `/ship` command, and the system that flies the ships that have pilots.
@@ -154,6 +250,49 @@ impl ShipCommandsPlugin {
             }),
         }
     }
+}
+
+/// What scripts read of who pilots what.
+fn declare_script_data(registrar: &mut Registrar<'_>, ships: &Arc<Ships>) {
+    let record = Arc::clone(ships);
+    registrar.script_attribute(
+        ScriptAttribute::new(
+            Subject::Player,
+            "piloting",
+            "the ship their keys fly, or None",
+        ),
+        move |reading, thing| {
+            let Thing::Player(key) = thing else {
+                unreachable!("declared for players");
+            };
+            let client = reading
+                .client_of(key)
+                .ok_or_else(|| "that player is not here".to_owned())?;
+            Ok(record
+                .pilots()
+                .get(&client)
+                .map_or(Datum::None, |&ship| Datum::Thing(Thing::Ship(ship))))
+        },
+    );
+    let record = Arc::clone(ships);
+    registrar.script_attribute(
+        ScriptAttribute::new(
+            Subject::Ship,
+            "pilot",
+            "the player whose keys fly it, or None",
+        ),
+        move |reading, thing| {
+            let Thing::Ship(ship) = thing else {
+                unreachable!("declared for ships");
+            };
+            let pilot = record
+                .pilots()
+                .iter()
+                .find(|(_, piloted)| **piloted == ship)
+                .and_then(|(&client, _)| reading.world().player_key(client));
+            Ok(pilot.map_or(Datum::None, |key| Datum::Thing(Thing::Player(key))))
+        },
+    );
 }
 
 /// What a ship is called to a player: its number in the order ships were made.
@@ -231,33 +370,19 @@ impl Plugin for ShipCommandsPlugin {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) {
-        let ships = Arc::clone(&self.ships);
-        registrar.command(
-            CommandSpec::new(
-                "ship",
-                "makes ships of what you built, and pushes, holds, pilots and puts them away",
-            )
-            .argument(Argument::word("action"))
-            .argument(Argument::rest("details").optional()),
-            move |context, client, arguments| {
-                let reply = ships.command(context.world(), client, arguments);
-                context.reply(client, &reply);
-            },
-        );
+        declare_script_data(registrar, &self.ships);
 
         let ships = Arc::clone(&self.ships);
-        registrar.command(
-            CommandSpec::new(
-                "joint",
-                "locks, unlocks, stiffens, frees and parts cars that are coupled by their joints",
-            )
-            .argument(Argument::word("action"))
-            .argument(Argument::word("seconds").optional()),
-            move |context, client, arguments| {
-                let reply = ships.joint_command(context.world(), client, arguments);
-                context.reply(client, &reply);
-            },
-        );
+        registrar.command(ship_command(), move |context, client, arguments| {
+            let outcome = ships.command(context.world(), client, arguments);
+            context.answer(client, outcome);
+        });
+
+        let ships = Arc::clone(&self.ships);
+        registrar.command(joint_command(), move |context, client, arguments| {
+            let outcome = ships.joint_command(context.world(), client, arguments);
+            context.answer(client, outcome);
+        });
 
         // The pilots' keys push their ships before the ships move, so that this tick's keys are in this tick's motion.
         let ships = Arc::clone(&self.ships);
@@ -301,10 +426,11 @@ impl Ships {
         world: &mut ServerWorld,
         client: ClientId,
         arguments: &Arguments<'_>,
-    ) -> String {
-        let details = arguments.rest(1);
+    ) -> Result<String, String> {
+        // (`/ship` does not run alone, so a call that got here went down to one of its subcommands.)
+        let action = arguments.subcommand()[0];
         // A planet stays where it is and nobody flies it: what moves, holds or steers a ship is not for it.
-        if matches!(arguments.word(0), "push" | "hold" | "pilot" | "vanish")
+        if matches!(action, "push" | "hold" | "pilot" | "vanish")
             && let Ok(ship) = self.target(world, &lock(&self.presence), client)
             && world
                 .data()
@@ -312,31 +438,33 @@ impl Ships {
                 .get(ship)
                 .is_some_and(|ship| ship.terrain.is_some())
         {
-            return format!(
+            return Err(format!(
                 "ship {} is a planet: it stays where it is, and nobody flies it",
                 number(ship)
-            );
+            ));
         }
-        match (arguments.word(0), details) {
-            ("create", []) => self.create(world, client, false),
-            ("create", ["all"]) => self.create(world, client, true),
-            ("push", [x, y, z]) => match [x, y, z].map(|word| word.parse::<f64>()) {
-                [Ok(x), Ok(y), Ok(z)] if [x, y, z].iter().all(|value| value.is_finite()) => {
-                    self.push(world, client, [x, y, z])
-                }
-                _ => "usage: /ship push X Y Z (the change of speed, in voxels a second)".to_owned(),
-            },
-            ("distance", words) => distance(world, words),
-            ("hold", ["on"]) => self.hold(world, client, true),
-            ("hold", ["off"]) => self.hold(world, client, false),
-            ("pilot", []) => self.pilot(world, client),
-            ("sit", []) => self.sit(world, client),
-            ("buckle", []) => self.buckle(world, client),
-            ("unbuckle", []) => self.unbuckle(client),
-            ("undock", []) => self.undock(world, client),
-            ("vanish", ["on"]) => self.vanish(world, client, PilotLogout::Vanish),
-            ("vanish", ["off"]) => self.vanish(world, client, PilotLogout::Stay),
-            _ => USAGE.to_owned(),
+        match action {
+            "create" => self.create(world, client, arguments.present(0)),
+            "push" => {
+                let change = [0, 1, 2].map(|axis| arguments.number(axis));
+                self.push(world, client, change)
+            }
+            "distance" => distance(world, arguments.rest(0), arguments.usage()),
+            "hold" => self.hold(world, client, arguments.word(0) == "on"),
+            "pilot" => self.pilot(world, client),
+            "sit" => self.sit(world, client),
+            "buckle" => self.buckle(world, client),
+            "unbuckle" => Ok(self.unbuckle(client)),
+            "undock" => self.undock(world, client),
+            "vanish" => {
+                let wish = if arguments.word(0) == "on" {
+                    PilotLogout::Vanish
+                } else {
+                    PilotLogout::Stay
+                };
+                self.vanish(world, client, wish)
+            }
+            other => unreachable!("/ship has no subcommand {other}"),
         }
     }
 
@@ -372,7 +500,12 @@ impl Ships {
 
     /// `/ship create`: the blocks joined to the one the player looks at, in the terrain of the level or in a ship (a planet too), that they built (or any, with
     /// `all`), become a ship where they are.
-    fn create(&self, world: &mut ServerWorld, client: ClientId, everything: bool) -> String {
+    fn create(
+        &self,
+        world: &mut ServerWorld,
+        client: ClientId,
+        everything: bool,
+    ) -> Result<String, String> {
         let hit = {
             let presence = lock(&self.presence);
             block_looked_at(
@@ -390,7 +523,7 @@ impl Ships {
         };
         let hit = match hit {
             Ok(hit) => hit,
-            Err(problem) => return problem.to_owned(),
+            Err(problem) => return Err(problem.to_owned()),
         };
         let grid = hit.grid;
         let collisions = BlockCollisions::new(
@@ -402,26 +535,28 @@ impl Ships {
                 && (everything || self.built(world, grid, voxel))
         });
         let Some(blocks) = blocks else {
-            return format!(
+            return Err(format!(
                 "more than {MAXIMUM_BLOCKS} blocks are joined to that one{}",
                 if everything {
                     ""
                 } else {
                     " (counting only what has been built)"
                 }
-            );
+            ));
         };
         if blocks.is_empty() {
-            return "that was not built by anyone; /ship create all takes what is there, ground and all"
-                .to_owned();
+            return Err(
+                "that was not built by anyone; /ship create all takes what is there, ground and all"
+                    .to_owned(),
+            );
         }
         match world.detach_blocks(grid, &blocks) {
-            Ok(ship) => format!(
+            Ok(ship) => Ok(format!(
                 "made ship {} of {} blocks (it falls unless you /ship hold on)",
                 number(ship),
                 blocks.len()
-            ),
-            Err(error) => format!("could not make a ship: {error}"),
+            )),
+            Err(error) => Err(format!("could not make a ship: {error}")),
         }
     }
 
@@ -461,41 +596,48 @@ impl Ships {
     }
 
     /// `/ship push`: changes the ship's speed by this much, with a force for one tick.
-    fn push(&self, world: &mut ServerWorld, client: ClientId, change: [f64; 3]) -> String {
-        let ship = match self.target(world, &lock(&self.presence), client) {
-            Ok(ship) => ship,
-            Err(problem) => return problem,
-        };
+    fn push(
+        &self,
+        world: &mut ServerWorld,
+        client: ClientId,
+        change: [f64; 3],
+    ) -> Result<String, String> {
+        let ship = self.target(world, &lock(&self.presence), client)?;
         let Some(moving) = world.data().grids().get(ship) else {
-            return "that ship is gone".to_owned();
+            return Err("that ship is gone".to_owned());
         };
         if moving.held {
-            return format!("ship {} is held; /ship hold off lets it go", number(ship));
+            return Err(format!(
+                "ship {} is held; /ship hold off lets it go",
+                number(ship)
+            ));
         }
         let mass = moving.mass;
         if mass <= 0.0 {
-            return format!(
+            return Err(format!(
                 "ship {} has no weight yet; try again in a moment",
                 number(ship)
-            );
+            ));
         }
         let force = change.map(|speed| mass * speed / TICK_SECONDS);
         match world.apply_grid_force(ship, force, None) {
-            Ok(()) => format!("pushed ship {}", number(ship)),
-            Err(_) => "that ship is gone".to_owned(),
+            Ok(()) => Ok(format!("pushed ship {}", number(ship))),
+            Err(_) => Err("that ship is gone".to_owned()),
         }
     }
 
     /// `/ship hold`: the ship stays where it is (on) or is let go to fall and fly (off).
-    fn hold(&self, world: &mut ServerWorld, client: ClientId, held: bool) -> String {
-        let ship = match self.target(world, &lock(&self.presence), client) {
-            Ok(ship) => ship,
-            Err(problem) => return problem,
-        };
+    fn hold(
+        &self,
+        world: &mut ServerWorld,
+        client: ClientId,
+        held: bool,
+    ) -> Result<String, String> {
+        let ship = self.target(world, &lock(&self.presence), client)?;
         match world.set_grid_held(ship, held) {
-            Ok(()) if held => format!("ship {} is held", number(ship)),
-            Ok(()) => format!("ship {} is let go", number(ship)),
-            Err(_) => "that ship is gone".to_owned(),
+            Ok(()) if held => Ok(format!("ship {} is held", number(ship))),
+            Ok(()) => Ok(format!("ship {} is let go", number(ship))),
+            Err(_) => Err("that ship is gone".to_owned()),
         }
     }
 
@@ -506,23 +648,20 @@ impl Ships {
         world: &mut ServerWorld,
         client: ClientId,
         arguments: &Arguments<'_>,
-    ) -> String {
-        let action = arguments.word(0);
-        if !["lock", "unlock", "mobilize", "immobilize", "decouple"].contains(&action) {
-            return JOINT_USAGE.to_owned();
-        }
-        // A time is for `immobilize` (to brake over; one second if none is said) and `mobilize` (to wait before the joint is let go; none if none is said): a number that is not below zero.
-        let seconds = if arguments.present(1) {
-            match arguments.word(1).parse::<f64>() {
-                Ok(seconds)
-                    if ["immobilize", "mobilize"].contains(&action)
-                        && seconds.is_finite()
-                        && seconds >= 0.0 =>
-                {
-                    seconds
-                }
-                _ => return JOINT_USAGE.to_owned(),
+    ) -> Result<String, String> {
+        // (`/joint` does not run alone, so a call that got here went down to one of its subcommands.)
+        let action = arguments.subcommand()[0];
+        // A time is for `immobilize` (to brake over; one second if none is said) and `mobilize` (to wait before the joint is let go; none if none is said), the two that take one:
+        // a number that is not below zero.
+        let seconds = if matches!(action, "immobilize" | "mobilize") && arguments.present(0) {
+            let seconds = arguments.number(0);
+            if seconds < 0.0 {
+                return Err(format!(
+                    "usage: {}; SECONDS is not below zero",
+                    arguments.usage()
+                ));
             }
+            seconds
         } else if action == "mobilize" {
             0.0
         } else {
@@ -531,7 +670,7 @@ impl Ships {
         let (level, eyes) = {
             let presence = lock(&self.presence);
             let Some((eyes, _)) = presence.view_in_the_world(world.data(), client) else {
-                return "you have not joined yet".to_owned();
+                return Err("you have not joined yet".to_owned());
             };
             (presence.level_of(world.data(), client), eyes)
         };
@@ -558,39 +697,52 @@ impl Ships {
 
     /// `/joint decouple`: the coupling nearest the player is let go of: the two cars are parted, and are not drawn together or coupled again until they have been farther apart than
     /// their ends pull (and then are, if they are brought back). Nothing else is done to them. (A lock that was wanted of the pair is not wanted any more.)
-    fn decouple_nearest(&self, level: LevelIndex, eyes: WorldPosition) -> String {
+    fn decouple_nearest(&self, level: LevelIndex, eyes: WorldPosition) -> Result<String, String> {
         let Some((_, (first, second))) = self.nearest_coupling(level, eyes) else {
-            return format!("nothing is coupled within {NEAR} voxels of you");
+            return Err(format!("nothing is coupled within {NEAR} voxels of you"));
         };
         self.joint_desk.decouple((first, second));
-        format!("decoupled ships {} and {}", number(first), number(second))
+        Ok(format!(
+            "decoupled ships {} and {}",
+            number(first),
+            number(second)
+        ))
     }
 
     /// `/joint lock`: the coupling nearest the player is to be locked: its two cars are turned into line, if they are not, and made one ship. It is asked of the plugin that couples, which
     /// does it as soon as it can and tries again until it has, or the pair is parted or the lock is taken back (`/joint unlock`).
-    fn lock_nearest(&self, world: &ServerWorld, level: LevelIndex, eyes: WorldPosition) -> String {
+    fn lock_nearest(
+        &self,
+        world: &ServerWorld,
+        level: LevelIndex,
+        eyes: WorldPosition,
+    ) -> Result<String, String> {
         let Some((_, (first, second))) = self.nearest_coupling(level, eyes) else {
-            return format!("nothing is coupled within {NEAR} voxels of you");
+            return Err(format!("nothing is coupled within {NEAR} voxels of you"));
         };
         // (A lock turns the cars into line, and a joint that is rigid, or is being made so, is held at the turn it has: mobilize first.)
         if world.immobilized_ships().contains(&(first, second))
             || self.joint_desk.is_braking((first, second))
         {
-            return format!(
+            return Err(format!(
                 "ships {} and {} are immobilized: mobilize them first",
                 number(first),
                 number(second)
-            );
+            ));
         }
         if self.joint_desk.is_lock_wanted((first, second)) {
-            return format!(
+            return Ok(format!(
                 "ships {} and {} are already being locked",
                 number(first),
                 number(second)
-            );
+            ));
         }
         self.joint_desk.lock((first, second));
-        format!("locking ships {} and {}", number(first), number(second))
+        Ok(format!(
+            "locking ships {} and {}",
+            number(first),
+            number(second)
+        ))
     }
 
     /// `/joint immobilize [SECONDS]`: the coupling nearest the player is made rigid at the turn its cars have, after the swing has been braked over this many seconds (none: at
@@ -602,34 +754,34 @@ impl Ships {
         level: LevelIndex,
         eyes: WorldPosition,
         seconds: f64,
-    ) -> String {
+    ) -> Result<String, String> {
         let coupling = self.nearest_coupling(level, eyes);
         if let Some((distance, ship, _)) = self.nearest_locked_pair(world, level, eyes)
             && coupling.is_none_or(|(coupled, _)| distance < coupled)
         {
-            return format!(
+            return Ok(format!(
                 "ship {} is locked there, which is rigid already; /joint unlock lets it turn",
                 number(ship)
-            );
+            ));
         }
         let Some((_, (first, second))) = coupling else {
-            return format!("nothing is coupled within {NEAR} voxels of you");
+            return Err(format!("nothing is coupled within {NEAR} voxels of you"));
         };
         if world.immobilized_ships().contains(&(first, second)) {
             // (A wait to let it go is taken back: asked to be immobile, it stays so.)
             if self.joint_desk.is_mobilizing((first, second)) {
                 self.joint_desk.end_mobilization((first, second));
-                return format!(
+                return Ok(format!(
                     "ships {} and {} are already immobilized, and stay so",
                     number(first),
                     number(second)
-                );
+                ));
             }
-            return format!(
+            return Ok(format!(
                 "ships {} and {} are already immobilized",
                 number(first),
                 number(second)
-            );
+            ));
         }
         let had_a_lock = self.joint_desk.is_lock_wanted((first, second));
         self.joint_desk.immobilize((first, second), seconds);
@@ -646,7 +798,7 @@ impl Ships {
         if had_a_lock {
             reply.push_str(", and the lock that was asked of them is taken back");
         }
-        reply
+        Ok(reply)
     }
 
     /// `/joint mobilize`: the coupling nearest the player that is rigid, being braked to be so, or has a lock asked of it is let turn again as a ball (what was asked of it and has
@@ -657,7 +809,7 @@ impl Ships {
         level: LevelIndex,
         eyes: WorldPosition,
         seconds: f64,
-    ) -> String {
+    ) -> Result<String, String> {
         let found = self
             .joint_desk
             .couplings_within(level, eyes, NEAR)
@@ -668,13 +820,13 @@ impl Ships {
                     || self.joint_desk.is_lock_wanted(*pair)
             });
         let Some((_, pair)) = found else {
-            return match self.nearest_locked_pair(world, level, eyes) {
+            return Err(match self.nearest_locked_pair(world, level, eyes) {
                 Some((_, ship, _)) => format!(
                     "ship {} is locked there: /joint unlock lets it turn",
                     number(ship)
                 ),
                 None => format!("nothing is immobilized within {NEAR} voxels of you"),
-            };
+            });
         };
         let (first, second) = pair;
         let (was_rigid, was_braking, had_a_lock) = (
@@ -684,7 +836,7 @@ impl Ships {
         );
         self.joint_desk.mobilize(pair, seconds);
         let (first, second) = (number(first), number(second));
-        if was_rigid && seconds > 0.0 {
+        Ok(if was_rigid && seconds > 0.0 {
             format!(
                 "mobilizing ships {first} and {second} in {seconds} second{}",
                 if seconds == 1.0 { "" } else { "s" }
@@ -696,7 +848,7 @@ impl Ships {
         } else {
             debug_assert!(had_a_lock);
             format!("ships {first} and {second} are not to be locked any more")
-        }
+        })
     }
 
     /// `/joint unlock`: the lock nearest the player is undone: a locked pair of joint ends of a ship, which is cut into the two cars at them (and at every other pair between the same
@@ -706,7 +858,7 @@ impl Ships {
         world: &mut ServerWorld,
         level: LevelIndex,
         eyes: WorldPosition,
-    ) -> String {
+    ) -> Result<String, String> {
         let wanted = self
             .joint_desk
             .couplings_within(level, eyes, NEAR)
@@ -718,32 +870,32 @@ impl Ships {
                 if locked.as_ref().is_none_or(|(locked, ..)| wanted <= *locked) =>
             {
                 self.joint_desk.cancel_lock((first, second));
-                format!(
+                Ok(format!(
                     "ships {} and {} are not to be locked any more",
                     number(first),
                     number(second)
-                )
+                ))
             }
             (_, Some((_, ship, pair))) => match self.docking.unlock(world, ship, pair) {
                 // (A planet keeps its number: the car that was cut out of its ground is the other.)
-                Ok([first, second]) if first == ship || second == ship => format!(
+                Ok([first, second]) if first == ship || second == ship => Ok(format!(
                     "unlocked ship {}: ship {} is cut out of it, and is coupled to it",
                     number(ship),
                     number(if first == ship { second } else { first })
-                ),
-                Ok([first, second]) => format!(
+                )),
+                Ok([first, second]) => Ok(format!(
                     "unlocked ship {} into ships {} and {}",
                     number(ship),
                     number(first),
                     number(second)
-                ),
-                Err(UndockError::Welded) => format!(
+                )),
+                Err(UndockError::Welded) => Err(format!(
                     "ship {} is welded there: solid blocks join the two cars besides their joint ends, and breaking them lets the cars come apart",
                     number(ship)
-                ),
-                Err(error) => format!("could not unlock ship {}: {error}", number(ship)),
+                )),
+                Err(error) => Err(format!("could not unlock ship {}: {error}", number(ship))),
             },
-            _ => format!("nothing is locked within {NEAR} voxels of you"),
+            _ => Err(format!("nothing is locked within {NEAR} voxels of you")),
         }
     }
 
@@ -790,20 +942,17 @@ impl Ships {
     /// `/ship undock`: the docked pair of ports nearest to the player, on the ship they are aboard or the one nearest, is cut apart: the ship becomes
     /// two ships that move apart, and do not pull on each other until they are out of range. Refused if something besides the ports joins the two
     /// sides (a weld).
-    fn undock(&self, world: &mut ServerWorld, client: ClientId) -> String {
+    fn undock(&self, world: &mut ServerWorld, client: ClientId) -> Result<String, String> {
         let (ship, eyes) = {
             let presence = lock(&self.presence);
-            let ship = match self.target(world, &presence, client) {
-                Ok(ship) => ship,
-                Err(problem) => return problem,
-            };
+            let ship = self.target(world, &presence, client)?;
             let Some((eyes, _)) = presence.view_in_the_world(world.data(), client) else {
-                return "you have not joined yet".to_owned();
+                return Err("you have not joined yet".to_owned());
             };
             (ship, eyes)
         };
         let Some(moving) = world.data().grids().get(ship) else {
-            return "that ship is gone".to_owned();
+            return Err("that ship is gone".to_owned());
         };
         // The pair whose ports are nearest to the player's eyes.
         let nearest = self
@@ -824,34 +973,36 @@ impl Ships {
             })
             .min_by(|(first, _), (second, _)| first.total_cmp(second));
         let Some((_, pair)) = nearest else {
-            return format!("ship {} has no ships docked to it", number(ship));
+            return Err(format!("ship {} has no ships docked to it", number(ship)));
         };
         match self.docking.undock(world, ship, pair) {
-            Ok([first, second]) => format!(
+            Ok([first, second]) => Ok(format!(
                 "ship {} came apart into ships {} and {}",
                 number(ship),
                 number(first),
                 number(second)
-            ),
-            Err(UndockError::Welded) => format!(
+            )),
+            Err(UndockError::Welded) => Err(format!(
                 "ship {} is welded there: solid blocks join the two sides besides the docking ports, and breaking them lets the ships come apart",
                 number(ship)
-            ),
-            Err(error) => format!("could not undock ship {}: {error}", number(ship)),
+            )),
+            Err(error) => Err(format!("could not undock ship {}: {error}", number(ship))),
         }
     }
 
     /// `/ship vanish`: whether the ship goes away with its pilot when they log out, and is where it was when they come back. (Until there is a
     /// command chair, which will say this, this is how a ship is told.)
-    fn vanish(&self, world: &mut ServerWorld, client: ClientId, wish: PilotLogout) -> String {
-        let ship = match self.target(world, &lock(&self.presence), client) {
-            Ok(ship) => ship,
-            Err(problem) => return problem,
-        };
+    fn vanish(
+        &self,
+        world: &mut ServerWorld,
+        client: ClientId,
+        wish: PilotLogout,
+    ) -> Result<String, String> {
+        let ship = self.target(world, &lock(&self.presence), client)?;
         if world.set_grid_on_pilot_logout(ship, wish).is_err() {
-            return "that ship is gone".to_owned();
+            return Err("that ship is gone".to_owned());
         }
-        match wish {
+        Ok(match wish {
             PilotLogout::Vanish => format!(
                 "ship {} will go away with its pilot when they log out, and be where it was when they come back",
                 number(ship)
@@ -860,7 +1011,7 @@ impl Ships {
                 "ship {} will stay where it is when its pilot logs out",
                 number(ship)
             ),
-        }
+        })
     }
 
     /// The pilot of a ship has left (and is out of the record of who is where). The ship goes with them if the host says ships do, or leaves it
@@ -931,13 +1082,13 @@ impl Ships {
 
     /// `/ship buckle`: the player is held where they stand in the ship they are aboard, as they are turned, until `/ship unbuckle`; the ship carries them however it
     /// goes, and they can still look about, sit, and pilot.
-    fn buckle(&self, world: &mut ServerWorld, client: ClientId) -> String {
+    fn buckle(&self, world: &mut ServerWorld, client: ClientId) -> Result<String, String> {
         let presence = lock(&self.presence);
         let Some(ship) = presence
             .frame_of(world.data(), client)
             .filter(|frame| frame.root_level().is_none())
         else {
-            return "stand on a ship to buckle to it".to_owned();
+            return Err("stand on a ship to buckle to it".to_owned());
         };
         if world
             .data()
@@ -945,22 +1096,22 @@ impl Ships {
             .get(ship)
             .is_some_and(|ship| ship.terrain.is_some())
         {
-            return format!(
+            return Err(format!(
                 "ship {} is a planet: there is nothing to be carried by",
                 number(ship)
-            );
+            ));
         }
         let mut movement = locked(&self.movement);
         if movement.buckled_to(client) == Some(ship) {
-            return format!("you are buckled to ship {} already", number(ship));
+            return Ok(format!("you are buckled to ship {} already", number(ship)));
         }
         if !movement.buckle(client, ship) {
-            return "you have no body to buckle".to_owned();
+            return Err("you have no body to buckle".to_owned());
         }
-        format!(
+        Ok(format!(
             "you are buckled to ship {}: it carries you however it goes and turns, and you do not move in it; /ship unbuckle lets you go",
             number(ship)
-        )
+        ))
     }
 
     /// `/ship unbuckle`: the player is let go and stands in the ship, with gravity, as they did.
@@ -972,34 +1123,39 @@ impl Ships {
     }
 
     /// `/ship pilot`: the player's keys fly the ship they are aboard, until they say so again, leave it, or leave.
-    fn pilot(&self, world: &mut ServerWorld, client: ClientId) -> String {
+    fn pilot(&self, world: &mut ServerWorld, client: ClientId) -> Result<String, String> {
         let presence = lock(&self.presence);
         let mut pilots = self.pilots();
         let mut seats = self.seats();
         Self::follow_ships_that_were_replaced(world, &presence, &mut pilots, &mut seats);
         if seats.contains_key(&client) {
-            return "you are sitting in a command seat, not on the hover controls: /ship sit gets you up"
-                .to_owned();
+            return Err(
+                "you are sitting in a command seat, not on the hover controls: /ship sit gets you up"
+                    .to_owned(),
+            );
         }
         if let Some(ship) = pilots.remove(&client) {
             locked(&self.movement).set_piloting(client, false);
-            return format!("you let go of the controls of ship {}", number(ship));
+            return Ok(format!(
+                "you let go of the controls of ship {}",
+                number(ship)
+            ));
         }
         let Some(ship) = presence
             .frame_of(world.data(), client)
             .filter(|frame| frame.root_level().is_none())
         else {
-            return "stand on a ship to pilot it".to_owned();
+            return Err("stand on a ship to pilot it".to_owned());
         };
         if pilots.values().any(|piloted| *piloted == ship) {
-            return format!("someone else is piloting ship {}", number(ship));
+            return Err(format!("someone else is piloting ship {}", number(ship)));
         }
         pilots.insert(client, ship);
         locked(&self.movement).set_piloting(client, true);
-        format!(
+        Ok(format!(
             "you pilot ship {}: W A S D fly it the way you look, space and shift go up and down, control goes faster; /ship pilot again lets go",
             number(ship)
-        )
+        ))
     }
 
     /// Each tick: every pilot's keys push the ship. A pilot who is no longer aboard it, or whose ship is gone, stops piloting.

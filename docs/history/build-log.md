@@ -4,6 +4,35 @@ What each phase built, and what was measured. History: read the phase you need (
 The decisions that came out of them are in `design-decisions.md`; the plan is in `plan.md`.
 
 ## Built
+Phase S4a, a change: the ops are a server file (2026-11-30, the owner's decision; no protocol change):
+
+- The ops moved out of the world (`engine:permissions` is no longer read or written) into a list beside the world file (`<world>.ops`, or `serve --ops FILE`), written at each change: a world from someone else brings no ops. `RootKeeper` became `ListKeeper`, `root_list.rs` became `key_lists.rs`, and `HostSettings` takes the world file only with its ops (`keep_world_and_ops`). No pinned stream or saved world moved.
+
+Phase S4a (actors and ops, scripting-spec.md phase 4a, 2026-11-29; no protocol change):
+
+- `plugin_host` checks every command against whom it is for; `/perm`, the ops (saved with the world at first, see above), root keys and a setup code. `game_shell`: the player at this computer is root; a dedicated server has a root file, `--roots`, `--root`, a console on its standard input; `.key`. Cave's `/gamemode`, `/light` and `/tp` are for ops.
+- Cave's pinned stream grew by the 15 bytes of `, /perm [group]` in the list of commands (its player is root, being in the process); 2048 and Eels never ask for the list and did not move; no saved world moved.
+
+Phase S3 (subcommands, failures and waiting, scripting-spec.md phase 3, 2026-11-25 and 2026-11-29; no protocol change):
+
+- Commands are trees with ids and classes (`CommandSpec::subcommand`, `PluginHost::command_nodes`); every Cave command was converted, and `/help` comes from the tree. The golden session of Cave grew by the 85 bytes of the four longer entries in the list of commands.
+- Commands that cannot do what was asked now fail (`Context::answer`), the window's too, so a line stops there. No reply to a bare line changed; the golden streams did not move.
+- A `{.}` hole may hold a `{/}` hole: `line_language::WindowLine` stops and goes on, over two engine game messages. Nothing a player meets gives a value yet, so this is plumbing until commands do.
+
+Phase S2 (the line language, scripting-spec.md phase 2, 2026-11-24; no protocol change; the display time of chat lines doubled to 16 s at the owner's request):
+- New crate `line_language`: `scan` (holes `{/}` `{.}` `{>}`, nested to 8 deep and 64 a line, the escapes `\ \{ \}`, code scanned by the hand-written scanner of spike S2 with `{.` and a letter as a window hole inside code), `evaluate` (innermost first, left to right; `Call`, `Item`, `Runner`; errors name the hole, its number and its character, and say how many holes had already run), `resolve_client_holes` (what the window does before it sends a line: text escaped, code gets Python literals, control characters dropped, 1,024-byte limit with the sigil counted), `CommandValue` (written as Python writes it: floats checked against Python 3 on 30 numbers).
+- `plugin_host`: `command_received` is `scan` then `evaluate` with a `CommandRunner`; `CommandSpec::parse_items` fills typed arguments from hole values (no conversion by guessing); `Context::give` and `Context::fail`; `CommandValue` re-exported. `game_shell`: window commands run through `WindowRunner`; `ClientHost::line_for_the_server`, `Session::send_command_line`; `/` lines go through it.
+- Tests: 58 in `line_language` (scanner table and properties, the S2 expression generator with its brace-counting mutant, evaluation order, never-rescanned, client escaping property), 14 new in `plugin_host` plus 2 unit tests, 4 in `game_shell`, 3 end to end through Cave's real server (`games/voxunami_cave/tests/commands.rs`). Whole workspace: 4,172 passed, 0 failed, 7 ignored. Mutation check: 33 ways of breaking the new code, 32 caught by the first run and the 33rd (the sigil not counted in the length, caught only by a `game_shell` test that the run skipped) by a test added to `line_language`.
+- Not built: chat holes, running code, any existing command calling `fail` (questions S11 to S13 in the spec).
+
+Phase S1 (chat and nicknames, scripting-spec.md phase 1, 2026-11-24; protocol 14):
+- `protocol`: `Nickname` (one to 32 of `A-Z a-z 0-9 _`; `sanitized`, `parse`, `same_as` without regard to case, `with_number`), `Hello` carries the name asked for, `Welcome` the nickname made, `ClientMessage::Chat` and `ServerMessage::Chat` (a `Speaker` of key and nickname, or the server), `MAXIMUM_CHAT_LENGTH` 1024.
+- `server`: nicknames made when a client is welcomed and kept in `ServerWorld` (`nickname(client)` for games; freed on leaving); chat cleaned, limited by a leaky bucket in ticks (`ServerConfig::chat_burst` 5, `chat_ticks_between_lines` 10, `with_chat_limit`), told to everyone in the tick it was handled in.
+- `client`: `Handshake::start(.., nickname)`, `Client::send_chat`, `ClientEvent::Chat`, `ServerInfo::nickname`.
+- Tests: protocol (the layout of the new messages pinned, the nickname rules as properties), server (11 for nicknames and chat), client (3), game_shell (the first-character rule, the key that opens chat, the display of a line), end_to_end (a recording shows chat and a replay tells it as the live player was told). A mutation check broke the server's chat and nickname rules 15 ways, one at a time (control characters kept, blanks kept, an empty line told, the burst one too many, a line over the limit still counted, a player told off once for each line, chat not told to its speaker or told to the speaker only, lines kept to the next tick, case compared, a name never freed, numbers from one, the wrong speaker, a name kept as asked for, a name past 32): all 15 were caught. The workspace: 251 test binaries, 4,094 tests passed, 0 failed, 7 ignored (as before); clippy and rustfmt clean.
+- The four pinned streams (the end-to-end recording and the golden sessions of 2048, Cave and Eels) moved by 7 bytes each (the nickname `player` in the welcome: a length byte and six letters) and by the version, and the saved worlds did not move. Each was checked by taking the stream apart (`docs/history/spikes/scripting/take_apart_recording.py`: the welcome with its version put back to 13 and the nickname taken out): the old length and the old hash came back in all four.
+- `game_shell`: `T` opens a line for chat; a sent line is classified by its first character (`classify`: `/` server command, `.` window command, `>` scripts (answered "not built yet"), anything else chat); the screen holds the last six messages for eight seconds (`ScreenText::messages`, was one `reply`); `--nickname NAME`. A line typed without a slash used to run as a server command and is chat now.
+
 Phase 1a (headless foundations, all in `engine/`):
 - `namespaced_id`: validated `namespace:name` identifiers; ordering is by namespace, then name.
 - `voxel_space`: `VoxelCoordinate`, `BrickCoordinate`, `LocalVoxelIndex`; floor semantics for negative coordinates.
@@ -2846,3 +2875,218 @@ Measured without a window (Ryzen 5 7600X, RTX 3090, 1280x720, release, view radi
 | late frames of 600, flying fast | 202 | 39 |
 
 Not run: Linux, and the integrated adapter (its driver has been resetting since 2026-11-28). A trap in measuring this: a planet has views of its own, so a program that watches only the terrain mesher's jobs calls a teleport on a planet over while it is still being drawn.
+
+## Scripting phase 4b: groups, rules, bans and their explanations (2026-11-30, branch `scripting-integration`)
+
+Built after a playtest that could not be run (no testers): the owner took the study's conflict rule in place of the draft's tie-break (`permissions-playtest.md`, "Without testers"; `specs/scripting-spec.md` 7.3, and "As built (phase 4b)" for the whole of what differs).
+
+- **Where:** `engine/plugin_host`: `rules.rs` (the book, how matching rules decide, its file text), `permission.rs` (the check, ops, root, log, recent refusals), `perm_command.rs`, `perm_words.rs`, `perm_queries.rs`. `engine/game_shell/src/permission_files.rs` (was `key_lists.rs`): `<world>.rules` and `<world>.rules.log`, `serve --rules`. No protocol change.
+- **The clock:** a rule's end is a time of `ServerWorld::world_tick`, not of the server's tick count, which starts at 0 with every server.
+- **Found while building, each with a test:** a timed rule took the place of a permanent one, so `grant ... for 1s` over a deny lifted it for good (the same for a short ban over a lasting one); a log that could not be written was reported as if the rules had not been; a damaged byte in the log stopped the server's start.
+- **The pinned stream** grew by 51 bytes, 7,223,007 to 7,223,058: the ten new names under `/perm` in the reply to an unknown command, predicted, and the old hashes came back with those 51 taken out.
+- **Deliberate breakages:** 41; 39 caught at once, and the two survivors (ended rules left in the file; a dedicated server ignoring `--rules`) have tests that catch them now.
+- **Tried:** a real dedicated server, commands at its console, stopped and started again: rules and log were there. Killed before it had saved its world, it started with the clock back, and a grant of one hour showed more than an hour left.
+- **Not tried:** anything in the game's window (long answers such as `/perm what` have not been seen there); a player of a real client against that server beyond what the network tests do; Linux.
+
+## Scripting phase 5, first piece: the Monty host (2026-12-01, branch `scripting-integration`)
+
+The owner answered the data review (`docs/specs/scripting-data-review.md`): all recommendations, but the permission to see other players is `engine:script.observe_other_players`, and positions have no arithmetic at all (a small object with `.x .y .z`; `+`, `-`, `*`, unpacking and indexing are `TypeError`s, tested).
+
+**The fork** (`C:\Users\Argh\Documents\ai\forks\monty`, `30463edc`, pushed): `OsPolicy.denied_modules` and `OsPolicy.host_objects_read_only`, both defaulting off and `#[serde(default)]` (the dump-compatibility tests failed on the first try because `OsPolicy` is inside a dump; the default fixed it and they pass). 13 tests in `crates/monty/tests/sandbox_policy.rs`; disabling the two checks makes 8 of them fail. The readable-printing change of D6 turned out unnecessary: a handle that carries its `key` shows `Player(key='...')` already.
+
+**The crate** `engine/script_host` (36 tests with a stand-in game of two players): sessions, one interpreter thread with 16 MiB, the budget, the pinned policy, handles, errors the script can catch (`PermissionError`, `LookupError`, ...). **Mutation experiments:** removing the denied modules, making objects writable, a constant seed, ignoring the request allowance and removing the recursion cap each make tests fail (the cap by overflowing the stack and killing the test binary). **A 2 MiB stack passes everything** in this profile, a survivor I could not kill (see the spec's "As built (phase 5)"). **A finding:** the other session's figure that 16 MiB covers everything holds only with the recursion limit at 1,000; the stack does not stop a deeply nested value, the limit does.
+
+Not run: Linux, a debug (opt-level 0) build, real timings of a step or of a question to the game, anything through the server.
+
+## Scripting phase 5, second piece: code through the server (2026-12-01, branch `scripting-integration`)
+
+`>` lines and `{>}` holes run on the server (`engine/plugin_host/src/scripts.rs`, `host.rs`), through `script_host`. **24 tests** with a stand-in plugin (`tests/host_parts/scripts.rs`) and **5** through a real Cave server and client (`games/voxunami_cave/tests/scripts.rs`): who may run code, sessions, what a script sees, limits, the random stream, holes.
+
+**Mutation experiments** (7: no permission check, sessions not ended, seed without the owner, seed without the secret, one handle id for every player, `me` wrong for everyone, a `me` for the console). Six were caught at once. **One survived: the seed without the owner.** The test ran two players' lines in different ticks, so the draws differed through the tick alone. The test now puts both lines in one tick; with that it fails under the mutation.
+
+**Found on the way:** the server removes a client from the world *before* it tells the game the client left, so the game cannot ask the world whose connection it was; `Scripts` remembers client to key at the join. My first tests also dropped two of the three clients in a `let (rig, root, ..)` pattern, which disconnected them (the memory note about `_` applies to `..` too).
+
+**Costs and limits found:** the interpreter counts native work as steps (`'ab' * 10_000_000` is 1.25 million steps, `bytes(10_000_000)` is 2 steps and fails on memory), so which budget a script hits first depends on what it does.
+
+Not run: the game window, Linux, a debug build, a measured cost of a step or of a question to the game inside a tick.
+
+## Scripting phase 5, third piece: commands from code (2026-12-02, branch `scripting-integration`)
+
+`commands.…` runs the server's commands from code, with S14's results (spec "As built (phase 5, third piece)"). **The fork** (pinned at `b2a74a4d`) gained a session option that keeps the last value in `_` (CPython's rule) and a way to switch it off for the host's own questions; the 12 tests are `crates/monty/tests/last_value.rs`, and the fork's `monty`, `monty-types` and `monty-proto` suites passed (1,647 tests) after the first of the two commits.
+
+**Probed first:** the interpreter has `__call__`, `__bool__` and `__str__` on a script's classes (all can raise) and attributes set on instances, but no `__getattr__`, no attributes on functions, and its host view of a returned object ignores `__repr__`; an instance sent back as an input is refused ("sandbox instance no longer exists").
+
+**Found while building:** what a script printed would have come after the replies of commands it called later, since printing was collected for the end; it is now handed over before each call.
+
+**A measurement that misled first:** the first Cave test timed a first line at 903 ms. That was the test rig waiting for terrain; timed per server step, the first `>1` after a join took 2.5 ms (it starts the interpreter's thread), a new session's first line about 1 ms, later lines 0.2 to 0.6 ms, with `commands.level()` among them (dev profile, one run each).
+
+**Tests:** script host 47, 19 new through a server with a stand-in plugin (`tests/host_parts/script_commands.rs`), 3 new through Cave (every command is there from code and none is a Python keyword).
+
+## Scripting phase 5, fourth piece: what scripts read (2026-12-02, branch `scripting-integration`)
+
+Players, ships, planets and levels are readable from code, declared by who holds the data (spec "As built (phase 5, fourth piece)"). The owner chose the positions: `position_in_level`, `ship` and `position_in_ship`, `planet` and `position_in_planet`, more with stars and galaxies later.
+
+**Tests:** 18 through a server with a stand-in plugin that makes ships and planets (`engine/plugin_host/tests/host_parts/script_data.rs`), 3 through Cave (`tests/script_positions.rs`: on the ground, aboard a deck, what is carried) and 1 on Cave's small planet (`tests/planet.rs`).
+
+**Mistakes of mine the tests caught:** I expected a new Cave world's planet to be on a rail (it is not, so the rail check moved to the stand-in server); my first test planet's terrain was one brick, which gives a sphere of influence of nothing (a planet carries 1.5 times the farthest brick, counted from its middle).
+
+## Scripting phase 5, fifth piece: what Cave knows (2026-12-02, branch `scripting-integration`)
+
+Two things the owner asked for: a planet on no rail now counts as the planet something is near (`ServerWorld::planet_near`, which only tells; carrying is unchanged), and scripts read Cave's own data (spec "As built (phase 5, fifth piece)").
+
+**Tests:** 7 through Cave (`tests/script_cave_data.rs`: standing, the buckle, thrusters and flight as the commands set them, pilot and ship naming each other, carried on a moving deck, falling, the game mode), 1 more on the new world's planet (flying over it with no rail), the small planet test reads a speed of nothing against it, and 2 more through the stand-in server (a ship's speed against a turning planet; the server's collections cannot be declared over).
+
+## Scripting: `help()` (2026-12-02, branch `scripting-integration`)
+
+`help()` and `help(thing)` (spec "As built (phase 5, `help()`)"). It prints the words each declaration already carried. To make it, a script can give a handle back to the game; `script_host` recognises its own classes through the fork's `unstable` view of a value, so a script's class named `Player` is not taken for the game's.
+
+**Tests:** 2 more of the script host (handles given back; a script's own class refused), 12 through the stand-in server (`tests/host_parts/script_help.rs`), 1 through Cave. Five deliberate breakages, all caught.
+
+## Scripting: what a value may cost to copy out (2026-12-02, branch `scripting-integration`)
+
+A bug of phase 5, found while probing for phase 6: the host copied a script's value out of the interpreter without bound. A list that holds one text or list over and over is a few steps and little memory in the interpreter, and a copy builds every repetition: a thousand references to one 100 kB text made 100 MB on the server for 2 steps (measured, dev profile), and one more level of nesting would have taken all of its memory. It needed the permission to run code (ops by default). Now a crossing copies at most 10,000 values and 1 MiB of text; more is asked of the session as `repr`, or refused as an argument. Four regression tests, which failed before.
+
+## Scripting: what code defines is saved (2026-12-02, branch `scripting-integration`)
+
+Phase 6's first piece (spec "As built (phase 6, saving)"). Three layers:
+
+- **Fork** (1685e45b): `MontyRepl::global_contents` says for each global whether it is plain data, a statement, too large or something else. Its room for data is shared by all globals and bounds the work: `exec` can put one list under thousands of names. Found on the way and fixed there: the host's `repr` wrote a tuple of one as `(4)`.
+- **`script_host`:** `KeptSession` (own encoding; never the interpreter's dump, which trusts its bytes), read after each run and put back before a session's first line.
+- **`plugin_host`:** the section `engine:scripts`.
+
+Bugs found by the new tests before anything shipped: command calls changed a private dictionary of the prelude, which was then reported as unsaved (the prelude's `_` names are now never listed). Fixed on the way, older: every session on one interpreter was held to the printing and request limits of whichever ran first (all of a game's sessions have the same limits, so nothing showed).
+
+**Measured** (release, Windows): cost of reading the record after a run, in the spec's "As built".
+
+**Tests:** fork 21 (`session_contents.rs`) and 1 of the tuple; script host 20 (`script_host_parts/keeping.rs` and one of the limits); plugin host 11 (`host_parts/script_saves.rs`); Cave 1 through a saved world file. The new code was broken on purpose one way at a time: two breakages went unnoticed at first, one because it was badly written (caught once corrected) and one for want of an assertion (a save could write over a record that cannot be read while its owner was on), now added. The whole workspace after: 4951 passed, 8 ignored.
+
+## Scripting: sort keys and special methods can read the game (2026-12-03, branch `scripting-integration`)
+
+A bug of phase 5, found while testing what the interpreter allows for the sharing review: inside a sort key, the function given to `map`, `filter` or `max`, and a class's special methods, a read of the game was reported as a missing attribute, a call was `NotImplementedError`, and `hasattr()` answered `False`. The interpreter cannot pause for its host there. None of phase 5's tests asked from such a place.
+
+- **Fork** (8e3443f0): `MontyRepl::set_inline_host`; the host answers on the spot. All such places end in one function.
+- **`script_host`:** the questions of the loop and of the interpreter go through one `Questions`, so the allowance, the prelude's silence, printing order and what the game answered for are the same both ways.
+
+**Tests:** script host 12 (`script_host_parts/asking_inside.rs`); of the first 11, all but the one that holds the prelude silent failed before the change, one of them wrongly (it took a method of the game as a value, which nothing offers; corrected). 1 through the server with its permissions; fork 15 (`inline_host.rs`). Fork: 1,561 passed under `memory-model-checks` and the one known slow failure (passes without the feature); `monty-datatest` 1,632 passed and the 2 known CPython-half failures.
+
+## Scripting: shared variables (2026-12-03, branch `scripting-integration`)
+
+The rest of phase 6, as the owner approved it (`docs/specs/scripting-sharing-review.md`, V1 to V10; spec "As built (phase 6, shared variables)").
+
+- **`script_host`:** a prelude can offer objects the game answers with, so that `server.shared_variables` and a variable have Python behaviour (no change to the fork: a sandbox instance handed back is the same object, tried first); functions the session names are given plain data of every kind; a record keeps objects of the prelude's by the statement the prelude writes.
+- **`plugin_host`:** the store (a plain data structure with its own tests), `shared.py`, `/shared_variable`, the permission `engine:script.create_shared_variables`, the section `engine:shared_variables`.
+
+**Broken on purpose,** 15 ways: one went unnoticed (without the need for `share` to take back, anyone could learn who holds what by trying), now asserted.
+
+**Measured** (release, Windows, the test server, over a line that costs about 130 us with its server step): `get()` of a 64 KiB value (4,000 numbers) +0.45 ms; **1,000 such reads in one line 0.40 s**, 1,000 writes 0.22 s (a run may ask 2,000 times, and the step budget does not see the copying); a session that holds 100 variables in its names +0.6 ms a line, 900 names +6 ms (about 7 us a name: the statement for each is asked of the prelude after every run).
+
+**Tests:** store 20, script host 10 (`script_host_parts/offers_and_data.rs`), through the server 24 (`host_parts/script_shared*.rs`). The new command is one more in every list of commands: the pinned lists were updated and the Cave recording repinned (46 bytes, cause checked, `golden_session.rs`). The whole workspace after: 5,018 passed, 8 ignored; clippy and the documentation build clean. Windows only.
+
+## Scripting: a bound on what a run copies (2026-12-03, branch `scripting-integration`)
+
+Taken up after the shared variables: reads and writes of them were not charged to the step budget. Spec "As built (phase 6, a bound on what a run copies)".
+
+- **Found while measuring** (release, Windows, a stand-in game): not only shared data. The arguments of every call were written out of the interpreter at no charge, also when the host then refused them as too large: a 400,000-number argument cost 15 ms a call, and a run may ask 2,000 times (about 30 s, computed from the per-call figure).
+- **Built in `script_host`:** `ScriptLimits::copied_bytes_per_run`, 4 MiB, counted in both directions; `FailureKind::TooMuchCopied`.
+- **After** (release, Windows, a stand-in game), lines that copy until they are stopped: 4,000-number values read 26 ms, written 20 ms; 4,000 empty dictionaries read 44 ms; 4,500 empty lists written 42 ms; one 64 KiB text read 3.6 ms; the one write of 400,000 numbers 16 ms. A step budget used up costs 3 to 34 ms, by what the steps do.
+- **Cost by the byte counted** is about 5 to 10 ns for ordinary shapes of answer, about 14 ns for handles of the game; values made to be slow for the interpreter to rebuild can cost much more.
+- **A test passed while its line failed:** the first boundary tests did not look at the line's result, which hid that an answer of `None` was counted, so that a write could be made and the run stopped after it. `None` answers count nothing now, and those tests assert the result.
+
+**Broken on purpose,** 16 ways: four went unnoticed (keyword names, answered texts and lists, what a handle carries), each now pinned to the byte.
+
+**Tests:** script host 14 (`script_host_parts/copying.rs`), through the server 2 (`host_parts/script_shared.rs`). Windows only.
+
+
+## Scripting: sets and dictionaries whose keys shared one chain (2026-12-03, branch `scripting-integration`)
+
+Taken up after the copy limit, which had turned up a longer stall: "Fix the stall, please". Spec "As built (phase 6, long chains in sets and dictionaries)"; the interpreter's side in the fork's `FORK.md`, ninth change.
+
+- **The cause:** an `int` hashes as itself and a float with a fraction as its bits, and the interpreter's table picked a place by the low bits. It was worse than reported: not only keys chosen for it but ordinary ones. In release on Windows, 32,000 floats `x + 0.5` took 655 ms to put into a set, and multiples of 65,536 or two coordinates packed into one number did the same. 20,000 objects whose `__hash__` answers one number took 33 s. Absent integers in a large set walked it too (100,000 lookups in a set of 100,000: 135 ms).
+- **Spread:** the table now files a key by its hash stirred through (a fixed function). A scratch program over the table itself, six shapes of key up to 900,000: no lookup looked at more than 10 entries. Keeping runs of integers together, to keep their locality, clustered some shapes and was dropped.
+- **Charged:** a step for each entry a lookup looks at beyond 16, and for each comparison by `py_eq` beyond its first.
+- **After** (release): 100,000 floats `x + 0.5` in 10 ms; the 20,000 objects refused by a budget of 1,000,000 steps after 47 ms; 16 objects of one hash looked up until the budget ends 121 ms (a plain loop to the end of it: 3 ms).
+- **The price:** 200,000 integer keys built and read back, 35.5 ms before and 44 ms after (their locality is gone); string keys, attributes and plain loops within a few percent.
+- **A test of mine was wrong at first:** it compared a class that runs its own `__hash__` with one that does not, and counted the call as a comparison.
+- **Left:** keys picked on purpose can still cost up to about 0.2 s a run. Seen in passing and not fixed: a full `functools.lru_cache` scans all of itself to evict one entry, uncharged (a cache of 20,000 ran 251 ms to the end of a 1,000,000-step budget).
+
+**Broken on purpose,** 13 ways: all noticed.
+
+**Tests:** in the fork `tests/hash_chains.rs` (8) and one in `types/hash_table.rs`; here 2 (`script_host.rs`). Fork at `ee2458f6`: 2,094 tests of `monty`, `monty-types`, `monty-proto`, `monty-runtime` and `monty-pool` passed; `monty-datatest` passed 1,632 with and without `memory-model-checks`, failing the two CPython cases its `FORK.md` lists as not ours; its Python and JavaScript suites were not run. This workspace: 5,036 passed. Windows only: that a walk past 16 entries counts the same on Linux is read from `hashbrown`'s layout on x86-64, not run.
+
+## Scripting: `me` replaced by `get_calling_player()` (2026-12-06, branch `scripting-integration`)
+
+The first step of the owner's answers to the functions review. Tests first: the 100 or so lines of tests that used `me` were turned into `get_calling_player()` mechanically, then eleven new tests were written and seen to fail.
+
+- **Built:** `get_calling_player()` (a function of the prelude that asks the server each time, since a session keeps what it first asked of the game, and the same session may be lent to another caller), `CONSOLE_PLAYER`, `OWNERLESS_BLOCK_PLAYER` (two new kinds of thing, both players to a script), `player.may(command)`, two nicknames the server keeps out of players' hands. `me` is a `NameError`.
+- **A catch on the way:** two handles are equal when their class and what they carry are equal, not when their ids are. The two stand-ins first carried only `key: None` and compared equal; each now carries its name. The test that found it asserted they differ.
+- **Tests:** 12 new (the console and block players, what is read of them, `may` for a player, the console, a block, rules about ops, the arguments `may` refuses, observing another, the reserved names) and 5 changed expectations (help lists, a saved default that now fails with a different error, the console's help). 8 deliberate breakages, all caught by 1 to 2 tests each.
+- **Not run:** nothing in the game with a real window; Linux.
+
+## Scripting: references, and handles as arguments of commands (2026-12-06, branch `scripting-integration`)
+
+Steps two and three of the owner's answers to the functions review (the first, `me`, is above).
+
+- **The interpreter's fork gives host objects as data** (tenth change, `c37b77bd`): `global_contents` said `Other("Player")` for a handle in a global or in a list; it now gives the object as it was handed in. Five tests; one that said it is `Other` was changed on purpose.
+- **A reference** is a new kind of value (`KeptValue::Reference`, tag 13) in a record and in a shared variable: the class and number of the handle, the number of the thing, and what it carries. A game says which classes (`keeping_references_to`); the engine says the four. Read back it is a handle that asks the game. Tests first: 12 in `script_host` (what is kept, what comes back, that what the game answered is not kept, that a handle of another class is refused, the room it counts, a record cut at every byte, nesting), 5 in `plugin_host` (a variable holds one, read by whoever reads it with their permissions, one who left, the server stopping, a session kept and restored), 1 in Cave (a ship, a level and a player in one variable; a place is still refused). 8 deliberate breakages of the first kind of code, all caught.
+- **A handle given to a command** is its key (player), number (ship, planet) or name (level); the console and an ownerless block, a place and the server are refused; a handle whose key and id disagree is refused (unit tests and a test through the server). 6 tests, and 3 more breakages of this code caught.
+- **What I did not do:** entities other than players (no identity that outlasts the server yet); handle equality in a dictionary key (the interpreter has host objects unhashable); nothing was tried in the game with a window or on Linux.
+
+## Scripting: `get_all()`, `get_by_name()`, `.owner` and links both ways (2026-12-07, branch `scripting-integration`)
+
+The owner took gaps 8 and 5 of `scripting-spec.md` 9.4a and left the others open.
+
+- **Renamed** `all()` to `get_all()` and `by_name()` to `get_by_name()` on `server.players`, `.ships`, `.planets`, `.levels` and `.shared_variables`. `by_nickname`, `by_key` and `by_number` stay (the owner named two). A test says the old spellings are `RuntimeError: there is no function`. Commit `62fbe6e`.
+- **A shared variable's `.owner` is a player** (the console's is `CONSOLE_PLAYER`) and `.owner_key` is gone. The hard part was a variable a saved session holds: a record is put back asking nothing of the game, and a player's handle is the game's to make. **The engine now lets a game name functions that may be asked while a record comes back** (`ScriptSession::answering_while_restoring`), for ones that are answered from their arguments alone; the server names one, `_shared_owner(key)`. What they are asked is not counted against the first line's allowance of game requests (a test with an allowance of 5 and four variables restored). Broken on purpose, 4 ways, all noticed: the allowance removed, the count not reset, the owner left `None` on restore, the function not named.
+- **Links both ways:** `planet.ships` (the ships whose `.planet` it is; engine) and `planet.players` (the players whose `.planet` it is; `player_presence`), seen as a level's lists are (all to one who may observe other players, else the reader's own). A test says each way is the other's for every ship. Broken on purpose, 3 ways: no filter on the planet, no filter on who is seen (ships), every player with a body (players); the first and third needed a better test (a second planet that has no players) than I first wrote.
+- **Not covered:** that `planet.players` hides another from one who may not observe: the Cave test rig has no player without that permission (the same filter on `level.players` is tested in `plugin_host`).
+
+## Scripting: shared functions without marks (2026-12-07, branch `scripting-integration`)
+
+Phase 7 after the owner approved F1 to F14. Tests first in each piece; what is built and what is not is in `scripting-spec.md` ("As built (phase 7, step 4)").
+
+- **One store for variables and functions** (`shared_store.rs`, generic over what a thing holds): the store of the shared variables made generic, so that the grants (who holds what, for how long, what was taken away, how many) are written once. The variables' tests ran unchanged but for the types; the bytes of the variables' section are the same (read from the code, not compared with an older file).
+- **A run can be handed values by name** (`RunSettings::inputs`, script_host): how a function gets its arguments. Broken on purpose 2 ways, both noticed.
+- **`server.shared_functions`, `create`, a call in a new session, `/shared_function`** as in the spec. 10 + 6 tests in `plugin_host/tests/host_parts/script_functions.rs` and `script_function_grants.rs`, 5 on the store (`shared_functions/tests.rs`), 2 in script_host. Broken on purpose 11 ways in the functions' code (no depth limit, no count limit, a function that may create, no stand-alone run on create or on update, any statement taken for a definition, arguments not handed in, the call not printed, no value for a line, the command's permission ignored): all noticed, but two only after a test was added (no stand-alone run on `update`, and the permission of the command, which no test banned).
+- **Found while testing:** a failure chain says `shared function loop failed:` once for each function that called another, which I first expected to be said once; I kept it, since it shows the chain. A test of mine ran a command with `quietly` that gives a value, three times.
+- **Not run:** nothing in the game with a window; Linux; no call was timed in a real server (the review's 1.1 ms is from a throwaway test, not this code).
+
+## Scripting: marks and the actor with a ceiling (2026-12-07, branch `scripting-integration`)
+
+Phase 7, step 5; what is built is in `scripting-spec.md` ("As built (phase 7, step 5)"). Tests first.
+
+- **A fault of step 4, pushed that morning:** `commands.shared_function.call(...)` reset the line's depth, call, step and command counts, so a function could recurse through it without end. Reproduced with a test that stops itself at 12 (12 levels where 4 is the limit), then fixed by keeping the counts on the line. The test of step 4 only called through `server.shared_functions`.
+- **Fork:** `MontyRepl::set_runtime_compilation(false)` (4756ff2b), 3 tests; the interpreter's tests 1,415 passed. `monty-datatest` and the Python and JavaScript suites were not run (the switch is off by default).
+- **Lookups renamed** (the owner): `get_by_nickname`, `get_by_key`, `get_by_number`.
+- **Golden session:** `/nonsense`'s reply grew by `|mark|unmark` and `|calls`, 18 bytes, to 7,223,173; control run with the three hidden gave the old numbers.
+- **Broken on purpose 22 ways** (a function that may change rights, a ban passed over, a ceiling that covers all, an owner who may all, a check that ignores the function, a stranger's function callable, a marked run that compiles, another's edit keeping the mark, the owner's losing it, delete from a function, a delete keeping mark or calls, the verbs swapped, call_as_owner from a sharer, root marking another's, anyone unmarking, a pack or a rights command in a mark, stale marks kept at the start, calls not noted, marks not written, a failed writing not said): all noticed.
+- **Not run:** nothing in the game with a window, so neither the new commands as typed there nor the `.marks` file from a real `serve`; Linux; no call timed.
+
+## Scripting: loans and `variable.may` (2026-12-07, branch `scripting-integration`)
+
+Phase 7, step 6; what is built is in `scripting-spec.md` ("As built (phase 7, step 6)"). The record of marks was first widened and renamed (`function_powers.rs`, `<rules>.powers`), with the 373 tests of `plugin_host` passing before loans went in; then tests, 15 of 16 failing, then the build.
+
+- A lent read or write is done as the function's owner, and only where the caller may not and the owner could hand the right on; the store's own checks are as they were.
+- **Golden session:** `/nonsense`'s reply grew by `|lend|take_back`, 15 bytes, to 7,223,188; control run with the two hidden gave the old numbers.
+- **Broken on purpose 16 ways** (a loan worth more than its owner holds, of any variable of the name, of either verb, of any variable; nothing lent; lending without share; another lending; no check at lending; a lent function that compiles; loans surviving the variable's deletion or a restart without it; the owner's edit dropping them; `may` asked by anyone, a block holding nothing or in no group, `may` answered for the caller): 14 noticed at once. Two were not and got a test each: `may` answered for the caller (every question in the tests had one answer for both), and a loan matched by name alone (a second guard that nothing can reach through the game, now tested by itself).
+- **Not run:** nothing in the game with a window; Linux.
+
+## Scripting: the script box, and `is_marked()` (2026-12-07, branch `scripting-integration`)
+
+Phase 7, step 7; what is built and my choices are in `scripting-spec.md` ("As built (phase 7, step 7)"), the editor in `ui-spec.md`. Tests first for the editor, its drawing and the server's side.
+
+- **Measured with a throwaway program before building:** the interpreter gives each snippet a name of its own in a traceback, so the failing line of this run can be told from a line of an older function; `detect_repl_continuation_mode` says which lines want more.
+- **Found on the way:** the scanner of holes read an apostrophe in a comment as the start of a string; script errors dropped their line; a command, and so a script, was at most 1,024 bytes.
+- **Protocol 15** (code may be 8,192 bytes). The four pinned recordings moved by their hash alone; with the number set back to 14 all of them passed unchanged.
+- **New dependency:** `arboard` 3 (MIT or Apache-2.0, no picture features), for the system clipboard.
+- **Broken on purpose 26 ways** in the editor, its drawing, the box's keys, the line numbers, the scanner, `is_marked` and the length limit: all noticed.
+- **Looked at** as pictures drawn off-screen. **Not run:** keys and mouse in a real window (computer use could not be set up over Remote Control), the system clipboard, Linux.
+
+## Scripting: syntax highlighting in the script box (2026-12-07, branch `scripting-integration`)
+
+What is built is in `scripting-spec.md` ("As built (syntax highlighting)"). Tests first for the tokens and the drawing.
+
+- **Checked before choosing:** the interpreter refuses to parse code nested too deeply before it parses (8,191 brackets of nine shapes, on a 1 MiB stack, about 10 microseconds), so the Enter key's question "does this line want more?" cannot overflow. The highlighter uses the tokenizer alone and needs no such guard.
+- **Cost:** colouring a script of 8,162 bytes (742 coloured parts) took 0.11 to 0.15 ms, and drawing the whole box 0.13 to 0.2 ms, in a shared machine's dev and release builds. It is done again each frame.
+- **New direct dependencies** of `script_host`: `ruff_python_parser` and `ruff_python_ast` 0.0.21, already built for the interpreter.
+- **Broken on purpose 19 ways:** 16 noticed at once; for the other three (`if match(a):`, a slice in a call of `match`, a quote inside a hole) tests were missing and were added, and then all were noticed.
+- **Looked at** as a picture drawn off-screen. **Not run:** in a real window; Linux.
