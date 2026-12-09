@@ -57,11 +57,36 @@ pub fn cave_plugins_reporting(
     )
 }
 
+/// What a caller of the Cave server's plugins may set otherwise than the game does. (The game's are the default.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaveRules {
+    /// Whether blocks break under impacts and crushing weight (`engine:strength`).
+    pub breaking: bool,
+}
+
+impl Default for CaveRules {
+    fn default() -> Self {
+        Self { breaking: true }
+    }
+}
+
 /// The same, with every rule that reads the blocks reading `package`: the one package and table of the server, which is held by every part of it that reads one,
 /// so that replacing it through the handle is seen by all of them (`SharedPackage`). None of them makes a table of its own.
 pub fn cave_plugins_sharing(
     content: &CaveContent,
     package: &SharedPackage,
+) -> (
+    Vec<Box<dyn Plugin>>,
+    impl Fn() -> BodiesReport + Send + Sync + 'static + use<>,
+) {
+    cave_plugins_with(content, package, CaveRules::default())
+}
+
+/// The same, with the rules said.
+pub fn cave_plugins_with(
+    content: &CaveContent,
+    package: &SharedPackage,
+    rules: CaveRules,
 ) -> (
     Vec<Box<dyn Plugin>>,
     impl Fn() -> BodiesReport + Send + Sync + 'static + use<>,
@@ -108,7 +133,7 @@ pub fn cave_plugins_sharing(
         orientation_channel: Some(content.orientation_channel()),
         air: content.blocks.air,
     });
-    let bodies = ships(content, table, docking, joint_desk);
+    let bodies = ships(content, table, docking, joint_desk, rules.breaking);
     let report = bodies.report_handle();
     let coarse = coarse_nodes(content, table, presence.clone());
     let plugins: Vec<Box<dyn Plugin>> = vec![
@@ -188,6 +213,7 @@ fn ships(
     table: &SharedBlockTable,
     docking: Docking,
     joint_desk: JointDesk,
+    breaking: bool,
 ) -> GridBodiesPlugin {
     let now = table.current();
     GridBodiesPlugin::new(GridBodiesConfig {
@@ -203,6 +229,8 @@ fn ships(
         joints: Some(grid_bodies::JointSettings::default()),
         joint_desk,
         settings: BodySettings::default(),
+        // (Ships and the ground break under impacts and crushing weight: the owner, 2026-12-08.)
+        breaking,
         table: table.clone(),
     })
 }

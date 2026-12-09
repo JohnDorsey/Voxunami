@@ -237,7 +237,7 @@ Entities on the wire, who a player is, players as entities, ships a player can m
 - **Costs** nothing where no block bounces; where one does, the speeds of every body are kept before each piece and each contact pair is looked at after it (the prototype cost +15% for six awake bodies at rest, +62 microseconds a tick).
 - **The declaration moves every game's pins** by 153 bytes, as friction's did; the controls are in the pins' comments.
 
-## Probed, not built: what a hit gives the contacts (for blocks that break; 2026-12-07, the owner asked for the measurement)
+## Probed, then built: what a hit gives the contacts (for blocks that break; 2026-12-07, the owner asked for the measurement; built 2026-12-08, the last section)
 
 **A rule for breaking on impact can be read from the contacts: sum the normal impulse of each pair of bodies over a tick, and divide by the voxel faces that touch.** It is steady at rest, the same at every phase of a tick, and sees hits that pass through stacks and joints. **A bug must be fixed first** (below): without it a ship that skids would break at every brick seam of level terrain. Measured with throwaway code (a recorder of every contact in every piece of a step; kept outside the repository), release build, the default settings, gravity 5.
 
@@ -257,3 +257,53 @@ Entities on the wire, who a player is, players as entities, ships a player can m
 - **Not measured:** hits of cars through ball joints sideways, a thruster pressing a ship into the ground, planet ground, characters, cost (the bounce pass, which reads the same contacts, cost 62 microseconds a tick for six awake bodies).
 
 **Found while measuring, and fixed (2026-12-08): a ship that slid on level terrain hit the seam between two bricks as if it were a wall.** The terrain of a level is boxes made brick by brick, a resting body is sunk about 0.0001 into them, and the cut of a step at the first touch (`first_touch.rs`) cut where the front of a sliding body met the side face of the next brick's box, so that the contact's normal was along the ground: it stopped dead or was thrown up (from 2 voxels a second; 23 to 1 and 4 voxels up in a running server). **A graze of level terrain is not cut at:** a touch that is missed when the shape is moved a twentieth of a voxel to a side of it (the lowest step in terrain is an eighth). It is asked first as a question of overlap a little after the touch, and the four more casts are made only where the shapes do not overlap on every side, so a square landing pays almost nothing (2.4 ms and 1.2 ms for the touch of a ship of 8,640 voxels, before and after). **Not asked between two bodies**, whose voxel shapes never had the fault: asked of them too, the corners of swinging cars counted as grazes and a chain swung differently at 70 and at 140 kilometres (`group_on_a_rail.rs` caught it). Held by `engine/physics/tests/seams.rs`. Compared before and after, landings on ground (square, turned and tilted, 5 to 150 voxels a second) came out the same in every figure printed, and those on a ship are untouched; slides over a seam come out as they do with the cut off. **That was not all of it:** a step with no cut that ends with the front less far past the buried face than the body is sunk caught in the same way, 18, 6 and 9 of 3,000 crossings at 2, 5 and 12 voxels a second and none at 30 (a 4 by 4 plate, ordinary gravity; more under a hard push, which sinks it deeper). **Fixed the same day, in Rapier's contact hook (`bodies/buried_faces.rs`): a contact patch is left out of the solver if every point of it is on a face of level terrain with solid terrain right beyond it, and the whole patch is within a twentieth of a voxel under open air.** What really is in the way has air before it at one point of the patch at least. The faces between two boxes of one brick are such faces too. **The second half is there for a body that is well inside the ground,** whose contacts are on buried faces as well and are what holds it: with the first half alone, bodies that started 0.9 voxels or more inside flat ground at a seam fell out of the world (found by trying it before the commit). With both, of 1,980 starts inside the ground (0.02 to 20 deep) none ends lower than it did before the change. **A brick of terrain asks only while something moves near it** (faster than 0.05 voxels a second), because Rapier reuses no contacts of a pair that is asked about: asked everywhere, a hull of 24 by 12 by 48 at rest and awake cost 0.36 ms a tick against 0.04. So the results of bodies that move on level terrain are not what they were to the bit (the pins moved); those at rest, and everything on planets and between bodies, are untouched. Planet ground, made as voxel colliders, never had the fault (run, with the same cases). **Not covered:** a body sunk more than a twentieth by a great load catches as before.
+
+## Decided (blocks that break; the owner asked for blocks that break under impact and crushing weight, 2026-12-08; built)
+
+**The owner's choices** (asked 2026-12-08): a ship that breaks something **goes on through it**, slower by what breaking took; **the ground breaks too** (planets and level terrain), as well as ships; **a broken block leaves nothing** (it becomes air, no item); and the **medium strengths**: stone gives way under about 400 blocks of weight on one face, and a ship 5 blocks tall breaks it landing at about 20 blocks a second.
+
+**A correction to the first of those figures, which was mine:** 400 is where gravity is 5 (the overworld). **The planet pulls at 10, so there stone gives way under about 200 blocks** on one face, and dirt and grass under about 100. The figure for a landing does not depend on gravity (a 20 a second landing is a fall of 20 on the planet, 40 where it is 5). Left at these strengths; doubling them would give 400 on the planet and a landing figure of 40.
+
+**The rule** (`engine/physics/src/bodies/breaking.rs`, which says how and why in full; the choices in it are mine, the owner's to overrule):
+- A block has a **strength** (`engine:strength`, kilonewtons a face; 0, the default, never breaks). A face takes its strength for one tick: **a hit counts its momentum as spread over one tick of 50 ms**, a weight counts itself times the tick, so one measure covers both.
+- After each piece of a step, the patches by which two things press on each other one way are taken together; the pressure is their impulse over the area they cover (never under one face, nor fewer than the voxels of the smaller side), and every face they touch carries it, summed over the tick. (Judged patch by patch, a ship turned against the voxels of the ground put up to four times the average on some.)
+- **A hit counts only above 8 voxels a second of approach** (a fall of about three blocks on the planet, six where gravity is 5), and then whole, which is what makes the owner's figure of 20 come out. Slower, only the weight counts. **This safe speed is the choice most worth the owner's look.** Tried first at 4, taken off every hit: stone then gave way at 24 and not 20, and a stone cube of 125 set on a hilltop lost 40 blocks rolling down. With no safe speed at all, ships set down on hills dug themselves in.
+- What a broken voxel could not take is given back: each body that pressed on it is left between the speed the solver gave it and the speed it had, in proportion to what gave way. The voxel leaves its collider at once, so a fast ship goes through layer after layer within a tick.
+- **A blow (above the safe speed) also breaks what lies within a tenth of a voxel round it.** A ship square to a wall's voxels so punches a hole one voxel wider all round; one lying across them breaks what it overlaps. (Without the margin, a hole of exactly the ship's size stopped it: Parry makes contacts at the rim that carry all its momentum, even with where the collider has nothing. A turning ship still met them, and came back out of its own hole; those catches are recognized and given back.)
+
+| Block | Strength, kN |
+|---|---|
+| leaves | 100 |
+| glass, lamp | 700 |
+| dirt, grass | 1,000 |
+| wood | 1,500 |
+| stone | 2,000 |
+| dev docking port, command seat, rocket engine | 6,000 |
+| dev joints | never break (**the owner, 2026-11-09: a joint never breaks**) |
+| generated materials | drawn, hidden (`specs/procedural-materials-spec.md`, "Strength") |
+
+**What follows from the rule, which the owner may want otherwise:**
+- A **tall ship breaks more easily** than a flat one at the same speed: all its momentum goes through its bottom faces.
+- On the planet **a ship of 4 dropped 10 blocks** lands at 14 and crushes its bottom layer if it is of dirt or grass; of stone it stands.
+- A **tilted ship lands on a corner or an edge**, which takes the whole of it (shared among the voxels along an edge; a corner has it alone).
+- A **ship set on a hilltop rolls off and loses blocks on the way down**: of stone, a cube of 125 lost 6, a slab of 12 by 3 by 12 lost 119 of 432, one of 24 by 4 by 24 lost 213 of 2,304. All stayed in one piece.
+- A **ship made inside rock** (by a command, or "put it there anyway") is flung out by the solver, as before, and may smash on the way.
+- **Not broken by:** joints' forces, ships of different frames touching through a contact ghost, and characters (which neither break nor are broken).
+
+**Cost** (release, a running server, one run each, ships driven at the planet): the worst tick in milliseconds, with breaking and without.
+
+| Ship | 50 voxels/s | 200 | 600 |
+|---|---|---|---|
+| 5 by 5 by 5 | 23 / 10 | 27 / 18 | 52 / 42 |
+| 12 by 6 by 20 | 30 / 16 | 58 / 22 | 72 / 70 |
+| 24 by 12 by 48 | 147 / 19 | 91 / 31 | 221 / 73 |
+
+- A raft of 40 by 40 dropped 14 onto hills: 4.0 s of computing for its first 150 ticks against 3.2, and it takes 30 s to settle where it took 20, at about twice the computing in all. Most of a broken raft's cost is its large pieces lying on each other, which cuts each tick again at their first touches.
+- **The worst case, on the overworld: a ship of 40 by 8 by 24 (7,680 blocks) let fall about 110 onto the hills costs 140 to 250 ms a tick (worst 575) for over 25 s**, against 41 without breaking, and does not come to rest in 30 s: it goes on crushing what it lies on and sinks 55 voxels further. The time is the physics library's solver (about 40 ms a piece of a step against 13), not the breaking pass (2 to 4 ms). The overworld's ground is boxes and a planet's is voxels, which is my guess at the difference, not checked. **On the planet** the same ship costs 15 to 33 ms a tick for 20 s and then rests; one of 24 by 12 by 48 at 50 costs 61 for 5 s and then 9 for good. **This is the main thing left to do.**
+- **Wreckage stays.** A crash of the largest ship leaves up to 80 pieces, most of them a few blocks, and every piece costs the server about 0.08 ms a tick even asleep. Removing pieces under 8 blocks as they appear was tried on an earlier form of the rule: it helped some cases a lot and others not at all. Not built: it deletes parts of ships, the owner's to say.
+
+**Found on the way, and fixed:** how far a spinning body reaches, which sets how many steps a tick is cut into, was measured from where its grid begins and by the boxes of chunks of 8, so a tumbling loose block was taken to go at over 1,000 voxels a second and cut every tick into 24 steps. A crumb (under 8 voxels), and a body whose centre of mass is more than 32 voxels from where its grid begins, are now measured from the centre of mass. Other bodies are measured as before, so no pinned motion moved. (Measuring them all the new way was tried: two tests of a chain of ships failed, and why was not found.)
+
+**Not looked into:** a ship made at the very centre of a planet hangs the server and takes gigabytes of memory, with breaking off as well as on.
+
+**Tests:** `engine/physics/tests/breaking.rs`, `games/voxunami_cave/tests/breaking_blocks.rs` (a pinned crash that Windows and Linux must agree on). Cave's tests about other things turn breaking off (`common::nothing_breaks`), with their assertions unchanged. Run on Windows and on Linux (WSL). **Not tried in a window.**

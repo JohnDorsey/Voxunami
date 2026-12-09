@@ -331,8 +331,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // old values passed. This session has no materials, so it is told none.
 /// Moved on 2026-12-04 by the declaration of `engine:friction` in the package: 114 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
 /// Moved again on 2026-12-06 by the declaration of `engine:restitution`: 153 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
+// 2026-12-08: the declaration of `engine:strength` makes the package the welcome carries 177 bytes longer, and the stream with it (hash 7_198_666_790_099_649_742 before); the saved world did not move. Control, run: with the declaration taken out, the old pins passed.
 const PINNED: (u64, usize, u64) = (
-    7_198_666_790_099_649_742,
-    59_470,
+    9_182_947_786_750_205_418,
+    59_647,
     15_563_235_043_056_448_435,
 );

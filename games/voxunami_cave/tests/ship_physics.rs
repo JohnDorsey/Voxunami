@@ -240,6 +240,7 @@ fn taking_blocks_from_under_a_resting_ship_or_the_ground_under_it_lets_it_sink()
 
 #[test]
 fn a_held_ship_stays_in_the_air_until_it_is_let_go_and_a_ship_put_somewhere_goes_on_from_there() {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     heavy_planet(&mut scene);
     flat_floor(&mut scene);
@@ -515,6 +516,7 @@ fn hash_of_poses(scene: &Scene) -> u64 {
 
 #[test]
 fn the_poses_of_the_ships_are_the_same_whatever_is_kept_of_their_speeds() {
+    common::nothing_breaks();
     // Taken before a ship that went to sleep was given no speed on record (see the test of that), and not changed by it.
     // (It changed in Phase 32h, when a ship came to have colliders for the terrain within a few voxels of it and not for the bricks around its
     // bricks: 1_355_701_843_541_054_234 before. Two of the three ships are where they were to the bit, and the third, which slides and spins on the
@@ -552,6 +554,7 @@ fn the_poses_of_the_ships_are_the_same_whatever_is_kept_of_their_speeds() {
 
 #[test]
 fn the_same_ships_move_the_same_bits_every_time_and_on_every_machine() {
+    common::nothing_breaks();
     let (first, second) = (busy_scene(), busy_scene());
     assert_eq!(hash_of_ships(&first), hash_of_ships(&second));
     // Written down once; a change in it is a change in the simulation (Windows and Linux must agree on it).
@@ -632,6 +635,7 @@ fn a_ship_falling_to_natural_ground_makes_the_world_generate_only_the_terrain_ne
 
 #[test]
 fn a_ship_that_falls_a_long_way_has_the_ground_ready_for_it_and_stops_on_it() {
+    common::nothing_breaks();
     // From 300 above the ground a ship is going 138 voxels a second where it lands, nearly 7 a tick: the colliders of the ground are wanted
     // from far enough ahead of it, and if they were not it would go through. (The floor of these tests, which is flat: natural ground is
     // hills, and a cube that lands on a slope rolls to wherever it rolls.)
@@ -655,6 +659,7 @@ fn a_ship_that_falls_a_long_way_has_the_ground_ready_for_it_and_stops_on_it() {
 
 #[test]
 fn a_ship_that_falls_faster_than_the_floor_is_thick_stops_on_it() {
+    common::nothing_breaks();
     // From 1000 above, a ship is going about 250 voxels a second where it lands, which is more than the floor (three thick) is thick in a
     // solver step of the three a tick has: it went through, and landed on the hills below. A tick is cut into more steps while it is fast.
     let mut scene = Scene::new();
@@ -966,6 +971,7 @@ fn a_ship_that_is_put_far_from_the_place_of_its_frame_is_moved_to_a_frame_of_the
 
 #[test]
 fn ships_at_the_same_place_in_different_levels_are_in_frames_of_their_own() {
+    common::nothing_breaks();
     let (mut scene, report) = Scene::reporting_in_a_new_world();
     // The planet's level is first and the overworld second; a cube in each, at one place.
     for level in [LevelIndex::MAIN, LevelIndex::new(1)] {

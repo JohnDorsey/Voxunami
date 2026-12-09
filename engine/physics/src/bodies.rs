@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rapier3d::prelude::*;
 use voxel_space::{
@@ -12,6 +12,7 @@ use crate::terrain::{BrickHint, Collision, CollisionSource, build_brick};
 use region_octree::BrickCube;
 
 mod bounce;
+mod breaking;
 mod buried_faces;
 mod couplings;
 mod first_touch;
@@ -21,6 +22,8 @@ mod surfaces;
 mod voxel_cast;
 mod voxel_chunks;
 
+use breaking::Breaking;
+pub use breaking::{Breaker, Part};
 use buried_faces::LevelTerrain;
 use couplings::Coupling;
 pub use couplings::{CouplingError, CouplingId, CouplingOptions, PivotPair, SolverDials};
@@ -267,6 +270,8 @@ pub struct BodyWorld {
     terrain: HashMap<BrickCoordinate, ColliderHandle>,
     /// The surfaces of the bricks of terrain that have a voxel with a surface of its own.
     terrain_surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
+    /// The pairs of things between which something broke lately, and for how many ticks more they are remembered (`breaking.rs`).
+    holed: BTreeMap<(Option<BodyId>, Option<BodyId>), u8>,
     /// The bricks of terrain that ask about their contacts because something moves near them (`buried_faces.rs`).
     asked_bricks: BTreeSet<BrickCoordinate>,
     /// The bodies held together at pivots, in order of number (see `couplings.rs`).
@@ -329,6 +334,7 @@ impl BodyWorld {
             terrain: HashMap::new(),
             terrain_surfaces: HashMap::new(),
             asked_bricks: BTreeSet::new(),
+            holed: BTreeMap::new(),
             couplings: BTreeMap::new(),
             cuts: 0,
             hit_time_left: 0.0,
@@ -1085,13 +1091,23 @@ impl BodyWorld {
     /// Moves everything one tick: gravity and the forces applied since the last call, then collisions, in
     /// [`BodySettings::substeps`] steps. The forces are then forgotten.
     pub fn step(&mut self) {
+        self.step_with(&mut None);
+    }
+
+    /// Moves everything one tick like [`BodyWorld::step`], and breaks the voxels that carry more than `breaker` says they take, as the tick goes (`bodies/breaking.rs`).
+    pub fn step_breaking(&mut self, breaker: &mut dyn Breaker) {
+        self.step_with(&mut Some(Breaking::new(breaker)));
+    }
+
+    fn step_with(&mut self, breaking: &mut Option<Breaking<'_>>) {
         self.apply_sleep_rule();
+        self.forget_old_holes();
         let steps = self.steps_for_this_tick();
         self.steps += u64::from(steps);
         let length = self.settings.time_step / Real::from(steps);
         for _ in 0..steps {
             // (A step is cut in pieces where two bodies first touch: `first_touch.rs`.)
-            self.solve_in_pieces(length);
+            self.solve_in_pieces(length, breaking);
         }
         self.forget_forces();
     }
@@ -1104,7 +1120,7 @@ impl BodyWorld {
     }
 
     /// One step of the solver, `time` seconds long.
-    fn solve(&mut self, time: Real) {
+    fn solve(&mut self, time: Real, breaking: &mut Option<Breaking<'_>>) {
         self.parameters.dt = time;
         // Without the cut the world is not told when a touch is met, so any piece may be a hit; and a mechanism, whose hits are chaotic, is solved as a hit all the time (the
         // comment of `BodySettings::settling_passes_between_hits` says why).
@@ -1138,10 +1154,9 @@ impl BodyWorld {
             origin: self.origin,
         };
         let hooks = ContactHooks::new(&self.by_id, &self.terrain_surfaces, level);
-        // (Only a world that has a voxel that bounces keeps the speeds from before the piece.)
-        let before = self
-            .has_bouncy_voxels()
-            .then(|| self.speeds_before_a_piece());
+        // (Only a world that has a voxel that bounces, or may break, keeps the speeds from before the piece.)
+        let before =
+            (self.has_bouncy_voxels() || breaking.is_some()).then(|| self.speeds_before_a_piece());
         self.pipeline.step(
             vector(self.settings.gravity),
             &self.parameters,
@@ -1157,8 +1172,13 @@ impl BodyWorld {
             &hooks,
             &(),
         );
+        // (What breaks does not bounce as well: it is taken out of what it touched.)
+        let broke = match (breaking, &before) {
+            (Some(breaking), Some(before)) => self.carry_and_break(breaking, time, before),
+            _ => HashSet::new(),
+        };
         if let Some(before) = before {
-            self.bounce(&before);
+            self.bounce(&before, &broke);
         }
         self.hit_time_left = (self.hit_time_left - time).max(0.0);
         if self.recorder.is_some() && self.contact_across_sides() {

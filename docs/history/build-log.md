@@ -3020,3 +3020,15 @@ The rest of the seam catch (`bodies/buried_faces.rs`; what and why in `docs/deci
 ## Voxels go into a collider a chunk at a time (2026-12-08, branch `graphics-world-painting`)
 
 `Voxels::set_chunk` in our patched copy of parry, and `physics/src/bodies/voxel_chunks.rs`; table in `docs/ship-terrain-cost.md`. Worst ticks of a ship crashing at 600 voxels a second: 77, 128 and 139 ms to 43, 69 and 72, with every result of the simulation the same to the bit. A first timing run said the new code was 5 to 20 times slower: another session's tests were using 15 cores. The quiet run gave the table.
+
+## Blocks break under impacts and crushing weight (2026-12-08, branch `graphics-world-painting`)
+
+The rule, the owner's choices, strengths, costs and what follows: `docs/decisions/players-and-ships.md`, "blocks that break". New: `engine/physics/src/bodies/breaking.rs`, `engine/grid_bodies/src/breaking.rs`, `engine:strength`, material strengths. What went wrong on the way, each found by a test or a measurement:
+- Patch-by-patch pressure broke blocks at four times the average load.
+- A hole of exactly the ship's size stopped it at Parry's rim contacts (contact filters tried and dropped).
+- Applying the contacts' impulses again at other places set rubble spinning at hundreds of radians a second; replaced by a blend of speeds.
+- The ring round a blow replaced the voxels lain on instead of adding to them, so a ship landing on an edge or a corner never broke there. Found by a mutation that no test caught.
+- The safe speed, first 4 and taken off every hit: stone gave way at 24 where the owner chose 20, and a ship set on a hill lost a third of itself rolling down. Now 8, and a faster hit counts whole.
+- Guards against the solver's pushes out of overlaps made one case worse and were taken out.
+
+Also fixed: `reach_of` (loose pieces took 24 steps a tick). Pins moved: the packages and golden sessions of the three games (the new property; control run). The pinned physics and ship hashes did not move.

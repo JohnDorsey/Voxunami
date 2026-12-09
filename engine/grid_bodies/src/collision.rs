@@ -54,6 +54,9 @@ struct Worked {
     friction: Option<PropertyHandle<u16>>,
     restitution: Option<PropertyHandle<u16>>,
     has_surfaces: bool,
+    /// Where the table keeps what a face of a block takes before it breaks, and the least that any block does, if any can break.
+    strength: Option<PropertyHandle<u32>>,
+    weakest: Option<u32>,
 }
 
 impl Worked {
@@ -66,6 +69,17 @@ impl Worked {
         }) || restitution.is_some_and(|handle| {
             table.is_ever_other_than(handle, engine::RESTITUTION.default_value())
         });
+        let strength = table.handle(&engine::STRENGTH).ok();
+        let weakest = strength.and_then(|handle| {
+            (0..table.block_count() as u32)
+                .flat_map(|block| {
+                    let table = &table;
+                    (0..table.state_count(block))
+                        .map(move |state| table.get_of(handle, block, state))
+                })
+                .filter(|&strength| strength > 0)
+                .min()
+        });
         Self {
             table,
             version,
@@ -73,6 +87,8 @@ impl Worked {
             friction,
             restitution,
             has_surfaces,
+            strength,
+            weakest,
         }
     }
 }
@@ -150,6 +166,21 @@ impl BlockCollisions {
             friction: read(worked.friction, Surface::ORDINARY.friction),
             restitution: read(worked.restitution, Surface::ORDINARY.restitution),
         }
+    }
+
+    /// The force one face of the block in this state takes before it breaks, in kilonewtons (`engine:strength`); `None` for one that force never breaks.
+    pub fn strength_of(&self, block: u32, state: u32) -> Option<u32> {
+        let mut worked = self.worked.borrow_mut();
+        self.keep_up(&mut worked);
+        let strength = worked.table.get_of(worked.strength?, block, state);
+        (strength > 0).then_some(strength)
+    }
+
+    /// The least that any block takes before it breaks, if any block can.
+    pub fn weakest_strength(&self) -> Option<u32> {
+        let mut worked = self.worked.borrow_mut();
+        self.keep_up(&mut worked);
+        worked.weakest
     }
 
     /// Whether the block has a surface of its own in any state it has.

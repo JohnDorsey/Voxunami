@@ -95,6 +95,7 @@ fn pose(brick: [i128; 3], offset: [f64; 3], rotation: LatticeRotation) -> GridPo
 
 #[test]
 fn light_settles_the_same_in_the_terrain_and_in_a_ship_wherever_it_is_and_however_it_is_turned() {
+    common::nothing_breaks();
     let in_the_terrain = light_in_the_terrain();
     // The scene is a real one: the lamp lights its room, dimmer farther away, and the walls keep it in.
     let middle = (SIZE / 2 + 1) as usize;

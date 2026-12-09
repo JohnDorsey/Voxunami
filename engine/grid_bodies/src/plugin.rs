@@ -17,6 +17,7 @@ use voxel_space::{
 };
 use world_storage::{HullBox, MovingGrid};
 
+use crate::breaking::{BlockChannels, WorldBreaker};
 use crate::collision::{BlockCollisions, GeneratedHull, LastBrick, ShipHull, WorldTerrain};
 use crate::connectivity::{Connectivity, Outcome};
 use crate::docking::{BlockFace, BlockFaceView, Docking, approach, docked_pose, torque_of_force};
@@ -120,6 +121,8 @@ pub struct GridBodiesConfig {
     /// How a tick is cut into steps. The gravity of these settings is not used: gravity is the world's field, which the plugin applies as a
     /// force on each ship (see [`ServerWorld::gravity_at`]).
     pub settings: BodySettings,
+    /// Whether blocks break under what they carry (`engine:strength`: impacts and crushing weight), ships' and the ground's.
+    pub breaking: bool,
 }
 
 /// Moves the grids of a world as rigid bodies: gravity, the forces asked with [`ServerWorld::apply_grid_force`], and collisions with the
@@ -140,6 +143,9 @@ pub struct BodiesReport {
     pub terrain_bricks_made_last_tick: u64,
     pub terrain_bricks_made_most_in_a_tick: u64,
     pub terrain_bricks_made: u64,
+    /// Blocks that broke under what they carried: in the last tick, and in all.
+    pub blocks_broken_last_tick: u64,
+    pub blocks_broken: u64,
     /// Solver steps that the frames' ticks were cut into (`BodyWorld::steps_taken`, of every frame): in the last tick, and in all. What the ground of a planet asks of the
     /// solver, with the bricks above: both count work and not time, so a test can ask that the cost of a ship near the ground is the same whatever the planet does.
     pub solver_steps_last_tick: u64,
@@ -259,8 +265,9 @@ impl Plugin for GridBodiesPlugin {
         );
 
         let stepping = bodies;
+        // (What breaks is written to the channels of the blocks.)
         registrar.system(
-            SystemSpec::new("engine:grid_bodies_move", Phase::Physics),
+            SystemSpec::new("engine:grid_bodies_move", Phase::Physics).writes(&channels),
             move |context| locked(&stepping).step(context.world()),
         );
     }
@@ -1887,9 +1894,35 @@ impl Bodies {
         // (The ghosts are told where everything is and what is applied to it, and stepped, before any world takes its step: and what they found is added to each after.)
         self.ghosts_before_the_step(world);
         let mut solver_steps = 0;
+        let mut blocks_broken = 0;
+        let weakest = self
+            .config
+            .breaking
+            .then(|| self.collisions.weakest_strength())
+            .flatten();
+        let channels = BlockChannels {
+            block: self.config.block_channel,
+            state: self.config.state_channel,
+            orientation: self.config.orientation_channel,
+            air: self.config.air,
+        };
         for frame in self.frames.values_mut() {
             let before = frame.bodies.steps_taken();
-            frame.bodies.step();
+            match weakest {
+                Some(weakest) => {
+                    let mut breaker = WorldBreaker::new(
+                        world,
+                        &self.collisions,
+                        channels,
+                        frame.level,
+                        self.config.settings.time_step,
+                        weakest,
+                    );
+                    frame.bodies.step_breaking(&mut breaker);
+                    blocks_broken += breaker.broken;
+                }
+                None => frame.bodies.step(),
+            }
             solver_steps += frame.bodies.steps_taken() - before;
         }
         self.ghosts_after_the_step();
@@ -1920,6 +1953,8 @@ impl Bodies {
             .map(|planet| planet.bricks.len() as u64)
             .sum();
         self.count(|report| {
+            report.blocks_broken_last_tick = blocks_broken;
+            report.blocks_broken += blocks_broken;
             report.solver_steps_last_tick = solver_steps;
             report.solver_steps += solver_steps;
             report.frames = frames;

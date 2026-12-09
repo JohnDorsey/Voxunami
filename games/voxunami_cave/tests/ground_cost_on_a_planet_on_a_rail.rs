@@ -192,6 +192,7 @@ fn a_ship_that_rests_on_the_ground_of_a_planet_costs_the_same_whatever_the_plane
 
 #[test]
 fn a_ship_that_comes_down_to_the_ground_fast_costs_the_same_whatever_the_planet_does() {
+    common::nothing_breaks();
     // 400 voxels over the ground going down at 300 against it: the lookahead is 83 voxels and the tick is cut into 19 steps. The planet's speed (125.7 or 1,257, in any direction)
     // would have it asked for more.
     let outcomes = in_the_three_worlds(a_raft(400.0, [0.0, -300.0, 0.0], 60));
@@ -214,6 +215,7 @@ fn a_ship_that_comes_down_to_the_ground_fast_costs_the_same_whatever_the_planet_
 
 #[test]
 fn a_ship_that_slides_over_the_ground_fast_costs_the_same_whatever_the_planet_does() {
+    common::nothing_breaks();
     // Three voxels over the ground going 250 voxels a second along it: the bricks of the ground it is about to reach are made as it goes.
     let outcomes = in_the_three_worlds(a_raft(3.0, [250.0, 0.0, 0.0], 60));
     let first = the_same_in_all(&outcomes);
@@ -227,6 +229,7 @@ fn a_ship_that_slides_over_the_ground_fast_costs_the_same_whatever_the_planet_do
 
 #[test]
 fn a_big_ship_at_rest_on_the_ground_costs_the_same_whatever_the_planet_does() {
+    common::nothing_breaks();
     // (A ship of 16 by 4 by 16 has bricks of its own and more of the ground under it.)
     let outcomes = in_the_three_worlds(|world| {
         let ship = ship_over(
@@ -302,6 +305,7 @@ fn a_chain_that_hangs_over_the_ground_in_a_frame_of_its_own_costs_the_same_whate
 
 #[test]
 fn a_chain_that_comes_down_to_the_ground_fast_costs_the_same_whatever_the_planet_does() {
+    common::nothing_breaks();
     // 1,500 voxels over the ground going down at 300 against it (a chain that goes down at 300 from 1,200 is already in the way of the ground, and has no frame of its own to
     // begin with): it has its frame of its own while it comes down, with the ground coming at it at 300 and more, and leaves it when it touches the ground (it is then in the frame of
     // the planet, which carries it).

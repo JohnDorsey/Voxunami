@@ -78,7 +78,7 @@ impl BodyWorld {
         self.crossed = false;
         let length = self.settings.time_step / Real::from(steps);
         for _ in 0..steps {
-            self.solve_in_pieces(length);
+            self.solve_in_pieces(length, &mut None);
         }
         self.forget_forces();
         StepPlan {
@@ -97,7 +97,7 @@ impl BodyWorld {
                 self.parameters.normalized_prediction_distance = 0.0;
             }
             self.forced_hit = Some(piece.as_a_hit);
-            self.solve(piece.length);
+            self.solve(piece.length, &mut None);
             self.parameters.normalized_prediction_distance = margin;
         }
         self.forced_hit = None;

@@ -94,6 +94,7 @@ impl Chain {
 
 #[test]
 fn a_chain_that_comes_down_to_the_ground_keeps_its_frame_until_it_touches_it_and_then_lies_on_it() {
+    common::nothing_breaks();
     let mut chain = a_chain_over_the_planet(true);
     assert_eq!(chain.group_frames(), 1, "alone, far above the ground");
     // It falls 3,700 voxels in 6,000 ticks. Over the ground (the highest voxel under the chain is the GROUND, and the cars are a few voxels high) it has its frame of its own
@@ -137,6 +138,7 @@ fn a_chain_that_comes_down_to_the_ground_keeps_its_frame_until_it_touches_it_and
 
 #[test]
 fn a_chain_that_hits_the_ground_hard_does_not_go_through_it() {
+    common::nothing_breaks();
     // It is made at 400 voxels a second down, at the pull that is a hundredth of the game's (so that it goes on at that speed), and meets the ground 4,100 voxels on, in 10 seconds:
     // alone, in its frame, from far above. The ground comes at it at that speed and cannot be seen from the chain's frame as anything but a body that is coming: the bricks are
     // made for it from the speed against the ground (the chain is at rest in its frame), and the tick is cut into the steps that it takes. It is stopped by the ground (at the

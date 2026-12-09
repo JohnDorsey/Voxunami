@@ -54,8 +54,14 @@ use rapier3d::parry::query::{self, ShapeCastOptions, ShapeCastStatus};
 use rapier3d::prelude::*;
 
 use super::voxel_cast::cast_voxels;
-use super::{BodyWorld, MOST_A_STEP_MOVES};
+use super::{BodyId, BodyWorld, Breaking, EDGE, MOST_A_STEP_MOVES};
 
+/// The most bricks a body may have for how far it reaches to be measured from its voxels one by one.
+const BRICKS_MEASURED: usize = 4;
+/// How far a body's centre of mass may be from where its coordinates begin before how far it reaches is measured from the centre of mass: a brick.
+const FAR_FROM_ITS_BEGINNING: Real = 32.0;
+/// A body of fewer voxels than this, whole cubes and no joint, is a crumb.
+const CRUMB_VOXELS: u32 = 8;
 /// The slowest that two shapes go against each other, in voxels a second, for a touch or a contact that moves to be a hit: a millimetre a second. A voxel contact engages only when
 /// the shapes have gone about 0.02 voxels into each other (the margin), so a cube that comes down slowly sinks that far, unresisted, over 0.02 voxels divided by its speed, and the
 /// contact then pushes it out; with one settling pass that leaves a bounce and a turn of about 0.05, whatever the speed, where the passes of a hit leave under 0.0001 (ran: a cube
@@ -100,7 +106,7 @@ struct Findings {
 impl BodyWorld {
     /// Moves everything `time` seconds, as one step of the solver, or as pieces of one that end where two shapes first touch (up to [`MOST_CUTS_A_STEP`] cuts), if the settings ask
     /// for that ([`super::BodySettings::cut_at_first_touch`]).
-    pub(super) fn solve_in_pieces(&mut self, time: Real) {
+    pub(super) fn solve_in_pieces(&mut self, time: Real, breaking: &mut Option<Breaking<'_>>) {
         let overshoot = OVERSHOOT_IN_PREDICTIONS * self.parameters.prediction_distance();
         let mut left = time;
         let mut cuts = 0;
@@ -126,10 +132,10 @@ impl BodyWorld {
                 // The piece that ends at a touch: no contact may act before it.
                 let margin = self.parameters.normalized_prediction_distance;
                 self.parameters.normalized_prediction_distance = 0.0;
-                self.solve(piece);
+                self.solve(piece, breaking);
                 self.parameters.normalized_prediction_distance = margin;
             } else {
-                self.solve(piece);
+                self.solve(piece, breaking);
             }
             left = if piece == left { 0.0 } else { left - piece };
         }
@@ -294,18 +300,96 @@ impl BodyWorld {
             .fold(0.0, Real::max)
     }
 
+    /// How far a point of the body can be from the middle it turns round, for how far its turn takes its points in a step.
+    ///
+    /// For most bodies, from where their own coordinates begin, by the boxes of their colliders: more than the truth by a few voxels. **A crumb, and a body whose centre of
+    /// mass is farther than [`FAR_FROM_ITS_BEGINNING`] from there, is measured from its centre of mass, and a small one by its voxels themselves:** a piece broken off a ship
+    /// keeps the places of its voxels in the ship, tens of voxels from there, and the box of a voxel collider is that of its chunks of 8, so a loose block that tumbled was taken
+    /// to go at a thousand voxels a second, which cut every tick into the most steps there are. That measure is worked out in the body's own coordinates, so it is the same
+    /// wherever the body is and however it is turned. (It is not used for every body: when it was, two tests of a chain of ships failed, which swung otherwise and no longer
+    /// alike at two distances from the planet. Why was not found.)
     pub(super) fn reach_of(&self, body: &RigidBody) -> Real {
         if body.angvel() == Vector::ZERO {
             return 0.0;
         }
-        let middle = body.translation();
+        let middle = body.mass_properties().local_mprops.local_com;
+        if middle.length() <= FAR_FROM_ITS_BEGINNING && !self.is_a_crumb(body) {
+            let beginning = body.translation();
+            return body
+                .colliders()
+                .iter()
+                .map(|&handle| {
+                    let aabb = self.colliders[handle].compute_aabb();
+                    (aabb.center() - beginning).length() + aabb.half_extents().length()
+                })
+                .fold(0.0, Real::max);
+        }
         body.colliders()
             .iter()
             .map(|&handle| {
-                let aabb = self.colliders[handle].compute_aabb();
+                let collider = &self.colliders[handle];
+                let aabb = self
+                    .bounds_of_voxels(collider)
+                    .unwrap_or_else(|| collider.shape().compute_local_aabb());
+                let aabb = collider
+                    .position_wrt_parent()
+                    .map_or(aabb, |place| aabb.transform_by(place));
                 (aabb.center() - middle).length() + aabb.half_extents().length()
             })
             .fold(0.0, Real::max)
+    }
+
+    /// Whether a body is no more than a handful of voxels with no joint.
+    fn is_a_crumb(&self, body: &RigidBody) -> bool {
+        let Some(&handle) = body.colliders().first() else {
+            return false;
+        };
+        let Some(id) = self.colliders[handle].user_data.checked_sub(1) else {
+            return false;
+        };
+        let Some(record) = self.by_id.get(&BodyId(id as u64)) else {
+            return false;
+        };
+        record.filled.len() <= 1
+            && record.partial.is_empty()
+            && record
+                .filled
+                .values()
+                .map(|rows| rows.iter().map(|row| row.count_ones()).sum::<u32>())
+                .sum::<u32>()
+                < CRUMB_VOXELS
+            && self
+                .impulse_joints
+                .attached_joints(record.handle)
+                .next()
+                .is_none()
+    }
+
+    /// The box of the voxels of a small body's voxel collider, in the collider's coordinates. `None` for any other collider, and for a body of more than
+    /// [`BRICKS_MEASURED`] bricks, whose shape's box, which is that of the chunks of 8 its voxels are in, is loose by little for its size.
+    fn bounds_of_voxels(&self, collider: &Collider) -> Option<Aabb> {
+        collider.shape().as_voxels()?;
+        let id = BodyId(collider.user_data.checked_sub(1)? as u64);
+        let body = self.by_id.get(&id)?;
+        if body.filled.len() > BRICKS_MEASURED {
+            return None;
+        }
+        let (mut low, mut high) = (Vector::splat(Real::MAX), Vector::splat(-Real::MAX));
+        for (brick, rows) in &body.filled {
+            let first = brick.origin();
+            for (row, &bits) in rows.iter().enumerate().filter(|(_, bits)| **bits != 0) {
+                let at = |x: u32| {
+                    Vector::new(
+                        (first.x() + i128::from(x)) as Real,
+                        (first.y() + (row % EDGE) as i128) as Real,
+                        (first.z() + (row / EDGE) as i128) as Real,
+                    )
+                };
+                low = low.min(at(bits.trailing_zeros()));
+                high = high.max(at(u32::BITS - 1 - bits.leading_zeros()) + Vector::ONE);
+            }
+        }
+        (low.x < high.x).then(|| Aabb::new(low, high))
     }
 }
 

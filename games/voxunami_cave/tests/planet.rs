@@ -548,6 +548,7 @@ fn drop_a_cube_over_the_ground(scene: &mut Scene, ground: f64, height: f64) {
 
 #[test]
 fn a_ship_released_over_a_planet_falls_onto_the_ground_it_generates_and_rests_on_it() {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     let centre = make_the_planet(&mut scene);
     let ground = ground_under_the_cube() as f64 + centre;
@@ -652,6 +653,7 @@ fn a_ship_resting_on_a_planet_falls_into_a_hole_dug_under_it_and_rests_on_the_bo
 #[test]
 fn a_ship_released_over_a_planet_that_is_turned_and_far_from_the_origin_rests_on_its_ground_wherever_that_is()
  {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     // A quarter turn about the x axis takes the planet's +y (its pole) to the world's +z, and its +z to the world's -y: a place at (x, y, z) in the planet is at
     // (x, -z, y) from its centre. The centre is put where the ground of the patch is at z = 700.
@@ -687,6 +689,7 @@ fn a_ship_released_over_a_planet_that_is_turned_and_far_from_the_origin_rests_on
 
 #[test]
 fn a_planet_that_is_moved_has_its_ground_where_it_is_put_and_one_that_is_gone_has_none() {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     let centre = make_the_planet(&mut scene);
     let ground = ground_under_the_cube();
@@ -866,6 +869,7 @@ fn a_ship_rests_on_what_is_built_on_a_planet_past_the_bricks_its_generator_makes
 
 #[test]
 fn the_ground_a_ship_falling_toward_a_planet_will_want_is_made_by_a_worker_meanwhile() {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     let centre = make_the_planet(&mut scene);
     let ground = ground_under_the_cube() as f64 + centre;
@@ -998,6 +1002,7 @@ fn a_planet_is_not_held_pushed_piloted_or_told_to_vanish_for_it_is_none_of_those
 
 #[test]
 fn a_ship_rests_on_a_second_planet_two_hundred_kilometres_from_the_first_and_both_are_simulated() {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     let centre = make_the_planet(&mut scene);
     let ground = ground_under_the_cube() as f64 + centre;

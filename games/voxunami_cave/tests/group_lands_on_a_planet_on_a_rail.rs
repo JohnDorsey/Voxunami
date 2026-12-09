@@ -33,6 +33,7 @@ fn length(vector: [f64; 3]) -> f64 {
 #[test]
 fn a_chain_that_comes_down_on_a_planet_that_goes_round_and_spins_has_its_own_frame_on_the_way_and_rests_on_the_ground_after()
  {
+    common::nothing_breaks();
     let (mut scene, report) = reporting_scene_with(&wanderer_pack(
         &orbit_of_the_home_planet(Some(SPIN_PERIOD)),
         340,

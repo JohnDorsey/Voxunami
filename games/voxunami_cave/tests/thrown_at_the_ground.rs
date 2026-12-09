@@ -68,6 +68,7 @@ fn throw_at_the_ground(
 
 #[test]
 fn a_bar_that_is_thrown_off_the_ground_and_comes_down_again_lands_on_it() {
+    common::nothing_breaks();
     let flight = throw_at_the_ground(
         |scene, offset, against| ship_over(scene, WANDERER, offset, false, against, [6, 1, 1]),
         420,
@@ -86,6 +87,7 @@ fn a_bar_that_is_thrown_off_the_ground_and_comes_down_again_lands_on_it() {
 
 #[test]
 fn a_chain_that_is_thrown_off_the_ground_and_comes_down_again_lands_on_it() {
+    common::nothing_breaks();
     let flight = throw_at_the_ground(
         |scene, offset, against| {
             let cars = chain_over(scene, WANDERER, offset, against);

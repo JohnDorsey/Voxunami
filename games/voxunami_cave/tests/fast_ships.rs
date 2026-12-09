@@ -104,6 +104,7 @@ fn where_the_ship_is_after_seven_seconds(slab_in_its_way: bool) -> [f64; 3] {
 #[test]
 fn a_floor_built_in_empty_space_is_still_met_by_a_fast_ship_though_the_generator_says_the_space_is_air()
  {
+    common::nothing_breaks();
     // At 800 voxels a second (a tube of bricks ahead of the ship, not the cube that a slower ship has) the ship is 5,000 voxels up in 6 seconds and a quarter. Without the floor it goes on up
     // for the rest of the 7 seconds; with it, it has colliders for the bricks of the floor, though the generator says that everything round is air, and the floor is what stops it.
     let free = where_the_ship_is_after_seven_seconds(false);
@@ -117,6 +118,7 @@ fn a_floor_built_in_empty_space_is_still_met_by_a_fast_ship_though_the_generator
 
 #[test]
 fn a_ship_that_crashes_is_given_at_once_only_the_ground_it_can_reach() {
+    common::nothing_breaks();
     // The owner saw a lot of lag when a ship crashes at high speed. All the ground within two ticks of travel was made at once every way round it, behind it too; every way is a
     // tick of travel now, and two the way it goes.
     let (mut scene, report) = Scene::reporting_in_a_new_world();

@@ -312,6 +312,7 @@ fn angle_between(first: Orientation, second: Orientation) -> f64 {
 
 #[test]
 fn a_ship_moved_or_turned_or_sped_by_something_else_while_a_planet_carries_it_goes_on_from_there() {
+    common::nothing_breaks();
     let mut scene = a_scene(None);
     scene.ticks(1);
     // A raft a little over the ground of the pole, let fall and rest, going with the planet.

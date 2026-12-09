@@ -1,5 +1,5 @@
 {
   "texture": "lamp",
   "color": [1.0, 0.92, 0.65],
-  "properties": { "base_blocks:emission": 64 }
+  "properties": { "engine:strength": 700, "base_blocks:emission": 64 }
 }

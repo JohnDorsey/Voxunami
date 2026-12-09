@@ -10,7 +10,7 @@
 //! the speed of the hit. The solver has already stopped them (their restitution is zero to it), so a body that lands squarely keeps its squareness. The settling passes and the
 //! extra passes of a hit are still what keep a hit clean.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rapier3d::prelude::*;
 
@@ -60,10 +60,17 @@ impl BodyWorld {
     }
 
     /// Bounces what bounced in the piece that was just solved, which began with the bodies going as `before` says.
-    pub(super) fn bounce(&mut self, before: &Speeds) {
+    pub(super) fn bounce(
+        &mut self,
+        before: &Speeds,
+        except: &HashSet<(ColliderHandle, ColliderHandle)>,
+    ) {
         let mut hits = Vec::new();
         for pair in self.narrow_phase.contact_pairs() {
             let Some(rigid) = pair.rigid() else { continue };
+            if except.contains(&(pair.collider1, pair.collider2)) {
+                continue;
+            }
             let (mut weight, mut point, mut normal, mut restitution) =
                 (0.0, Vector::ZERO, Vector::ZERO, 0.0);
             for manifold in rigid.solver_manifolds() {

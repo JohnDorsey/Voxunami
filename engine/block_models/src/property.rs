@@ -244,6 +244,14 @@ pub mod engine {
         "restitution of the block's faces in thousandths: the part of the speed of a hit that a body leaves with; 0 is none, 1000 is all",
     );
 
+    /// How much force one face of a block takes before it breaks, in kilonewtons (thousands of voxel masses times voxels a second a second), a hit counting its momentum over one
+    /// tick. 0, the default, is a block that force never breaks. See `physics`, `bodies/breaking.rs`.
+    pub const STRENGTH: PropertyKey<u32> = PropertyKey::new(
+        "engine:strength",
+        0,
+        "the force one face of the block takes before it breaks, in kilonewtons, a hit counting its momentum over one tick; 0 is a block that force never breaks",
+    );
+
     /// Whether the block can be placed on a ship or any other moving grid. The one thing a mod author
     /// sets for airships.
     pub const PLACEABLE_ON_MOVING_GRIDS: PropertyKey<bool> = PropertyKey::new(
@@ -305,6 +313,7 @@ impl PropertySchema {
             engine::FRICTION.declaration(),
             engine::PLACEABLE_ON_MOVING_GRIDS.declaration(),
             engine::RESTITUTION.declaration(),
+            engine::STRENGTH.declaration(),
             engine::DOCKING_FACE.declaration(),
             engine::JOINT_FACE.declaration(),
             engine::JOINT_LINE_FACE.declaration(),

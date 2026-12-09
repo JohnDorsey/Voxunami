@@ -930,7 +930,8 @@ mod tests {
                 "engine:joint_face",
                 "engine:joint_line_face",
                 "engine:placeable_on_moving_grids",
-                "engine:restitution"
+                "engine:restitution",
+                "engine:strength"
             ]
         );
         let table = BaseBlocks::new().block_table();

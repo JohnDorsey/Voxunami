@@ -1,4 +1,5 @@
 {
   "texture": "dirt",
-  "states": ["full", "half:negative_y", "half:positive_y", "stair:positive_x", "stair:negative_x", "stair:negative_z", "stair:positive_z"]
+  "states": ["full", "half:negative_y", "half:positive_y", "stair:positive_x", "stair:negative_x", "stair:negative_z", "stair:positive_z"],
+  "properties": { "engine:strength": 1000 }
 }

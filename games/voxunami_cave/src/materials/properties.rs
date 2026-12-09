@@ -6,6 +6,7 @@
 //! | [`DENSITY`] | 20 to 38,600 | kilograms a voxel (a cubic metre): what ships built of it weigh |
 //! | [`FRICTION`] | 50 to 1,500 | thousandths: the coefficient of friction of its faces |
 //! | [`RESTITUTION`] | 0 to 990 | thousandths: how much of its closing speed it gives back, its rebound |
+//! | [`STRENGTH`] | 100 to 50,000 | kilonewtons: the force a face of it takes before it breaks |
 //!
 //! **Density** (the owner, 2026-12-04): a triangle over the **logarithm** of the density, from 20 (half the density of an aerogel, as chosen) to 38,600 (twice
 //! tungsten), with its peak at water, 1,000. So every doubling is an equal step: about half of materials are lighter than water, 1 in 11 is under 100 and 1 in 19 is
@@ -26,6 +27,10 @@
 //! under 0.02, 9 in 10 under 0.06, 97 in 100 under 0.1, 995 in 1,000 under 0.3, 9,995 in 10,000 under 0.65, and the very top of the shares reach 0.99. **Tied** to what shows
 //! (as the friction is): a metal's share is moved a quarter of the way to the top of the shares, and a smooth surface's up to an eighth (`(255 - roughness) / 255` of it), so
 //! what is hard and polished rebounds more, with the odds above 0.1 near 4 in 100 over all materials. The tie moves only the share, so the order of the shares is kept.
+//!
+//! **Strength** (the owner, 2026-12-08: blocks break under impacts and crushing weight, with game numbers; stone is 2,000): a triangle over the logarithm of the strength,
+//! from 200 to 12,500 with its peak at 1,500, drawn as density is from its own property draw. **Tied**, as real things are: moved by half as many octaves as the density is from
+//! 1,000 (at most one either way), so that dense materials tend to be strong, and a **metal** is moved an octave up. So the whole range is 100 to 50,000.
 
 use namespaced_id::NamespacedId;
 use secret_derivation::MaterialDraws;
@@ -71,6 +76,17 @@ pub const RESTITUTION_QUANTILES: [(u32, u16); 7] = [
 const METAL_REACH: u64 = 64;
 const SMOOTH_REACH: u64 = 32;
 
+/// The name the strength is drawn by.
+pub const STRENGTH: &str = "voxunami_cave:strength";
+
+/// The least, peak and greatest force of the triangle a material's strength is drawn from, in kilonewtons, before it is moved by the density and the metal.
+pub const LOWEST_DRAWN_STRENGTH: u32 = 200;
+pub const PEAK_DRAWN_STRENGTH: u32 = 1_500;
+pub const HIGHEST_DRAWN_STRENGTH: u32 = 12_500;
+/// The least and greatest force a face of a material takes before it breaks, in kilonewtons.
+pub const LOWEST_STRENGTH: u32 = 100;
+pub const HIGHEST_STRENGTH: u32 = 50_000;
+
 /// Their logarithms to base two, with 32 bits after the point, rounded to the nearest.
 const LOWEST_LOGARITHM: u64 = 18_562_539_823;
 const PEAK_LOGARITHM: u64 = 42_802_717_582;
@@ -78,6 +94,9 @@ const HIGHEST_LOGARITHM: u64 = 65_439_467_022;
 const LOWEST_FRICTION_LOGARITHM: u64 = 24_240_177_758;
 const PEAK_FRICTION_LOGARITHM: u64 = 39_637_474_456;
 const HIGHEST_FRICTION_LOGARITHM: u64 = 45_315_112_392;
+const LOWEST_STRENGTH_LOGARITHM: u64 = 32_830_112_350;
+const PEAK_STRENGTH_LOGARITHM: u64 = 45_315_112_392;
+const HIGHEST_STRENGTH_LOGARITHM: u64 = 58_452_960_748;
 /// One octave, a doubling, in the same logarithms.
 const OCTAVE: i64 = 1 << 32;
 
@@ -126,6 +145,28 @@ fn density_at(share: u32) -> u32 {
         HIGHEST_LOGARITHM,
     ))
     .clamp(LOWEST_DENSITY, HIGHEST_DENSITY)
+}
+
+/// The strength, in kilonewtons, with the share `share` of the triangle below it, for a material whose density has the share `density_share` below it, that is a metal or not.
+fn strength_at(share: u32, density_share: u32, metal: bool) -> u32 {
+    let drawn = triangle_at(
+        share,
+        LOWEST_STRENGTH_LOGARITHM,
+        PEAK_STRENGTH_LOGARITHM,
+        HIGHEST_STRENGTH_LOGARITHM,
+    );
+    let density = triangle_at(
+        density_share,
+        LOWEST_LOGARITHM,
+        PEAK_LOGARITHM,
+        HIGHEST_LOGARITHM,
+    );
+    // Half as many octaves as the density is from that of water, at most one; and a metal an octave more.
+    let tie = ((density as i64 - PEAK_LOGARITHM as i64) / 2).clamp(-OCTAVE, OCTAVE)
+        + if metal { OCTAVE } else { 0 };
+    let logarithm = u64::try_from(i64::try_from(drawn).expect("a logarithm is small") + tie)
+        .expect("an octave under the lowest drawn is over zero");
+    two_to_the(logarithm).clamp(LOWEST_STRENGTH, HIGHEST_STRENGTH)
 }
 
 /// The friction, in thousandths, with the share `share` of the triangle below it, for a material of this roughness (0 to 255) that is a metal or not.
@@ -189,6 +230,8 @@ pub struct MaterialProperties {
     pub friction: u16,
     /// The rebound in thousandths.
     pub restitution: u16,
+    /// The force a face takes before it breaks, in kilonewtons.
+    pub strength: u32,
 }
 
 impl MaterialProperties {
@@ -204,6 +247,7 @@ impl MaterialProperties {
             density: density_at(share(DENSITY)),
             friction: friction_at(share(FRICTION), traits.roughness, traits.metal),
             restitution: restitution_at(share(RESTITUTION), traits.roughness, traits.metal),
+            strength: strength_at(share(STRENGTH), share(DENSITY), traits.metal),
         }
     }
 
@@ -221,6 +265,10 @@ impl MaterialProperties {
             (
                 named(block_models::engine::RESTITUTION.id()),
                 i64::from(self.restitution),
+            ),
+            (
+                named(block_models::engine::STRENGTH.id()),
+                i64::from(self.strength),
             ),
         ]
     }

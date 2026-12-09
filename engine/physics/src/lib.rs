@@ -27,8 +27,8 @@ mod sweep;
 mod terrain;
 
 pub use bodies::{
-    BodyColliders, BodyError, BodyId, BodyKind, BodySettings, BodyState, BodyWorld, Correction,
-    CouplingError, CouplingId, CouplingOptions, PivotPair, SolverDials, StepPlan,
+    BodyColliders, BodyError, BodyId, BodyKind, BodySettings, BodyState, BodyWorld, Breaker,
+    Correction, CouplingError, CouplingId, CouplingOptions, Part, PivotPair, SolverDials, StepPlan,
 };
 pub use character::{CharacterBody, CharacterSettings, ForeignGrid, MoveInput};
 pub use ghost::{ContactGhost, GhostError, Side};

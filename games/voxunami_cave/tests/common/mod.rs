@@ -44,6 +44,30 @@ pub const SEED: u64 = 2024;
 
 pub type Player = Session<Box<dyn Connection>, Cave>;
 
+thread_local! {
+    static BREAKING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// For a test of something else, in which ships are hit hard and are to stay whole: nothing breaks in the scenes that this test makes after calling it (each test runs on a thread of
+/// its own, so it says nothing of the others).
+pub fn nothing_breaks() {
+    BREAKING.set(false);
+}
+
+/// The game's plugins, with the rules that the test has asked for.
+fn plugins_and_report(
+    content: &CaveContent,
+    package: &game_shell::SharedPackage,
+) -> (
+    Vec<Box<dyn Plugin>>,
+    impl Fn() -> grid_bodies::BodiesReport + Send + Sync + 'static + use<>,
+) {
+    let rules = voxunami_cave::plugins::CaveRules {
+        breaking: BREAKING.get(),
+    };
+    voxunami_cave::plugins::cave_plugins_with(content, package, rules)
+}
+
 pub struct Rig {
     pub content: CaveContent,
     pub server: Server,
@@ -104,7 +128,11 @@ impl Rig {
     }
 
     pub fn with_world(content: CaveContent, world: world_storage::WorldData) -> Self {
-        let plugins = Cave::plugins(&content);
+        let plugins = if BREAKING.get() {
+            Cave::plugins(&content)
+        } else {
+            plugins_and_report(&content, &shared_package_of(&content)).0
+        };
         Self::with_plugins(content, world, plugins)
     }
 
@@ -968,8 +996,7 @@ impl Scene {
         let actions: Arc<Mutex<VecDeque<Action>>> = Arc::default();
         let watchers: Arc<Mutex<Vec<Watcher>>> = Arc::default();
         let package = shared_package_of(&content);
-        let (mut plugins, report) =
-            voxunami_cave::plugins::cave_plugins_sharing(&content, &package);
+        let (mut plugins, report) = plugins_and_report(&content, &package);
         plugins.push(Box::new(Script {
             actions: Arc::clone(&actions),
             watchers: Arc::clone(&watchers),
@@ -1026,7 +1053,7 @@ impl Scene {
         let actions: Arc<Mutex<VecDeque<Action>>> = Arc::default();
         let watchers: Arc<Mutex<Vec<Watcher>>> = Arc::default();
         let package = shared_package_of(&content);
-        let mut plugins = voxunami_cave::plugins::cave_plugins_sharing(&content, &package).0;
+        let mut plugins = plugins_and_report(&content, &package).0;
         plugins.push(Box::new(Script {
             actions: Arc::clone(&actions),
             watchers: Arc::clone(&watchers),
@@ -1063,18 +1090,13 @@ impl Scene {
     /// file and a file for each ship that is in memory), and another server is made from what was written, with the same ship files. The
     /// players are not connected to the new one: they join again.
     pub fn restarted(self) -> Self {
-        self.restarted_with(|content, package| {
-            (
-                voxunami_cave::plugins::cave_plugins_sharing(content, package).0,
-                (),
-            )
-        })
-        .0
+        self.restarted_with(|content, package| (plugins_and_report(content, package).0, ()))
+            .0
     }
 
     /// The same, with a way to ask what the plugin that moves ships has done in the new server.
     pub fn restarted_reporting(self) -> (Self, impl Fn() -> grid_bodies::BodiesReport) {
-        self.restarted_with(voxunami_cave::plugins::cave_plugins_sharing)
+        self.restarted_with(plugins_and_report)
     }
 
     fn restarted_with<T>(

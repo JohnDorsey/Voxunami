@@ -249,6 +249,8 @@ fn a_ship_in_a_world_that_was_saved_and_loaded_is_drawn_from_afar_before_anyone_
 #[test]
 fn a_world_saved_before_ships_were_kept_ready_is_made_ready_by_preparing_it_and_nothing_in_it_moves()
  {
+    // (The ship lands while a slow machine is still making what the player looks at, and a crash of its 7,680 blocks takes most of a minute there.)
+    common::nothing_breaks();
     let directory = a_folder_for("prepare");
     let path = directory.join("world.voxunami");
     // (A ship that is let go: it fell while the world was played and was saved going down, and it must be where it was saved when the world is prepared.)

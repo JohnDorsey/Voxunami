@@ -98,6 +98,7 @@ fn assert_at_rest(scene: &mut Scene, ships: &[u64]) {
 
 #[test]
 fn a_ship_of_a_heavy_end_and_a_long_light_one_falls_and_comes_to_rest() {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     flat_floor(&mut scene);
     heavy_stone_and_light_dirt(&mut scene);
@@ -117,6 +118,7 @@ fn a_ship_of_a_heavy_end_and_a_long_light_one_falls_and_comes_to_rest() {
 
 #[test]
 fn a_heavy_ship_that_falls_on_a_light_one_lying_on_the_ground_settles_without_throwing_it() {
+    common::nothing_breaks();
     let mut scene = Scene::new();
     flat_floor(&mut scene);
     heavy_stone_and_light_dirt(&mut scene);

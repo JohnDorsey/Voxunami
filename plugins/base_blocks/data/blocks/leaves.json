@@ -2,5 +2,6 @@
   "texture": "leaves",
   "sight_through": true,
   "light_through": true,
-  "transparency": "leaves"
+  "transparency": "leaves",
+  "properties": { "engine:strength": 100 }
 }

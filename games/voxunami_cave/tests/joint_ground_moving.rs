@@ -122,6 +122,7 @@ fn a_car_cut_out_of_the_ground_stays_joined_to_its_end_as_the_planet_goes_on(spi
 
 #[test]
 fn a_car_cut_out_of_the_ground_of_a_planet_on_a_fast_orbit_stays_joined_to_its_end() {
+    common::nothing_breaks();
     a_car_cut_out_of_the_ground_stays_joined_to_its_end_as_the_planet_goes_on(None);
 }
 

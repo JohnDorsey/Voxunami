@@ -195,6 +195,8 @@ const GUNMETAL: [f32; 3] = [0.17, 0.21, 0.22];
 /// The brown of the surfaces a sitter sits against, and the red of the exhaust face (the bytes the faces were given in before a face had a colour of its own).
 const SEAT_BROWN: [f32; 3] = [110.0 / 255.0, 70.0 / 255.0, 35.0 / 255.0];
 const EXHAUST_RED: [f32; 3] = [200.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0];
+/// How much force a face of the dev blocks for ships takes (`engine:strength`), as of a metal. (The joints have none: a joint never breaks, the owner, 2026-11-09.)
+const DEV_BLOCK_STRENGTH: i64 = 6_000;
 
 /// The dev command seat (a block for building and testing ships, creative only): a stair in gunmetal gray whose bottom and back, the surfaces a sitter sits against, are brown.
 /// It is made with its back to the east, so a sitter faces west; its back is its front face, so it is placed with its back to the player and whoever sits in it faces the way
@@ -207,6 +209,10 @@ pub fn dev_command_seat() -> BlockDefinition {
             (FaceDirection::NegativeY, SEAT_BROWN),
         ])
         .with_front_face(FaceDirection::PositiveX)
+        .with_property_value(
+            "engine:strength".parse().expect("a constant identifier"),
+            DEV_BLOCK_STRENGTH,
+        )
 }
 
 /// The dev rocket engine (a block for building and testing ships, creative only): a pyramid of three tiers in gunmetal gray, wide at the exhaust end, which is a red face. It
@@ -231,6 +237,10 @@ pub fn dev_rocket_engine() -> BlockDefinition {
         .with_shapes(vec![tiers])
         .with_face_colors(&[(FaceDirection::PositiveY, EXHAUST_RED)])
         .with_axis_face(FaceDirection::PositiveY)
+        .with_property_value(
+            "engine:strength".parse().expect("a constant identifier"),
+            DEV_BLOCK_STRENGTH,
+        )
 }
 
 /// The blocks of a registry, with the flags that say a player can place a block, and that a block is for creative only, set on the ones Cave says

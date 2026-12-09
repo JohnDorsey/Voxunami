@@ -131,6 +131,7 @@ fn the_density_is_kept_as_the_property_that_weighs_blocks() {
         density: 421,
         friction: 733,
         restitution: 58,
+        strength: 3_210,
     };
     assert_eq!(
         properties.for_the_server(),
@@ -138,6 +139,7 @@ fn the_density_is_kept_as_the_property_that_weighs_blocks() {
             (named(block_models::engine::DENSITY.id()), 421),
             (named(block_models::engine::FRICTION.id()), 733),
             (named(block_models::engine::RESTITUTION.id()), 58),
+            (named(block_models::engine::STRENGTH.id()), 3_210),
         ]
     );
 }
@@ -453,4 +455,67 @@ fn the_rebounds_of_these_materials_are_these() {
         .map(|number| drawn(3, number).restitution)
         .collect();
     assert_eq!(pinned, [28, 78, 45]);
+}
+
+// ---- strength ----
+
+/// The same triangle in floating point: over the logarithm of the strength, with its peak at 1,500, moved by the density and the metal.
+fn strength_reference(share: u32, density: u32, metal: bool) -> f64 {
+    let [low, peak, high] = [
+        LOWEST_DRAWN_STRENGTH,
+        PEAK_DRAWN_STRENGTH,
+        HIGHEST_DRAWN_STRENGTH,
+    ]
+    .map(|strength| libm::log2(f64::from(strength)));
+    let share = f64::from(share) / ONE;
+    let logarithm = if share < (peak - low) / (high - low) {
+        low + (share * (high - low) * (peak - low)).sqrt()
+    } else {
+        high - ((1.0 - share) * (high - low) * (high - peak)).sqrt()
+    };
+    let tie = (libm::log2(f64::from(density) / 1000.0) / 2.0).clamp(-1.0, 1.0)
+        + if metal { 1.0 } else { 0.0 };
+    libm::pow(2.0, logarithm + tie)
+}
+
+#[test]
+fn the_strength_follows_its_triangle_and_its_ties_to_the_density_and_the_metal() {
+    for share in [0, 1, 1 << 28, 1 << 30, 1 << 31, 3 << 30, u32::MAX] {
+        for density_share in [0, 1 << 30, 1 << 31, u32::MAX] {
+            for metal in [false, true] {
+                let made = f64::from(strength_at(share, density_share, metal));
+                let reference = strength_reference(share, density_at(density_share), metal);
+                // (The density is rounded to a whole number before the reference takes its logarithm.)
+                assert!(
+                    (made / reference - 1.0).abs() < 0.02,
+                    "{share} {density_share} {metal}: {made} for {reference}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_denser_material_and_a_metal_are_stronger_and_all_are_within_the_range() {
+    let middle = 1 << 31;
+    assert!(strength_at(middle, u32::MAX, false) > strength_at(middle, 0, false));
+    assert!(strength_at(middle, middle, true) > strength_at(middle, middle, false));
+    for share in [0, 1, middle, u32::MAX] {
+        for density_share in [0, u32::MAX] {
+            for metal in [false, true] {
+                let strength = strength_at(share, density_share, metal);
+                assert!((LOWEST_STRENGTH..=HIGHEST_STRENGTH).contains(&strength));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_strengths_of_these_materials_are_these() {
+    // The formula and the bytes it reads are a file format from the first release: these numbers must not move.
+    let pinned: Vec<u32> = [0, 1, 0xdead_beef]
+        .into_iter()
+        .map(|number| drawn(3, number).strength)
+        .collect();
+    assert_eq!(pinned, [1_027, 2_210, 19_924]);
 }

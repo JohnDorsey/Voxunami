@@ -5,6 +5,7 @@
 //! are put where the bodies went. What the blocks mean to a body (the collision of each block, the terrain of a level and the voxels of a ship
 //! as sources of it) is in [`collision`], which a game also uses for the bodies of its players.
 
+mod breaking;
 pub mod collision;
 pub mod connectivity;
 pub mod docking;

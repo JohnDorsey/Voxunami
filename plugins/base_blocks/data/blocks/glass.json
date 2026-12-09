@@ -2,5 +2,6 @@
   "texture": "glass",
   "sight_through": true,
   "light_through": true,
-  "transparency": "glass"
+  "transparency": "glass",
+  "properties": { "engine:strength": 700 }
 }
