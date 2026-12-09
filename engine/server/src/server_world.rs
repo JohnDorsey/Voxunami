@@ -1546,6 +1546,7 @@ impl ServerWorld {
                 Some(MassPull {
                     position: ship.pose.local_to_world(centre)?,
                     mass: ship.mass,
+                    core_radius: self.solid_core_radius_of(ship),
                 })
             });
         let mut settings = self.gravity;
@@ -1553,6 +1554,22 @@ impl ServerWorld {
             settings.base = *base;
         }
         gravity_at(&settings, pulls, position)
+    }
+
+    /// The radius of the ball that is ground all through in a ship that has terrain (a planet: what its generator says, `TerrainGenerator::solid_core`), or nothing for any other ship. Inside
+    /// it the ship pulls as a ball of even weight and not as a point (see [`MassPull::core_radius`]), so that what falls into a planet is not pulled without end toward its middle.
+    fn solid_core_radius_of(&self, ship: &MovingGrid) -> f64 {
+        ship.terrain
+            .and_then(|terrain| {
+                self.data
+                    .main()
+                    .terrain
+                    .generators()
+                    .entry(terrain.generator)?
+                    .content()?
+                    .solid_core()
+            })
+            .map_or(0.0, |ball| ball.radius)
     }
 
     /// The ships that a ship on a rail goes round, and those they go round in turn, nearest first: none for a ship on no rail or one that goes round a point.
