@@ -2260,7 +2260,7 @@ dependencies = [
 [[package]]
 name = "parry3d-f64"
 version = "0.31.1"
-source = "git+https://github.com/JohnDorsey/parry?branch=voxel-set-chunk#5097faada1a0b4716375f36ceaafc5be19154496"
+source = "git+https://github.com/JohnDorsey/parry?branch=voxel-set-chunk#f4144700c09452dc8c199518ebcc6af6f06510e8"
 dependencies = [
  "approx",
  "arrayvec",

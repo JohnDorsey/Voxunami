@@ -1186,6 +1186,16 @@ impl BodyWorld {
         }
     }
 
+    /// How many contact manifolds the pairs of colliders hold now, with a point in them or none: what the narrow phase goes over in each step, which is what a large body that is deep
+    /// in a ground of many boxes costs (a manifold for each pair of one of its voxels and one box that they could touch), and not the points that touch. The solver takes none of the
+    /// manifolds that have no point.
+    pub fn contact_manifold_count(&self) -> usize {
+        self.narrow_phase
+            .contact_pairs()
+            .map(|pair| pair.manifolds().len())
+            .sum()
+    }
+
     /// How many times a step has been cut where two bodies first touched, since this world was made.
     pub fn cuts_made(&self) -> u64 {
         self.cuts
@@ -2745,9 +2755,14 @@ mod tests {
             cut_at_first_touch: false,
             ..heavy_planet()
         };
+        // (Moved on purpose, 2026-12-09: 4_985_089_979_288_730_800 before. A voxel of a body is tried against the boxes of the ground that are within a voxel of it and no others (Parry, our
+        // copy, `docs/ship-terrain-cost.md`), and in this scene, with no cut at a first touch, Rapier took contacts that the old way made with boxes between one and two and a half voxels
+        // away, which are not made now: a point that far is no use to the solver, but it was in the clusters that Rapier cuts to four points. Controls, ran: with the old Parry
+        // (`5097faa`) the old value comes back bit for bit; with the boxes tried within two voxels, and not one, it does too, so those contacts are what moved it; the three other pins of this
+        // scene, and the bounce one, did not move.)
         assert_eq!(
             busy_scene_under(settings).state_hash(),
-            4_985_089_979_288_730_800
+            10_622_746_325_190_174_797
         );
     }
 }

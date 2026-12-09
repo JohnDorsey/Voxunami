@@ -140,6 +140,19 @@ A free 3-voxel cube of stone, 2 km over Cave's planet, costs the server this muc
 
   The ships ended in the same state in every run. **What is left** of a bad tick is mostly the generator and reading the bricks' voxels.
 
+- **A ship that is deep in a ground of boxes is tried only against the boxes near each voxel, 2026-12-09** (our copy of parry, commits `3928538` and `f414470`; tests `embedded_in_hills.rs` here and `contact_manifolds_voxels_composite_shape.rs` in the fork). The ground of a level is a compound of boxes for each brick. **Found by counting**, with
+  Rapier's own profiler (its `profiler` feature, switched on for the measurement only): of a tick of 223 ms for a ship of 7,000 voxels that had broken its way into a hill, 222 was the narrow phase, 0.5 the solver and 2 to 10 the breaking pass,
+  and the narrow phase held **28,000 contact manifolds with a few dozen points between them**, 1.5 microseconds each, which is the whole of it. Parry's voxels against a composite shape tries each voxel against every box that the voxel's *canonical* shape
+  touches, and that shape reaches through the solid (to the bounds of the boxes) on each side that has another voxel against it: a ship that lay in a hill made a manifold for every box under and around it. A box is now tried only if it also is within a
+  voxel (and the prediction distance) of the voxel itself, and the manifolds are put in the order they were in and named for the voxels they were named for, with the points of a face that are far from the voxels near a box that is turned against it still
+  kept, for the voxels they are on. **The same manifolds, to the bit and in order, for every one that has a point within a voxel and the prediction distance of its box**: a test of random bodies in random boxes, turned or not, over several steps, with the voxels
+  first or second, checks it against the old way (kept in the fork as `LeavesTried::Canonical`). The reach is a voxel because a body moves at most 0.8 voxel a step here (`MOST_A_STEP_MOVES`) and a contact point that is farther from its box than that and the prediction
+  distance is not taken by the solver for such a body. **What is not the same:** a manifold of which every point is farther than that, which the old way made for a canonical shape that no voxel near the box has; and **Rapier cuts the points of a cluster of manifolds to
+  four, and in one control scene (no cut at a first touch, `bodies.rs`) such far points took the place of near ones**: its pin moved, and comes back with the reach at two voxels or with the old parry. The other three pins of the scene and the bounce pin did not move.
+  A ship of 40 by 8 by 24 let fall 110 onto the hills, 600 ticks: 28,000 manifolds held at once become 1,546; **173 s of ticks become 10.5**, the worst tick 1,318 ms becomes 87, the ticks over 50 ms 479 become 42, and a tick while it lies in the hill 230 to 450 ms becomes 20 to 50
+  (5 to 8 at the hit). **It now comes to rest at about 21 s (2,015 blocks broken); before, it was still crushing three blocks a tick at 30 s (2,620).** Why it differs is not known: I think the old far points took contact slots from near ones, so that less of the ship's weight was held, but I did not test it.
+  With the reach at two voxels the same ticks are 40 percent dearer and every pin comes back. Only the ground of boxes was slow: a planet's ground is voxels, which another routine of parry handles, and the same ship over it measured 15 to 33 ms a tick before (not looked at in parts).
+
 ## Not done (options, with what each needs)
 
 1. **The planet is not a second ground unless the ship is near its surface** (biggest of what is left: about 6.6 ms of 8.5 near the planet at 786 m/s). The planet's extent box holds a ship 2 km up, so its

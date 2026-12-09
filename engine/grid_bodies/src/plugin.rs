@@ -150,6 +150,9 @@ pub struct BodiesReport {
     /// solver, with the bricks above: both count work and not time, so a test can ask that the cost of a ship near the ground is the same whatever the planet does.
     pub solver_steps_last_tick: u64,
     pub solver_steps: u64,
+    /// Contact manifolds that the frames' pairs of colliders held at the end of the last tick (`BodyWorld::contact_manifold_count`, summed over the frames): what the narrow phase
+    /// goes over in a step, and which a large ship that is deep in the ground of many boxes makes thousands of, nearly all with no point. It counts work and not time.
+    pub contact_manifolds_last_tick: u64,
     /// Ships made one by docking, and times two ships that were near enough and in line could not be (blocks of the two would be in one place).
     pub dockings_made: u64,
     pub dockings_refused: u64,
@@ -1895,6 +1898,7 @@ impl Bodies {
         self.ghosts_before_the_step(world);
         let mut solver_steps = 0;
         let mut blocks_broken = 0;
+        let mut contact_manifolds = 0;
         let weakest = self
             .config
             .breaking
@@ -1924,6 +1928,7 @@ impl Bodies {
                 None => frame.bodies.step(),
             }
             solver_steps += frame.bodies.steps_taken() - before;
+            contact_manifolds += frame.bodies.contact_manifold_count() as u64;
         }
         self.ghosts_after_the_step();
         self.note_the_groups_on_the_ground();
@@ -1956,6 +1961,7 @@ impl Bodies {
             report.blocks_broken_last_tick = blocks_broken;
             report.blocks_broken += blocks_broken;
             report.solver_steps_last_tick = solver_steps;
+            report.contact_manifolds_last_tick = contact_manifolds;
             report.solver_steps += solver_steps;
             report.frames = frames;
             report.group_frames = group_frames;

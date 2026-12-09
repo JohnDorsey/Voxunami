@@ -121,6 +121,32 @@ fn a_heavy_ship_on_one_leg_crushes_what_is_under_it() {
     assert!(report().blocks_broken > 0);
 }
 
+/// A ship of 40 by 8 by 24 that falls onto the overworld's hills from 110 voxels up breaks its way in, and goes on breaking what it presses on for the seconds that follow. Its
+/// voxels are against the boxes of the ground on every side, and a voxel's canonical shape reaches through the solid, so each voxel was tried against every box in a large part of
+/// the hill and made a manifold for each, nearly all with no point: 30,000 and more held at once, 230 ms a tick for twenty seconds (the same ship at the same speed over the ground
+/// of a planet, which is voxels, was 30). Counted and not timed: how many manifolds the pairs hold at the end of a tick.
+#[test]
+fn a_big_ship_that_breaks_its_way_into_hills_holds_few_contact_manifolds() {
+    let (mut scene, report) = Scene::reporting();
+    scene.ticks(2);
+    make_ship(
+        &mut scene,
+        common::pose_at(1936.0, 150.0, 16.0),
+        false,
+        [40, 8, 24],
+        |_| true,
+    );
+    let mut most = 0;
+    for _ in 0..180 {
+        scene.ticks(1);
+        most = most.max(report().contact_manifolds_last_tick);
+    }
+    let broken = report().blocks_broken;
+    assert!(broken >= 500, "{broken} broke: the ship came down hard");
+    // (Measured: 1,546, and 27,998 when each voxel is tried against every box its canonical shape reaches.)
+    assert!(most < 5_000, "{most} manifolds held at once");
+}
+
 /// Every ship's place and turn, to the bit.
 fn poses(scene: &Scene) -> Vec<(GridId, [u64; 3], [u64; 4])> {
     scene

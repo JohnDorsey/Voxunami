@@ -83,6 +83,6 @@ debug = "line-tables-only"
 opt-level = 3
 
 [patch.crates-io]
-# Parry (Rapier's shapes) with one addition, `Voxels::set_chunk`, which puts a chunk of voxels into a collider at once (`engine/physics/src/bodies/voxel_chunks.rs`; owner, 2026-12-08).
-# The branch is the release of the same number with that one commit. A newer Rapier that wants a newer Parry needs the commit moved onto it.
+# Parry (Rapier's shapes) with two additions: `Voxels::set_chunk`, which puts a chunk of voxels into a collider at once (`engine/physics/src/bodies/voxel_chunks.rs`; owner, 2026-12-08), and voxels against a composite shape (the boxes of a level's ground) tried only against the boxes near each voxel (`docs/ship-terrain-cost.md`, 2026-12-09).
+# The branch is the release of the same number with those two commits. A newer Rapier that wants a newer Parry needs the commits moved onto it.
 parry3d-f64 = { git = "https://github.com/JohnDorsey/parry", branch = "voxel-set-chunk" }
