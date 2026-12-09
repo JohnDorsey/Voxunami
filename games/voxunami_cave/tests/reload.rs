@@ -23,6 +23,10 @@ fn file(name: &str, text: &str) -> RawFile {
 /// A pack with a block of the colour `marble`, and the lamps of the game made as bright as `lamp` says.
 fn the_pack(marble: &str, lamp: u32) -> Vec<RawPack> {
     vec![RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -206,13 +210,15 @@ fn the_command_reload_makes_a_running_server_read_its_packs_folder_again_and_a_p
     // The server starts with no pack at all: the folder is made after, as a person who edits it while the game runs does.
     let content = CaveContent::new();
     let world = content.new_overworld_world(common::SEED);
-    let mut settings = HostSettings::local(common::VIEW_RADIUS);
+    let owner = Identity::from_secret([61; 32]);
+    let mut settings = HostSettings::of_the_player(common::VIEW_RADIUS, owner.player_key());
     settings.packs = Some(directory.clone());
     let host = ServerThread::<Cave>::start(content, world, settings).unwrap();
     let connection = host.connect().unwrap();
     let mut player = Session::<_, Cave>::connect(
         Box::new(connection) as Box<dyn Connection>,
         &Identity::from_secret([61; 32]),
+        "player",
         Mode::Playing,
         common::VIEW_RADIUS,
         camera_at([16.5, 110.0, 16.5], 0.0, 0.0),
@@ -290,6 +296,7 @@ fn a_recording_of_a_session_across_a_reload_shows_the_package_and_the_block_as_i
     let mut replay = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         common::VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),
@@ -444,6 +451,7 @@ fn a_server_that_watches_its_packs_folder_reads_it_again_by_itself_when_files_ch
     let mut player = Session::<_, Cave>::connect(
         Box::new(connection) as Box<dyn Connection>,
         &Identity::from_secret([62; 32]),
+        "player",
         Mode::Playing,
         common::VIEW_RADIUS,
         camera_at([16.5, 110.0, 16.5], 0.0, 0.0),
@@ -508,4 +516,60 @@ fn a_server_that_watches_its_packs_folder_reads_it_again_by_itself_when_files_ch
     drop(player);
     host.stop().unwrap();
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_player_who_is_no_op_is_refused_reload_and_the_packs_are_not_read() {
+    use std::time::{Duration, Instant};
+
+    use game_shell::host::{HostSettings, ServerThread};
+    use voxunami_cave::content::CaveContent;
+
+    let directory = std::env::temp_dir().join(format!(
+        "voxunami_cave_reload_refused_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    let content = CaveContent::new();
+    let world = content.new_overworld_world(common::SEED);
+    // (nobody is root or an op here)
+    let mut settings = HostSettings::local(common::VIEW_RADIUS);
+    settings.packs = Some(directory.clone());
+    let host = ServerThread::<Cave>::start(content, world, settings).unwrap();
+    let mut player = Session::<_, Cave>::connect(
+        Box::new(host.connect().unwrap()) as Box<dyn Connection>,
+        &Identity::from_secret([64; 32]),
+        "player",
+        Mode::Playing,
+        common::VIEW_RADIUS,
+        camera_at([16.5, 110.0, 16.5], 0.0, 0.0),
+        || std::thread::sleep(Duration::from_millis(1)),
+    )
+    .unwrap();
+    write_pack(&directory, "[0.9, 0.9, 0.95]");
+
+    player.send_command("/reload");
+    let mut replies = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while replies.is_empty() {
+        player.advance().unwrap();
+        replies = player.take_command_replies();
+        assert!(Instant::now() < deadline, "no answer to /reload");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(
+        replies[0].starts_with("you may not use /reload"),
+        "{replies:?}"
+    );
+    assert!(
+        player.content().registries()[0]
+            .1
+            .raw_id_of(&"my_pack:marble".parse().unwrap())
+            .is_none(),
+        "the packs were read though the player was refused"
+    );
+    drop(player);
+    drop(host);
+    let _ = std::fs::remove_dir_all(&directory);
 }

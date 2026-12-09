@@ -5,7 +5,7 @@
 //! Cave follows it (`SharedPackage`).
 
 use namespaced_id::NamespacedId;
-use plugin_host::{CommandSpec, Plugin, Registrar};
+use plugin_host::{CommandClass, CommandSpec, DefaultAccess, Plugin, Registrar};
 
 /// The command `/reload`.
 #[derive(Debug, Default)]
@@ -23,7 +23,10 @@ impl Plugin for ReloadPlugin {
             CommandSpec::new(
                 "reload",
                 "reads the data packs again and replaces what the world is made of, without stopping it",
-            ),
+            )
+            .class(CommandClass::Change)
+            // (the owner, 2026-11-16: ops only once there is an op list)
+            .default_access(DefaultAccess::Ops),
             |context, client, _arguments| {
                 context.world().request_reload();
                 context.reply(

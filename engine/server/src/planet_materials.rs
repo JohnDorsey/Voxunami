@@ -204,6 +204,7 @@ fn shown_by(
         | ServerMessage::TickCompleted { .. }
         | ServerMessage::Disconnected { .. }
         | ServerMessage::CommandReply { .. }
+        | ServerMessage::Chat { .. }
         | ServerMessage::EntitiesDespawned(_)
         | ServerMessage::Challenge { .. }
         | ServerMessage::GridsSpawned(_)

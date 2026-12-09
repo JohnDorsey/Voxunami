@@ -1,6 +1,6 @@
 # Phase 30: a user interface the server can describe
 
-Status: built (30a to 30f); the owner took all six defaults of section 6. What changed from the design below while building:
+Status: built (30a to 30f); the owner took all six defaults of section 6. **Since 2026-12-08 what the server sends is a `ui::Screen`** (`screens-spec.md`): `show_ui` takes one, a press names an action and not a number, and a screen with a button takes input of itself. The tree described below is what a client lays out. What changed from the design below while building:
 - **No protocol version bump.** The three messages (`engine:ui_show`, `engine:ui_close`, and from the client `engine:ui_response`) are game messages
   like the prompt's, so the wire format of the protocol did not change.
 - Server side: `Context::show_ui`, `update_ui` and `close_ui` (a form keeps its number when updated), and the event `UiResponded { client, form, action }`
@@ -26,6 +26,16 @@ Status: built (30a to 30f); the owner took all six defaults of section 6. What c
 - **The limit on a line of the window's own text** (`MAXIMUM_LINE_CHARACTERS`, 2,000) replaces the 80 letters those lines were cut to (which cut off the list that `/tp` answers); the text of a *description* (a server's form or question) is still at most `MAXIMUM_TEXT_CHARACTERS` (80) a label.
 - **Coordinates on the screen are hexadecimal** (`x 0x1f y 0x6e z -0x5`, from binary; a negative one is its size with a minus sign, as before).
 - **Checked:** `wrap_text` (8 tests, two of them properties over any text and width: no line too long, no letter lost or moved, a word that fits is never cut); the layout (6 tests: a long label is lines that each fit, at two scales; a short one is where it was; a row is not wrapped; a nested panel has less; a no-break space keeps coordinates together; a very long text is cut with dots and fits; buttons and titles keep their places); the shell (a long reply and 120-bit coordinates at 1280 x 720 are all on the screen and lose nothing; coordinates a hundred and twenty bits wide are whole). Not looked at in a window.
+
+## The text editor (2026-12-07; the owner asked for the script box to be reusable)
+
+A server's interface (the tree above) has no text fields. What the **client** puts up to be written in is apart from it:
+
+- **`ui::TextEditor`**: a text of several lines with a cursor, a selection, undo and redo, soft wrapping and a scrolled view. It holds no keys, pixels or clipboard. `Writing::Code` indents a new line as the one before (further after `:`) and takes a stop back with Backspace in the indentation; `Writing::Prose` does neither. It has a limit in bytes, and what does not fit is refused whole.
+- **`ui::draw_editor`**: draws it at an anchor of the screen (a panel with a title, line numbers, selection, cursor, scroll bar, footer) as the same rectangles and text as the rest, and `EditorDrawing::cell_at` says what a press of the mouse is on. `ui::layout_beside` makes the panels of that corner stack past it.
+- **Users:** the script box of the chat (`game_shell/src/command_entry.rs`, which has the keys). Books, notes and files kept per player are meant to be others (`future-goals.md`): each needs its keys, where its text is kept and, for a book, a look of its own. Not built.
+- **Colours:** `EditorLook::colors` is ranges of the text in colours of their own (`ui::ColoredRange`); the rest is white. The editor does not know what they mean, so a book's headings could use them as code does. The script box's are in `game_shell/src/script_colors.rs`.
+- **Limits:** every letter is as wide as every other (the 8x8 ASCII font), so other letters are boxes; the rows are worked out from the whole text at each change and each frame, which is nothing at 8 KiB and should be measured before a document of hundreds of kilobytes.
 
 ## 1. What is wrong today
 

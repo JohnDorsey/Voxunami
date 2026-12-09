@@ -15,14 +15,17 @@ use grid_bodies::{JointRigid, joint_axle_kind, joint_ball_kind, joint_hinge_kind
 use namespaced_id::NamespacedId;
 use player_presence::{PlayerClient, player_kind};
 use renderer::EntityShape;
-use ui::{Anchor, Color, Direction, Node, Panel, Ui};
+use ui::Data;
 use voxel_grid::ChannelIndex;
 use voxel_space::{GridId, VoxelCoordinate};
 use world_view::{BulkLight, RayHit};
 
 use crate::content::{CaveContent, dev_axle_joint_id, dev_ball_joint_id, dev_hinge_joint_id};
+use crate::flight::FlightNumbers;
 use crate::items::{GameMode, PLACEABLE, dropped_item_kind, state_for, state_name};
-use crate::messages::{FlightReadoutIs, GameModeIs, LightSchemeChanged, SetBlock};
+use crate::messages::{
+    FlightNumbersAre, FlightReadoutIs, GameModeIs, LightSchemeChanged, SetBlock,
+};
 use crate::multiscale_light::{LEVEL_FORMAT, LightScheme, MAXIMUM_SCALES, full_brightness};
 use crate::placement::face_between;
 use crate::scaled_light::{MultiScaleView, ScaledLight};
@@ -194,6 +197,39 @@ impl ClientPlugin for ClientFlight {
             let readout = self.readout.clone();
             registrar.hud_line(move |_| readout.line(index));
         }
+        let numbers = Arc::new(Mutex::new(None));
+        let latest = Arc::clone(&numbers);
+        registrar.on_message::<FlightNumbersAre>(move |FlightNumbersAre(said)| {
+            *locked(&latest) = said;
+        });
+        let readout = self.readout.clone();
+        registrar.value("voxunami_cave:flight", move |_| {
+            let lines = locked(&readout.lines);
+            let numbers = locked(&numbers);
+            let said = |pick: fn(&FlightNumbers) -> &String| {
+                numbers
+                    .as_ref()
+                    .map_or(Data::Nothing, |numbers| text(pick(numbers)))
+            };
+            record(vec![
+                ("seated", Data::Truth(!lines.is_empty())),
+                (
+                    "lines",
+                    Data::List(lines.iter().map(|line| text(line)).collect()),
+                ),
+                ("speed", said(|numbers| &numbers.speed)),
+                ("distance", said(|numbers| &numbers.distance)),
+                ("speed_away", said(|numbers| &numbers.speed_away)),
+                (
+                    "throttle",
+                    Data::Float(
+                        numbers
+                            .as_ref()
+                            .map_or(0.0, |numbers| f64::from(numbers.throttle_permille) / 1000.0),
+                    ),
+                ),
+            ])
+        });
         registrar.key(
             KeyCode::KeyU,
             ActionSpec::new(
@@ -221,18 +257,38 @@ fn held(context: &ClientContext<'_>, item: &NamespacedId) -> Option<u64> {
     own_inventory(context).map(|inventory| inventory.count_of(item))
 }
 
-/// How a block is coloured on the screen: the colour of its definition, from the server.
-fn swatch_color(context: &ClientContext<'_>, block: &NamespacedId) -> Color {
-    let [red, green, blue] = context
-        .block_definition(block)
-        .map_or([1.0, 0.0, 1.0], |definition| definition.color);
-    let byte = |component: f32| (component.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color([byte(red), byte(green), byte(blue)])
+/// Plain data for a screen file: a text no longer than a screen shows.
+fn text(text: &str) -> Data {
+    Data::Text(text.chars().take(ui::MAXIMUM_TEXT_CHARACTERS).collect())
 }
 
-/// How many fits on a screen's swatch.
-fn count_shown(count: u64) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
+fn number(count: u64) -> Data {
+    Data::Integer(i64::try_from(count).unwrap_or(i64::MAX))
+}
+
+fn record(fields: Vec<(&str, Data)>) -> Data {
+    Data::Map(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+/// A block's name as a text that can be translated: the key is the block's own identifier.
+fn block_name(block: &NamespacedId) -> Data {
+    record(vec![
+        ("key", text(block.as_str())),
+        ("fallback", text(&block.name().replace('_', " "))),
+    ])
+}
+
+/// What the state that a placed block of this kind would have is called.
+fn shape_shown(context: &ClientContext<'_>, block: &NamespacedId, shape: u32) -> String {
+    match context.block_definition(block) {
+        Some(definition) => state_name(definition, state_for(shape, definition.state_count())),
+        None => shape_name(shape).to_owned(),
+    }
 }
 
 impl ClientBlockEditing {
@@ -414,34 +470,73 @@ impl ClientPlugin for ClientBlockEditing {
         let mode = Arc::clone(&self.mode);
         registrar.on_message::<GameModeIs>(move |GameModeIs(now)| *locked(&mode) = now);
 
-        // The hotbar: the blocks that can be placed as swatches along the bottom, the chosen one outlined, and in survival how
-        // many of each the player has.
+        // What the hotbar and the inventory ask for (`data/screens/hotbar.json`): the blocks that can be placed, with the
+        // chosen one and in survival how many of each the player has, and what the player carries.
         let (selection, mode) = (Arc::clone(&self.selection), Arc::clone(&self.mode));
-        registrar.overlay(move |context| {
+        registrar.value("voxunami_cave:placeable", move |context| {
             let placeable = context.blocks_with(&PLACEABLE);
             let selection = locked(&selection);
-            let chosen = selected(&placeable, &selection)?;
+            let chosen = selected(&placeable, &selection);
             let survival = *locked(&mode) == GameMode::Survival;
-            Some(Ui {
-                modal: false,
-                anchor: Anchor::Bottom,
-                root: Panel {
-                    title: None,
-                    color: Color([15, 15, 20]),
-                    direction: Direction::Row,
-                    children: placeable
-                        .iter()
-                        .map(|block| Node::Swatch {
-                            color: swatch_color(context, block),
-                            count: survival.then(|| count_shown(held(context, block).unwrap_or(0))),
-                            selected: block == chosen,
-                        })
-                        .collect(),
-                },
-            })
+            Data::List(
+                placeable
+                    .iter()
+                    .map(|block| {
+                        let count = if survival {
+                            number(held(context, block).unwrap_or(0))
+                        } else {
+                            Data::Nothing
+                        };
+                        record(vec![
+                            ("block", text(block.as_str())),
+                            ("name", block_name(block)),
+                            ("count", count),
+                            ("selected", Data::Truth(Some(block) == chosen)),
+                        ])
+                    })
+                    .collect(),
+            )
+        });
+        registrar.value("voxunami_cave:carried", |context| {
+            let inventory = own_inventory(context);
+            Data::List(
+                inventory
+                    .iter()
+                    .flat_map(|inventory| inventory.slots().iter().flatten())
+                    .map(|stack| {
+                        record(vec![
+                            ("block", text(stack.item.as_str())),
+                            ("name", block_name(&stack.item)),
+                            ("count", number(u64::from(stack.count))),
+                        ])
+                    })
+                    .collect(),
+            )
+        });
+        let selection = Arc::clone(&self.selection);
+        registrar.value("voxunami_cave:selected", move |context| {
+            let placeable = context.blocks_with(&PLACEABLE);
+            let selection = locked(&selection);
+            let Some(block) = selected(&placeable, &selection) else {
+                return Data::Nothing;
+            };
+            let shape = shape_shown(context, block, selection.shape);
+            record(vec![
+                ("block", text(block.as_str())),
+                ("name", block_name(block)),
+                ("shape", text(&shape)),
+            ])
+        });
+        let mode = Arc::clone(&self.mode);
+        registrar.value("voxunami_cave:survival", move |_| {
+            Data::Truth(*locked(&mode) == GameMode::Survival)
+        });
+        let open = Arc::clone(&self.inventory_open);
+        registrar.value("voxunami_cave:inventory_open", move |_| {
+            Data::Truth(*locked(&open))
         });
 
-        // The inventory, on `E`: what the player holds, a swatch and a name for each kind of item.
+        // The inventory, on `E` (`data/screens/inventory.json` says what it looks like).
         let open = Arc::clone(&self.inventory_open);
         let flight = self.flight.clone();
         registrar.key(
@@ -459,65 +554,13 @@ impl ClientPlugin for ClientBlockEditing {
                 *open = !*open;
             },
         );
-        let open = Arc::clone(&self.inventory_open);
-        registrar.overlay(move |context| {
-            if !*locked(&open) {
-                return None;
-            }
-            let inventory = own_inventory(context);
-            let mut children: Vec<Node> = inventory
-                .iter()
-                .flat_map(|inventory| inventory.slots().iter().flatten())
-                .map(|stack| {
-                    Node::Panel(Panel {
-                        title: None,
-                        color: Color([25, 25, 35]),
-                        direction: Direction::Row,
-                        children: vec![
-                            Node::Swatch {
-                                color: swatch_color(context, &stack.item),
-                                count: Some(count_shown(u64::from(stack.count))),
-                                selected: false,
-                            },
-                            Node::Label {
-                                text: stack.item.name().replace('_', " "),
-                                color: Color::WHITE,
-                            },
-                        ],
-                    })
-                })
-                .collect();
-            if children.is_empty() {
-                children.push(Node::Label {
-                    text: "nothing".to_owned(),
-                    color: Color([180, 180, 180]),
-                });
-            }
-            Some(Ui {
-                modal: false,
-                anchor: Anchor::Right,
-                root: Panel {
-                    title: Some("Inventory".to_owned()),
-                    color: Color([15, 15, 20]),
-                    direction: Direction::Column,
-                    children,
-                },
-            })
-        });
-
         let (selection, mode) = (Arc::clone(&self.selection), Arc::clone(&self.mode));
         registrar.hud_line(move |context| {
             let placeable = context.blocks_with(&PLACEABLE);
             let selection = locked(&selection);
             let block = selected(&placeable, &selection)?;
             let name = block.name();
-            let shape = match context.block_definition(block) {
-                Some(definition) => state_name(
-                    definition,
-                    state_for(selection.shape, definition.state_count()),
-                ),
-                None => shape_name(selection.shape).to_owned(),
-            };
+            let shape = shape_shown(context, block, selection.shape);
             Some(match *locked(&mode) {
                 GameMode::Creative => format!("placing {name} ({shape})"),
                 GameMode::Survival => {

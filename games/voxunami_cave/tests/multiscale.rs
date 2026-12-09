@@ -118,7 +118,9 @@ fn quad_lights(rig: &mut Rig, player: &mut Player) -> Vec<u8> {
         .collect()
 }
 
-const USAGE: &str = "usage: /light, /light classic, /light multiscale [32|16|8|4], /light multiscale LEVELS WIDTH... (widths 1 to 32, growing)";
+const USAGE: &str = "usage: /light, /light classic, /light multiscale [32|16|8|4], /light multiscale LEVELS WIDTH...";
+/// What a `/light multiscale` that asks for no scheme there is gets.
+const MULTISCALE_USAGE: &str = "usage: /light multiscale [32|16|8|4], /light multiscale LEVELS WIDTH... (widths 1 to 32, growing)";
 
 #[test]
 fn the_light_command_says_which_light_there_is_and_changes_it() {
@@ -152,14 +154,14 @@ fn the_light_command_says_which_light_there_is_and_changes_it() {
         assert_eq!(say("/light"), [format!("the light is multiscale ({name})")]);
     }
     assert_eq!(say("/light classic"), ["the light is now classic"]);
-    for bad in [
-        "/light sideways",
-        "/light multiscale classic",
-        "/light multiscale 5",
-        "/light multiscale 16 8 4",
-        "/light classic 8",
+    for (bad, usage) in [
+        ("/light sideways", USAGE),
+        ("/light multiscale classic", MULTISCALE_USAGE),
+        ("/light multiscale 5", MULTISCALE_USAGE),
+        ("/light multiscale 16 8 4", MULTISCALE_USAGE),
+        ("/light classic 8", "usage: /light classic"),
     ] {
-        assert_eq!(say(bad), [USAGE], "{bad}");
+        assert_eq!(say(bad), [usage], "{bad}");
     }
 }
 

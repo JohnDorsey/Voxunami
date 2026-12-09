@@ -15,14 +15,34 @@ mod context;
 mod error;
 mod event;
 mod forms;
+mod function_powers;
+mod hole;
 mod host;
 mod order;
+mod perm_command;
+mod perm_queries;
+mod perm_words;
+mod permission;
 mod prompt;
 mod registrar;
 mod registry;
+mod rules;
+mod script_data;
+mod script_functions;
+mod script_saves;
+mod script_screens;
+mod script_sharing;
+mod scripts;
+mod shared_command;
+mod shared_functions;
+mod shared_store;
+mod shared_variables;
 mod spec;
 
-pub use command::{Argument, ArgumentKind, Arguments, CommandSpec};
+pub use command::{
+    Argument, ArgumentKind, Arguments, CommandClass, CommandId, CommandNode, CommandSpec,
+    DefaultAccess,
+};
 pub use context::{CheckedGrid, Context, Intent, MindContext};
 pub use error::RegistrationError;
 pub use event::{
@@ -30,12 +50,24 @@ pub use event::{
     PromptAnswered, ShipParked, UiResponded, Verdict,
 };
 pub use forms::{
-    FormError, FormId, MAXIMUM_FORMS_PER_PLAYER, UiAction, UiClose, UiResponse, UiShow,
+    FormError, FormId, MAXIMUM_FORMS_PER_PLAYER, MAXIMUM_OWN_SCREENS, MAXIMUM_SCREENS_OF_ONE_OTHER,
+    MAXIMUM_SCREENS_OF_OTHERS, Sender, TICKS_BETWEEN_PRESSES, UiAction, UiClose, UiResponse,
+    UiShow,
 };
+pub use hole::{HoleAnswer, HoleRequest};
 pub use host::{CASCADE_LIMIT, PluginHost};
+pub use line_language::CommandValue;
+pub use permission::{
+    Actor, Decision, ListKeeper, Ops, Roots, Rule, RuleKeeper, Rules, SETUP_CODE_WAIT_TICKS,
+};
 pub use prompt::{
     MAXIMUM_PROMPT_OPTIONS, MAXIMUM_PROMPT_TEXT, Prompt, PromptAnswer, PromptClosed, PromptError,
     PromptId,
 };
 pub use registrar::{Plugin, Registrar};
+pub use script_data::{
+    Datum, Reading, ScriptAttribute, Seen, Subject, Thing, grid_number, is_planet, is_ship,
+    planet_around, position_in_grid, velocity_in_grid,
+};
+pub use script_screens::ScreenFiles;
 pub use spec::{DeterminismClass, HandlerSpec, Phase, SaveScope, SystemSpec};

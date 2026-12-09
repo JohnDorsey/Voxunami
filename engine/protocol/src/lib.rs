@@ -49,17 +49,26 @@ pub use packs::{MAXIMUM_PACK_CHUNK, MAXIMUM_PACKS, PackListing, maximum_pack_byt
 pub use server_message::{
     EntityChange, EntityState, GeneratorAssignment, GridChange, GridContent, GridState,
     GridTerrainState, MAXIMUM_MATERIAL_SLOTS, RegistryAdditions, ServerMessage, ShownMaterial,
-    VoxelChange, Welcome, is_tick_boundary,
+    Speaker, VoxelChange, Welcome, is_tick_boundary,
 };
-pub use types::{ClientId, EntityId, PlayerKey, Tick};
+pub use types::{
+    ClientId, EntityId, MAXIMUM_NICKNAME_LENGTH, Nickname, NotAPlayerKey, PlayerKey, Tick,
+};
 
 /// The most free regions (regions of viewpoints that have no body) one interest may hold, whatever a server allows: a message with more is malformed.
 pub const MAXIMUM_FREE_REGIONS: usize = 8;
 
 /// Bumped whenever a message changes. A recording stores the version it was made with, and a program
 /// plays only recordings of its own version (nothing is kept to read older ones before a first release).
-/// (19: the byte of a material's color family means 64 families in its low 6 bits, not 256; no message changed its shape. 18: `MaterialsMet`, the visible traits of materials a client is shown away from their planet; 17: `PlanetMaterials`, the materials of a planet, told to a client whose body is near it; 16: two lines of development that had numbered their changes apart were joined, so that one program has what both had: the 12 and 13 of one, a ship told of as far and an interest that holds free regions, and the 12 to 15 of the other, `PackageReplaced`, the packs and BLAKE3 as their hash; no program speaks both of the old numbers. 11: the offset of a position in its brick is three `f64`, not `f32`; 10: the welcome has the clock of the world; 9: a brick coordinate is three wide integers, up to 128 bits each; 8, Phase 39c: a ship may have terrain, which `GridsSpawned` says; 7: a pose has four `f64`.)
-pub const PROTOCOL_VERSION: u32 = 19;
+/// (22: a screen's look may be a name of a pack's; 21: the two lines of development were joined: the screens of 20 and the packs, materials and replaced package of 16 to 19; chat is message kind 21 from the server and 8 from a client, since both lines had taken 16 and 7. 20: the screens the server shows are `ui::Screen`s, known by version, and their buttons by what they ask for. 19: the byte of a material's color family means 64 families in its low 6 bits, not 256; no message changed its shape. 18: `MaterialsMet`, the visible traits of materials a client is shown away from their planet; 17: `PlanetMaterials`, the materials of a planet, told to a client whose body is near it; 16: two lines of development that had numbered their changes apart were joined, so that one program has what both had: the 12 and 13 of one, a ship told of as far and an interest that holds free regions, and the 12 to 15 of the other, `PackageReplaced`, the packs and BLAKE3 as their hash; no program speaks both of the old numbers. 15 to 13 of the line of 20: a command that is code may be [`MAXIMUM_SCRIPT_LENGTH`] bytes long; the hello says what the player would like to be called and the welcome what the server made of it, and chat is a message each way; an interest may hold free regions. 11: the offset of a position in its brick is three `f64`, not `f32`; 10: the welcome has the clock of the world; 9: a brick coordinate is three wide integers, up to 128 bits each; 8, Phase 39c: a ship may have terrain, which `GridsSpawned` says; 7: a pose has four `f64`.)
+pub const PROTOCOL_VERSION: u32 = 22;
 
 /// The most bytes of text a command may have; a longer one is a protocol violation.
 pub const MAXIMUM_COMMAND_LENGTH: usize = 1024;
+
+/// The longest a command that is code (it starts with `>`) may be, in bytes: a script of many lines, written in the
+/// script box, goes in one message.
+pub const MAXIMUM_SCRIPT_LENGTH: usize = 8 * 1024;
+
+/// The most bytes of text a line of chat may have; a longer one is a protocol violation.
+pub const MAXIMUM_CHAT_LENGTH: usize = 1024;

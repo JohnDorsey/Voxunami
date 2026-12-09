@@ -111,7 +111,7 @@ impl Rig {
             inner: client_end,
             noted: Arc::clone(&noted),
         };
-        let handshake = Handshake::start(connection, game_id(), &identity).unwrap();
+        let handshake = Handshake::start(connection, game_id(), &identity, "player").unwrap();
         server.receive().unwrap().expect("the hello");
         server
             .send(
@@ -119,6 +119,7 @@ impl Rig {
                     protocol_version: PROTOCOL_VERSION,
                     game: game_id(),
                     client: ClientId::new(7),
+                    nickname: protocol::Nickname::parse("player").unwrap(),
                     ticks_per_second: 20,
                     tick: Tick::new(4),
                     world_clock: 1_004,

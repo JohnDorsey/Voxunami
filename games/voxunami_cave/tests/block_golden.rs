@@ -123,7 +123,9 @@ fn what_the_block_table_says_of_each_cave_block_is_pinned() {
 /// three games was the old one again.
 /// Bounce (2026-12-06): the engine declares `engine:restitution`, so the package is 153 bytes longer, 25,079 to 25,232, and so is the stream of `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declaration alone taken out, every pin of the three games was the old one again.
 /// Moved on 2026-12-08 from (25232, 13_017_392_144_522_962_934) by the declaration of `engine:strength`, which every game's package carries, and by the strengths given to base blocks and the dev blocks for ships. Control, run: with the declaration and the strengths taken out, the old value came back.
-const PINNED_PACKAGE: (usize, u64) = (25609, 15_206_498_919_695_540_547);
+/// Screen files in the package (2026-12-08): Cave's two screens and its looks are 1,103 bytes, predicted from the files before the run: the package is 25,232 to 26,335. The saved world's hash did not move.
+/// Languages in the package (2026-12-08): the count of them is one byte more (none yet).
+const PINNED_PACKAGE: (usize, u64) = (26713, 539_683_169_287_854_359);
 
 /// What moved on 2026-11-09 (the dev ball joint, `docs/decisions/joints-and-cars.md`, step 2), and what did not. Every line has `joint none` or `joint PositiveY` after the docking face (the
 /// word `joint` is new, so every line is longer), and the new block is line 13. **Behaviour digests and face numbers moved for the old blocks, and the control says why:** with the new block

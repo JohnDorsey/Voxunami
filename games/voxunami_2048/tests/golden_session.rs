@@ -151,6 +151,7 @@ fn session(name: &str, arrangement: usize) -> (u64, usize, u64) {
     let mut player = Session::<_, Game2048>::connect(
         recorded,
         &Identity::from_secret([1; 32]),
+        "player",
         Mode::Playing,
         VIEW_RADIUS,
         start,
@@ -311,9 +312,14 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// changed). With the version put back to 11 the old hash, 3_770_636_189_421_880_079, came back.
 /// Free regions in an interest (2026-11-23; protocol 13): the stream is 1 byte longer (58,968 to 58,969: the count of free regions in each of its 1 `InterestChanged`), its hash moved to 13_621_063_276_189_007_546 for that and for the
 /// version in the welcome, and the saved world's did not. Checked by taking the stream apart: with the count taken out of those frames and the welcome's version put back to 12, the old hash, 1_716_639_404_753_635_118, and the old length came back.
+/// Chat and nicknames (2026-11-24; protocol 14): the welcome says what the server made of the player's name ("player": a length byte and six letters), 7 bytes more (58_969 to 58_976, predicted), and says version 14, so the stream's hash moved to 4_973_066_925_433_376_532; the saved world's did not. Checked by taking the stream apart (`docs/history/spikes/scripting/take_apart_recording.py`: the welcome with its version put back to 13 and its nickname taken out, the records' lengths and checksums made again): the old length and the old hash, 13_621_063_276_189_007_546, came back.
 /// The declaration of `engine:hinge_face` (the dev hinge joint, 2026-11-25): the welcome carries the package, which is 210 bytes longer (`block_golden.rs`), so the stream is 210 longer, 58,969 to 59,179 (predicted as the
 /// package's growth before the run, and seen); the saved world's hash did not move. Windows only.
 /// `engine:joint_line_face` (2026-11-25): the package in the welcome is 24 bytes longer, so is the stream; the saved world did not move. Windows only.
+// Both together (the merge of 2026-11-29, chat from this branch and the joints from main): the lengths add, main's plus chat's 7 = 59_210; the hash is measured.
+// Protocol 15 (2026-12-07, code may be 8,192 bytes): the welcome says version 15, so the stream's hash moved; its length and the saved world's hash did not. **Control, run:** with the version set back to 14, this test passed with the old numbers. Windows only.
+// Protocol 20 (2026-12-08, screens): the welcome says version 20, so the stream's hash moved to 813_684_368_443_622_258; its length and the saved world's hash did not. **Control, run:** with the version set back to 15, this test passed with the old numbers. Windows only.
+// The same days on the graphics branch:
 // A replaced package (2026-11-16; protocol 12): the stream hash changed once, for the protocol version in the welcome (12, was 11); the length and the saved world did not,
 // and with the version put back to 11 the old hash, 1_716_639_404_753_635_118, came back.
 // Packs a client keeps as files (2026-11-22; protocol 13): the stream hash changed once, for the protocol version in the welcome (13, was 12); the length and the saved world did not,
@@ -332,8 +338,15 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 /// Moved on 2026-12-04 by the declaration of `engine:friction` in the package: 114 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
 /// Moved again on 2026-12-06 by the declaration of `engine:restitution`: 153 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
 // 2026-12-08: the declaration of `engine:strength` makes the package the welcome carries 177 bytes longer, and the stream with it (hash 7_198_666_790_099_649_742 before); the saved world did not move. Control, run: with the declaration taken out, the old pins passed.
+// Moved on 2026-12-04 by the declaration of `engine:friction` in the package: 114 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
+// Moved again on 2026-12-06 by the declaration of `engine:restitution`: 153 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
+// The graphics branch merged into `main` (2026-12-08; protocol 21): the length predicted before the run as what each side had added to their common base,
+// 59,210 + 59,470 - 59,203 = 59,477; the stream's hash is measured.
+// Looks by name (2026-12-08; protocol 22): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
+// Screen files in the package (2026-12-08): a game with no screens says so in 2 bytes, predicted from the files before the run: the stream is 59,477 to 59,479. The saved world's hash did not move.
+// Languages in the package (2026-12-08): the count of them is one byte more (none yet).
 const PINNED: (u64, usize, u64) = (
-    9_182_947_786_750_205_418,
-    59_647,
+    17_706_845_035_101_486_489,
+    59_657,
     15_563_235_043_056_448_435,
 );

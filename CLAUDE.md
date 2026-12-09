@@ -45,5 +45,6 @@ Run a game: `cargo run --release -p launcher -- cave` (`--help` lists options; `
   `PROPTEST_DISABLE_FAILURE_PERSISTENCE=1`; `proptest-regressions/` files are only for real failures.
 - Checks: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`.
   CI (`.github/workflows/ci.yml`) also runs `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS="-D warnings"`, so a documentation link to a private or missing item fails it.
+- On the development machine `python tools/test_gate.py` runs the same tests several test programs at a time (11 minutes where `cargo test --workspace` takes 24 to 42, `docs/test-suite.md`); CI keeps `cargo test --workspace`.
 - A test that fails once and passes on rerun is not nothing: rerun it (alone and as the whole binary), and add it to `docs/test-flakes.md` (what failed, when, the reruns, what is believed and what was checked).
 - A test that waits for a worker thread waits for the condition, with a deadline (`tick_until` in `games/voxunami_cave/tests/common/mod.rs`), never for a fixed time.

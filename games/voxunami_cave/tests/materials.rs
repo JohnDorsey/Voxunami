@@ -257,6 +257,10 @@ fn reading_the_packs_again_leaves_the_materials_there_are() {
     let number = raw_in(&scene.rig.content, FIRST);
 
     let marble = RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -311,6 +315,7 @@ fn a_recording_of_a_discovery_replays_with_the_same_picture() {
     let mut replay = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),
@@ -342,6 +347,7 @@ fn the_host_of_a_running_server_makes_a_discovered_material() {
     let mut player = Session::<_, Cave>::connect(
         Box::new(connection) as Box<dyn Connection>,
         &Identity::from_secret([63; 32]),
+        "player",
         Mode::Playing,
         VIEW_RADIUS,
         camera_at([16.5, 110.0, 16.5], 0.0, 0.0),
@@ -457,6 +463,10 @@ fn a_reload_that_changes_how_a_block_is_drawn_makes_the_meshes_again() {
     let mut scene = Scene::new();
     let (mut player, _) = above_the_ground(&mut scene.rig, None);
     let glassy = RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -562,6 +572,7 @@ fn a_recording_across_a_discovery_replays_the_meshes_that_were_live() {
     let mut replay = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),

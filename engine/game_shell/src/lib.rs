@@ -9,11 +9,13 @@
 
 pub mod client_commands;
 pub mod client_plugin;
+mod clipboard;
 mod coarse_overrides;
 #[cfg(test)]
 mod coarse_view_tests;
 mod command_entry;
 mod definition;
+mod draw_screen;
 #[cfg(test)]
 mod engine_shader_reload_tests;
 #[cfg(test)]
@@ -31,6 +33,7 @@ mod package_data;
 mod package_reload;
 mod packs;
 pub mod paint_bridge;
+mod permission_files;
 mod planet_materials;
 #[cfg(test)]
 mod planet_view_tests;
@@ -40,6 +43,7 @@ pub mod prepare;
 pub mod reload;
 mod remote_world;
 pub mod screen;
+mod script_colors;
 pub mod serve;
 pub mod session;
 pub mod shader_pack_settings;
@@ -74,6 +78,7 @@ pub use shared_package::{ReplaceError, SharedPackage};
 pub use sun::{Sky, Sun, SunView};
 pub use winit::keyboard::KeyCode;
 
+pub use draw_screen::run_draw_screen;
 pub use pack_check::PackCheck;
 pub use packs::{content_with_packs, run_check_packs, run_pack_schemas};
 pub use shader_packs::run_check_shader_packs;

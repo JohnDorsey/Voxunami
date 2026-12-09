@@ -77,6 +77,7 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     let mut session = Session::<_, G>::connect_with_packs(
         connection,
         &identity,
+        options.nickname(),
         Mode::Playing,
         view.view_radius,
         start,
@@ -91,6 +92,7 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
     session.set_release_map_pictures(view.release_map_pictures);
+    session.use_interface_folder(view.interface_folder.clone());
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }
@@ -172,6 +174,7 @@ pub fn replay<G: GameDefinition>(options: &ReplayOptions) -> Result<(), String> 
     let mut session = Session::<_, G>::connect(
         connection,
         &crate::player_identity::for_replay(),
+        crate::player_identity::REPLAY_NICKNAME,
         Mode::Replaying,
         view.view_radius,
         start,
@@ -185,6 +188,7 @@ pub fn replay<G: GameDefinition>(options: &ReplayOptions) -> Result<(), String> 
     session.set_shadows(view.shadows);
     session.set_pixelated_shadows(view.pixelated_shadows);
     session.set_release_map_pictures(view.release_map_pictures);
+    session.use_interface_folder(view.interface_folder.clone());
     if let Some(detail) = G::grid_detail() {
         session.enable_grid_detail(detail);
     }

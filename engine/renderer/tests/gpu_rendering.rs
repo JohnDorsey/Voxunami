@@ -5,7 +5,7 @@
 //! directory to also write the rendered images there as PNG files.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use block_models::{BlockDefinition, BlockTable, Shape, ShapeBox, Transparency};
 use glam::Vec3;
@@ -102,10 +102,21 @@ impl Iterator for Contexts {
     }
 }
 
+/// The graphics contexts of the physical adapters, opened once for the whole run of this test program. Finding the adapters and opening a
+/// device on each took a second for every test, where drawing a picture takes a few milliseconds. The tests take turns (`GPU_TURN`), so
+/// no two of them use a device at the same time.
+static ADAPTERS: OnceLock<Vec<GraphicsContext>> = OnceLock::new();
+
+fn adapters() -> Vec<GraphicsContext> {
+    ADAPTERS
+        .get_or_init(GraphicsContext::all_physical_adapters)
+        .clone()
+}
+
 fn contexts() -> Contexts {
     // A test that failed while holding its turn must not stop the others.
     let turn = GPU_TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let contexts = GraphicsContext::all_physical_adapters();
+    let contexts = adapters();
     if contexts.is_empty() {
         assert!(
             std::env::var_os("VOX_REQUIRE_GPU").is_none(),
@@ -1081,7 +1092,8 @@ fn coarse_nodes_are_held_counted_culled_replaced_and_removed_like_bricks() {
 #[test]
 #[should_panic(expected = "a cube of level 0 is a brick")]
 fn a_cube_of_bricks_of_level_0_is_not_a_coarse_node() {
-    let Some(context) = GraphicsContext::all_physical_adapters().into_iter().next() else {
+    let _turn = GPU_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(context) = adapters().into_iter().next() else {
         panic!("a cube of level 0 is a brick");
     };
     let mut renderer = new_renderer(&context);

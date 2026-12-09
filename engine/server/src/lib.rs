@@ -18,6 +18,7 @@ mod grid_replication;
 mod grid_view;
 mod interest;
 mod merge;
+mod nicknames;
 mod packs;
 mod planet_materials;
 mod prefetch;

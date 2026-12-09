@@ -2,6 +2,7 @@ use std::any::{Any, TypeId};
 use std::collections::VecDeque;
 
 use entities::{ComponentBag, Entity, EntityError};
+use line_language::CommandValue;
 use namespaced_id::NamespacedId;
 use protocol::{ClientId, EntityId, Message, Tick};
 use server::{AccessError, Audience, GridView, ServerGrid, ServerWorld};
@@ -31,6 +32,17 @@ pub(crate) struct Queue {
     pub prompts: crate::prompt::Prompts,
     /// The forms that are open for players.
     pub forms: crate::forms::Forms,
+    /// What the screens scripts have up are made of.
+    /// The screens a script may show by name.
+    pub screen_files: crate::script_screens::ScreenFiles,
+    pub script_screens: crate::script_screens::ScriptScreens,
+    /// The screens that code has shown or changed and that have not been sent since: they go when the code has run, once
+    /// each, however often it changed them.
+    pub screens_to_send: std::collections::BTreeSet<(ClientId, crate::forms::FormId)>,
+    /// Who is root and who is an op.
+    pub permissions: crate::permission::Permissions,
+    /// The code players and the console run: their sessions, and the interpreter.
+    pub scripts: crate::scripts::Scripts,
 }
 
 /// What a system, handler, message handler or command handler is given: the world, and the means to
@@ -48,9 +60,42 @@ pub struct Context<'a> {
     pub(crate) client: Option<ClientId>,
     /// The system running, if one is: what it declared is checked in tests and debug builds.
     pub(crate) declared: Option<&'a SystemSpec>,
+    /// What a command handler gave back or failed with; empty for anything else.
+    pub(crate) outcome: CommandOutcome,
+}
+
+/// What a command handler says about how it went, besides what it replies.
+#[derive(Debug, Default)]
+pub(crate) struct CommandOutcome {
+    pub given: Option<CommandValue>,
+    pub failure: Option<String>,
 }
 
 impl<'a> Context<'a> {
+    /// Gives back a value from a command: what a `{/command}` hole is worth where the command was typed inside a line (see
+    /// `docs/specs/scripting-spec.md` 4.5). A command that gives nothing is worth `None`; so is one that gives more than once,
+    /// the last time counting.
+    pub fn give(&mut self, value: CommandValue) {
+        self.outcome.given = Some(value);
+    }
+
+    /// Says the command failed: the line it is in stops and the player is told `message` (with the hole it was, if it was one).
+    /// A command that only replies an error did not fail, and a line goes on after it: see [`Context::answer`].
+    pub fn fail(&mut self, message: &str) {
+        self.outcome.failure = Some(message.to_owned());
+    }
+
+    /// Answers a command with how it went: `Ok` is replied to `client` as it is, and `Err` is a failure
+    /// ([`Context::fail`]), which the host tells the player and which stops a line that has the command in a hole.
+    ///
+    /// A command fails when it did not do what was asked and what was asked is not already so.
+    pub fn answer(&mut self, client: ClientId, outcome: Result<String, String>) {
+        match outcome {
+            Ok(text) => self.reply(client, &text),
+            Err(message) => self.fail(&message),
+        }
+    }
+
     /// The tick being run.
     pub fn tick(&self) -> Tick {
         self.tick
@@ -223,56 +268,50 @@ impl<'a> Context<'a> {
         waiting
     }
 
-    /// Shows a player an interface (see [`ui::Ui`]): a panel their client draws on the screen. A modal form takes their input
-    /// and has buttons, whose presses are heard as [`crate::UiResponded`]; one that is not modal is a panel such as a bar, with
-    /// no buttons. It stays until [`Context::close_ui`], until the player dismisses a modal one, or until they leave. Fails if
-    /// the interface is beyond the limits of [`ui::Ui::check`], the player has too many open, or is not here.
+    /// Shows a player a screen (see [`ui::Screen`]): their client draws it. One with a button takes their input, and the
+    /// presses are heard as [`crate::UiResponded`]; one without is a panel such as a bar. It stays until
+    /// [`Context::close_ui`], until the player puts away one that takes input, or until they leave. Fails if the screen is
+    /// beyond its limits or asks for a value, the player has too many open, or is not here.
     pub fn show_ui(
         &mut self,
         client: ClientId,
-        ui: &ui::Ui,
+        screen: &ui::Screen,
     ) -> Result<crate::forms::FormId, crate::forms::FormError> {
-        if self.world.player_key(client).is_none() {
-            return Err(crate::forms::FormError::NotConnected);
-        }
-        let id = self.queue.forms.show(client, ui)?;
-        self.send_form(client, id, ui);
+        let key = self
+            .world
+            .player_key(client)
+            .ok_or(crate::forms::FormError::NotConnected)?;
+        let id = self.queue.forms.show(
+            (client, crate::scripts::Owner::Player(key)),
+            crate::forms::FormOwner::Game,
+            screen.clone(),
+            None,
+        )?;
+        send_screen(self.world, &self.queue.forms, client, id);
         Ok(id)
     }
 
-    /// Replaces what an open form shows, keeping its number (so the player's keyboard focus and a half-made choice are not
-    /// thrown away by a screen that changed under them). Fails if the form is not open for that player or the new
-    /// interface is not allowed.
+    /// Replaces what an open screen shows, keeping its number (so the player's keyboard focus and a half-made choice are not
+    /// thrown away by a screen that changed under them). Fails if the screen is not open for that player or the new one is
+    /// not allowed.
     pub fn update_ui(
         &mut self,
         client: ClientId,
         id: crate::forms::FormId,
-        ui: &ui::Ui,
+        screen: &ui::Screen,
     ) -> Result<(), crate::forms::FormError> {
-        self.queue.forms.update(client, id, ui)?;
-        self.send_form(client, id, ui);
+        self.queue.forms.update(client, id, screen.clone(), None)?;
+        send_screen(self.world, &self.queue.forms, client, id);
         Ok(())
     }
 
-    /// Takes a form off a player's screen. Returns whether it was open.
+    /// Takes a screen off a player's window. Returns whether it was open.
     pub fn close_ui(&mut self, client: ClientId, id: crate::forms::FormId) -> bool {
         let open = self.queue.forms.close(client, id);
         if open {
-            self.world.send(
-                Audience::Client(client),
-                crate::forms::UiClose::kind(),
-                crate::forms::UiClose(id).encode(),
-            );
+            send_screen_closed(self.world, client, id);
         }
         open
-    }
-
-    fn send_form(&mut self, client: ClientId, id: crate::forms::FormId, ui: &ui::Ui) {
-        self.world.send(
-            Audience::Client(client),
-            crate::forms::UiShow::kind(),
-            crate::forms::UiShow { id, ui: ui.clone() }.encode(),
-        );
     }
 
     /// Sends an event. It is delivered when the current system or handler returns, after the events
@@ -306,6 +345,7 @@ impl<'a> Context<'a> {
                 tick: self.tick,
                 client: self.client,
                 declared: None,
+                outcome: CommandOutcome::default(),
             };
             if let Verdict::Refuse(reason) = run(event as &dyn Any, &mut inner) {
                 return Verdict::Refuse(reason);
@@ -448,4 +488,40 @@ impl MindContext<'_> {
             payload,
         });
     }
+}
+
+/// Tells a client of a screen as it now is.
+pub(crate) fn send_screen(
+    world: &mut ServerWorld,
+    forms: &crate::forms::Forms,
+    client: ClientId,
+    id: crate::forms::FormId,
+) {
+    let Some(open) = forms.get(client, id) else {
+        return;
+    };
+    let show = crate::forms::UiShow {
+        id,
+        version: open.version,
+        screen: open.screen.clone(),
+        from: open.from.clone(),
+    };
+    world.send(
+        Audience::Client(client),
+        crate::forms::UiShow::kind(),
+        show.encode(),
+    );
+}
+
+/// Tells a client that a screen is over.
+pub(crate) fn send_screen_closed(
+    world: &mut ServerWorld,
+    client: ClientId,
+    id: crate::forms::FormId,
+) {
+    world.send(
+        Audience::Client(client),
+        crate::forms::UiClose::kind(),
+        crate::forms::UiClose(id).encode(),
+    );
 }

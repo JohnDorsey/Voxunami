@@ -282,3 +282,255 @@ fn in_survival_the_hotbar_counts_what_the_player_has_and_the_inventory_panel_lis
     player.key_pressed(KeyCode::KeyE);
     assert_eq!(overlays(&mut player).len(), 1);
 }
+
+/// A panel as Cave's screens draw one: the border and the title colour are those of every panel.
+fn cave_panel(
+    title: Option<&str>,
+    color: [u8; 3],
+    direction: Direction,
+    children: Vec<Node>,
+) -> Panel {
+    Panel {
+        title: title.map(str::to_owned),
+        color: Color(color),
+        title_color: Color::WHITE,
+        border: Color::BORDER,
+        direction,
+        children,
+    }
+}
+
+/// Everything of both screens, to the colour: what the files that describe them must come to.
+#[test]
+fn the_hotbar_and_the_inventory_are_drawn_exactly_so() {
+    let mut rig = Rig::new();
+    let (mut player, _) = hovering(&mut rig);
+    tick(&mut rig, &mut player, 2);
+    let package = voxunami_cave::content::CaveContent::new().package_data();
+    let color_of = |block: &str| {
+        let wanted: namespaced_id::NamespacedId = block.parse().unwrap();
+        let definition = package
+            .blocks
+            .iter()
+            .find(|(identifier, _)| *identifier == wanted)
+            .and_then(|(_, definition)| definition.as_ref())
+            .expect("the package has the block");
+        byte_color(definition.color)
+    };
+    let placeable = package.blocks_with(&voxunami_cave::items::PLACEABLE);
+    let hotbar = |count: &dyn Fn(usize) -> Option<u32>| Ui {
+        modal: false,
+        anchor: Anchor::Bottom,
+        root: cave_panel(
+            None,
+            [15, 15, 20],
+            Direction::Row,
+            placeable
+                .iter()
+                .enumerate()
+                .map(|(index, block)| Node::Swatch {
+                    color: color_of(block.as_str()),
+                    count: count(index),
+                    selected: index == 0,
+                })
+                .collect(),
+        ),
+    };
+    let inventory = |rows: Vec<Node>| Ui {
+        modal: false,
+        anchor: Anchor::Right,
+        root: cave_panel(Some("Inventory"), [15, 15, 20], Direction::Column, rows),
+    };
+    let on_screen = |player: &mut Player| -> Vec<Ui> {
+        overlays(player).into_iter().map(|(_, ui)| ui).collect()
+    };
+    assert_eq!(on_screen(&mut player), [hotbar(&|_| None)]);
+
+    player.send_command("/gamemode survival");
+    tick(&mut rig, &mut player, 2);
+    player.key_pressed(KeyCode::KeyE);
+    let nothing = Node::Label {
+        text: "nothing".to_owned(),
+        color: Color([180, 180, 180]),
+    };
+    assert_eq!(
+        on_screen(&mut player),
+        [hotbar(&|_| Some(0)), inventory(vec![nothing])]
+    );
+
+    // The ground under the player is grass: breaking it puts one in the inventory.
+    player.mouse_pressed(MouseButton::Primary);
+    tick(&mut rig, &mut player, 20);
+    let grass = placeable
+        .iter()
+        .position(|block| block.as_str() == "base_blocks:grass")
+        .unwrap();
+    let row = Node::Panel(cave_panel(
+        None,
+        [25, 25, 35],
+        Direction::Row,
+        vec![
+            Node::Swatch {
+                color: color_of("base_blocks:grass"),
+                count: Some(1),
+                selected: false,
+            },
+            Node::Label {
+                text: "grass".to_owned(),
+                color: Color::WHITE,
+            },
+        ],
+    ));
+    assert_eq!(
+        on_screen(&mut player),
+        [
+            hotbar(&|index| Some(u32::from(index == grass))),
+            inventory(vec![row])
+        ]
+    );
+}
+
+/// The names of the fields of a value, and of the first item of a list.
+fn shape(data: &ui::Data) -> String {
+    match data {
+        ui::Data::Map(entries) => {
+            let fields: std::collections::BTreeMap<&str, String> = entries
+                .iter()
+                .map(|(name, value)| (name.as_str(), shape(value)))
+                .collect();
+            format!("{fields:?}")
+        }
+        ui::Data::List(items) => format!("[{}]", items.first().map_or(String::new(), shape)),
+        // (whether a count is there depends on the world's mode, and a text may be of another length)
+        _ => "a value".to_owned(),
+    }
+}
+
+/// The samples are what packs are checked against, so they must be what the window really gives.
+#[test]
+fn the_live_values_cave_declares_are_the_ones_its_window_offers_with_the_same_fields() {
+    let mut rig = Rig::new();
+    let (mut player, _) = hovering(&mut rig);
+    player.send_command("/gamemode survival");
+    tick(&mut rig, &mut player, 2);
+    player.mouse_pressed(MouseButton::Primary);
+    tick(&mut rig, &mut player, 20);
+
+    let declared = data_packs::samples(&voxunami_cave::content::live_values());
+    assert_eq!(
+        player.live_value_names(),
+        declared.keys().cloned().collect::<Vec<_>>()
+    );
+    for (name, sample) in declared {
+        let real = player.live_value(&name).expect("it was just listed");
+        // a pilot who is not seated has no lines to show the shape of
+        if name == "voxunami_cave:flight" {
+            let fields = |data: &ui::Data| match data {
+                ui::Data::Map(entries) => entries
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(fields(&real), fields(&sample), "{name}");
+        } else {
+            assert_eq!(shape(&real), shape(&sample), "{name}");
+        }
+    }
+}
+
+/// A pack that adds a line to the inventory and says it all in German.
+fn german() -> game_shell::RawPack {
+    let file = |name: &str, text: &str| game_shell::RawFile {
+        name: name.to_owned(),
+        text: text.to_owned(),
+    };
+    game_shell::RawPack {
+        folder: "german".to_owned(),
+        manifest: r#"{"id": "german", "depends_on": ["voxunami_cave", "base_blocks"]}"#.to_owned(),
+        blocks: Vec::new(),
+        patches: Vec::new(),
+        bodies: Vec::new(),
+        textures: Vec::new(),
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: vec![file(
+            "players",
+            r#"{"to": "voxunami_cave:inventory", "children": [{"type": "label", "text": {"value": "engine:players"}}]}"#,
+        )],
+        languages: vec![file(
+            "de",
+            r#"{"voxunami_cave:inventory": "Inventar", "voxunami_cave:nothing": "nichts", "base_blocks:grass": "Gras"}"#,
+        )],
+    }
+}
+
+#[test]
+fn a_pack_adds_to_cave_s_inventory_and_the_player_reads_it_in_their_language() {
+    let mut content = voxunami_cave::content::CaveContent::new();
+    content.apply_packs(&[german()]).unwrap();
+    let world = content.new_overworld_world(common::SEED);
+    let plugins = voxunami_cave::plugins::cave_plugins(&content);
+    let mut rig = Rig::with_plugins(content, world, plugins);
+    let (mut player, _) = hovering(&mut rig);
+    player.send_command("/gamemode survival");
+    tick(&mut rig, &mut player, 2);
+    player.key_pressed(KeyCode::KeyE);
+
+    let inventory = |player: &mut Player| {
+        let panels = overlays(player);
+        let root = panels[1].1.root.clone();
+        let words: Vec<String> = root
+            .children
+            .iter()
+            .flat_map(|node| match node {
+                Node::Label { text, .. } => vec![text.clone()],
+                Node::Panel(row) => row
+                    .children
+                    .iter()
+                    .filter_map(|node| match node {
+                        Node::Label { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        (root.title.unwrap_or_default(), words)
+    };
+    assert_eq!(
+        inventory(&mut player),
+        (
+            "Inventory".to_owned(),
+            vec!["nothing".to_owned(), "1".to_owned()]
+        )
+    );
+
+    assert_eq!(
+        player.client_command(".language de").as_deref(),
+        Some("screens are in de")
+    );
+    assert_eq!(
+        inventory(&mut player),
+        (
+            "Inventar".to_owned(),
+            vec!["nichts".to_owned(), "1".to_owned()]
+        )
+    );
+    player.mouse_pressed(MouseButton::Primary);
+    tick(&mut rig, &mut player, 20);
+    assert_eq!(
+        inventory(&mut player),
+        (
+            "Inventar".to_owned(),
+            vec!["Gras".to_owned(), "1".to_owned()]
+        )
+    );
+
+    assert_eq!(
+        player.client_command(".language").as_deref(),
+        Some("screens are in de; this world has de")
+    );
+    player.client_command(".language off");
+    assert_eq!(inventory(&mut player).1[0], "grass");
+}

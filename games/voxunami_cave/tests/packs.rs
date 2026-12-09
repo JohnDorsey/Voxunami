@@ -36,6 +36,10 @@ const MARBLE: [f32; 3] = [0.9, 0.9, 0.95];
 /// A pack that adds a plain block and a glowing one, and makes lamps brighter.
 fn the_pack() -> Vec<RawPack> {
     vec![RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -89,6 +93,10 @@ fn a_pack_may_repaint_a_picture_of_the_game_and_the_colours_that_follow_it_follo
         blocks: vec![file("slab", r#"{ "texture": "base_blocks:stone" }"#)],
         patches: Vec::new(),
         bodies: Vec::new(),
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: vec![RawTexture {
             name: "base_blocks/stone".to_owned(),
             bytes: picture_of([255, 255, 255, 255]),
@@ -230,6 +238,7 @@ fn a_recording_of_a_session_with_a_pack_shows_the_packs_blocks_with_no_pack_inst
     let mut replay = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),
@@ -285,6 +294,10 @@ fn a_world_saved_with_a_packs_block_loads_without_the_pack_and_saves_back_the_sa
 /// A pack whose block says it can be placed, which gives it an item and a place among the number keys.
 fn the_placeable_pack() -> Vec<RawPack> {
     vec![RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
         textures: Vec::new(),
         folder: "my_pack".to_owned(),
         manifest: r#"{ "id": "my_pack", "depends_on": ["base_blocks"] }"#.to_owned(),
@@ -501,6 +514,7 @@ fn join_keeping_packs(
     Session::<_, Cave>::connect_with_packs(
         connection,
         &Identity::from_secret([9; 32]),
+        "player",
         game_shell::session::Mode::Playing,
         VIEW_RADIUS,
         camera_at([0.0, 40.0, 0.0], 0.0, 0.0),
@@ -577,6 +591,7 @@ fn a_server_made_from_a_folder_of_packs_sends_the_ones_that_clients_keep_and_a_r
         let mut replay = Session::<_, Cave>::connect(
             connection,
             &Identity::generate(),
+            "player",
             game_shell::session::Mode::Replaying,
             VIEW_RADIUS,
             camera_at([0.0; 3], 0.0, 0.0),
@@ -625,6 +640,7 @@ fn replayed(path: &std::path::Path) -> common::Player {
     let mut replay = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         game_shell::session::Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),

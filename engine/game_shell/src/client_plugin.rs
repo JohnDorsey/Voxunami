@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 
 use block_models::BlockTable;
 use client::{ClientEntities, ClientEntity};
+use line_language::{Call, CommandValue, Failure, Runner, Sigil, Step, WindowLine};
 use namespaced_id::NamespacedId;
 use player_presence::PlayerState;
 use plugin_host::{Arguments, CommandSpec, Prompt};
-use protocol::{ClientId, Message, Tick, check_message};
+use protocol::{ClientId, Message, PlayerKey, Tick, check_message};
 use renderer::Camera;
 use winit::keyboard::KeyCode;
 use world_view::{RayHit, ViewChannels};
@@ -119,6 +120,8 @@ pub(crate) struct SessionView<'a> {
     pub block_table: &'a BlockTable,
     /// What the server said the world looks like (the table above is made from it).
     pub package: &'a PackageData,
+    /// The screens and looks the package has.
+    pub interface: &'a ui::Interface,
     pub players: &'a BTreeMap<ClientId, PlayerState>,
     /// Every entity the client has been told of.
     pub entities: &'a ClientEntities,
@@ -131,6 +134,8 @@ pub(crate) struct SessionView<'a> {
     pub tick: Tick,
     pub mode: Mode,
     pub own_client: ClientId,
+    /// The player's public key: who they are to a server. A recording being watched has none of its own.
+    pub own_key: PlayerKey,
 }
 
 impl std::fmt::Debug for ClientContext<'_> {
@@ -194,6 +199,32 @@ impl<'a> ClientContext<'a> {
         self.view.block_table
     }
 
+    /// The file of a screen a player can open, by name.
+    pub(crate) fn openable_screen(&self, name: &NamespacedId) -> Option<ui::ScreenFile> {
+        self.view
+            .interface
+            .screens
+            .get(name)
+            .filter(|file| !file.shown_always && file.is_for_a_window())
+            .cloned()
+    }
+
+    /// The screens of the world's that a player can open.
+    pub fn openable_screens(&self) -> Vec<NamespacedId> {
+        self.view
+            .interface
+            .screens
+            .iter()
+            .filter(|(_, file)| !file.shown_always && file.is_for_a_window())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The languages the world's packs have words for.
+    pub fn languages(&self) -> Vec<String> {
+        self.view.interface.languages.keys().cloned().collect()
+    }
+
     /// The server's definition of a block, if it has one: what colour it is and so on. A block of a data pack the client has never
     /// heard of is here, as is any block of the game.
     pub fn block_definition(&self, block: &NamespacedId) -> Option<&block_models::BlockDefinition> {
@@ -238,6 +269,11 @@ impl<'a> ClientContext<'a> {
         self.view.own_client
     }
 
+    /// The player's public key, if they are playing: who they are to a server, which they may be asked for.
+    pub fn own_key(&self) -> Option<PlayerKey> {
+        (self.view.mode == Mode::Playing).then_some(self.view.own_key)
+    }
+
     pub fn mode(&self) -> Mode {
         self.view.mode
     }
@@ -264,6 +300,8 @@ pub enum ClientRegistrationError {
     BadMessage(String),
     #[error("the entity kind {0} is given an appearance twice")]
     DuplicateAppearance(NamespacedId),
+    #[error("the live value {0} is offered twice")]
+    DuplicateValue(NamespacedId),
 }
 
 /// How an entity is drawn until it has a model: as a box. The box is centred `centre_offset` voxels from the
@@ -283,9 +321,11 @@ type MessageHook = Box<dyn FnMut(&[u8]) -> bool + Send>;
 type ViewHook = Box<dyn FnMut(ViewChannels) -> ViewChannels + Send>;
 type HudHook = Box<dyn FnMut(&ClientContext<'_>) -> Option<String> + Send>;
 type OverlayHook = Box<dyn FnMut(&ClientContext<'_>) -> Option<ui::Ui> + Send>;
+type ValueHook = Box<dyn FnMut(&ClientContext<'_>) -> ui::Data + Send>;
 type AppearanceHook = Box<dyn Fn(&ClientEntity) -> Option<Appearance> + Send>;
 type ActionHook = Box<dyn FnMut(&mut ClientContext<'_>) + Send>;
-type CommandHook = Box<dyn FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> String + Send>;
+type CommandHook =
+    Box<dyn FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> Result<String, String> + Send>;
 
 struct KeyBinding {
     keys: Vec<KeyCode>,
@@ -312,6 +352,10 @@ pub(crate) struct ClientHost {
     views: Vec<ViewHook>,
     huds: Vec<HudHook>,
     overlays: Vec<OverlayHook>,
+    /// The live values screen files may ask for, by name.
+    values: BTreeMap<String, ValueHook>,
+    /// The screens that could not be filled, which has been said once.
+    broken_screens: std::collections::BTreeSet<NamespacedId>,
     appearances: BTreeMap<NamespacedId, AppearanceHook>,
     keys: Vec<KeyBinding>,
     mice: Vec<MouseBinding>,
@@ -409,6 +453,32 @@ impl ClientRegistrar<'_> {
         self.host.overlays.push(Box::new(run));
     }
 
+    /// A live value that screen files may ask for by this name (`voxunami_cave:carried`), as plain data. Like an
+    /// overlay it runs while a screen that asks for it is drawn, so it must be a pure function of the stream and the
+    /// plugin's own state.
+    ///
+    /// # Panics
+    /// If the name is not an identifier.
+    pub fn value(
+        &mut self,
+        name: &str,
+        run: impl FnMut(&ClientContext<'_>) -> ui::Data + Send + 'static,
+    ) {
+        let id: NamespacedId = name
+            .parse()
+            .unwrap_or_else(|error| panic!("the value name {name:?} is not valid: {error}"));
+        if self
+            .host
+            .values
+            .insert(id.as_str().to_owned(), Box::new(run))
+            .is_some()
+        {
+            self.host
+                .errors
+                .push(ClientRegistrationError::DuplicateValue(id));
+        }
+    }
+
     /// An action that is by default on a key. Any number of actions may be on one key; they all run, in
     /// order of plugin identifier and then registration. Runs while playing only.
     pub fn key(
@@ -451,11 +521,14 @@ impl ClientRegistrar<'_> {
     }
 
     /// A command the player types with a period (`.ambient`). The host checks the call against the spec,
-    /// which should have been made `with_prefix('.')`; the handler answers with the line to show.
+    /// which should have been made `with_prefix('.')`; the handler answers with the line to show, as an error if it did not do
+    /// what was asked and that is not already so: a line with the command in a hole stops there.
     pub fn command(
         &mut self,
         spec: CommandSpec,
-        run: impl FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> String + Send + 'static,
+        run: impl FnMut(&mut ClientContext<'_>, &Arguments<'_>) -> Result<String, String>
+        + Send
+        + 'static,
     ) {
         let name = spec.name().to_owned();
         let entry = CommandEntry {
@@ -480,11 +553,88 @@ impl ClientRegistrar<'_> {
     }
 }
 
+/// A screen in the player's language, as far as the world's packs have words for it.
+fn translated(screen: ui::Screen, context: &ClientContext<'_>) -> ui::Screen {
+    let words = context
+        .view
+        .settings
+        .language
+        .as_ref()
+        .and_then(|language| context.view.interface.languages.get(language));
+    match words {
+        Some(words) => screen.translated(words),
+        None => screen,
+    }
+}
+
+/// How many screens that are always shown a window draws at once, the first by name: more than a window has room for.
+const MOST_SCREENS_ALWAYS_SHOWN: usize = 32;
+
+/// The live values every game has.
+fn engine_values(registrar: &mut ClientRegistrar<'_>) {
+    registrar.value("engine:position", |context| {
+        ui::Data::Text(crate::view::hexadecimal_voxel_coordinates(
+            context.camera().position,
+        ))
+    });
+    registrar.value("engine:players", |context| {
+        ui::Data::Integer(context.players().len().max(1) as i64)
+    });
+}
+
+/// Runs the commands of the window that a line reaches: the line's own, if it is one, and its `{.}` holes. A server command or
+/// code is not run here: the window cannot wait for the server's answer in the middle of a line.
+struct WindowRunner<'host, 'view> {
+    host: &'host mut ClientHost,
+    context: &'host mut ClientContext<'view>,
+}
+
+impl Runner for WindowRunner<'_, '_> {
+    fn command(&mut self, sigil: Sigil, call: &Call) -> Result<CommandValue, String> {
+        // (a command of the server in a hole of the window is asked of the server by the line, and never gets here)
+        debug_assert_eq!(sigil, Sigil::Client);
+        let name = call.name.as_str();
+        if name.is_empty() {
+            return Ok(CommandValue::Text(self.host.usages()));
+        }
+        let parsed = match self.host.commands.get(name) {
+            Some(entry) => entry.spec.parse_items(&call.items),
+            None => {
+                return Err(format!(
+                    "unknown client command .{name}; {}",
+                    self.host.usages()
+                ));
+            }
+        };
+        let arguments = parsed?;
+        if name == "help" {
+            let wanted = arguments.present(0).then(|| arguments.word(0));
+            return self.host.help(wanted).map(CommandValue::Text);
+        }
+        if name == "keys" {
+            return Ok(CommandValue::Text(self.host.bindings()));
+        }
+        let entry = self
+            .host
+            .commands
+            .get_mut(name)
+            .expect("the command was just found");
+        (entry.run)(self.context, &arguments).map(CommandValue::Text)
+    }
+
+    fn code(&mut self, _: &str) -> Result<CommandValue, String> {
+        Err(NO_CODE_YET.to_owned())
+    }
+}
+
+const NO_CODE_YET: &str = "code in a command of the window cannot be run yet: the window would have to ask the server in the middle of the line";
+
 impl ClientHost {
     /// Registers the shell's own client commands, then every plugin's, in order of plugin identifier.
     pub(crate) fn new(plugins: &[Box<dyn ClientPlugin>]) -> Result<Self, ClientRegistrationError> {
         let mut host = Self::default();
         crate::client_commands::register(&mut ClientRegistrar { host: &mut host });
+        engine_values(&mut ClientRegistrar { host: &mut host });
         let mut order: Vec<usize> = (0..plugins.len()).collect();
         order.sort_by_key(|&index| plugins[index].id());
         for index in order {
@@ -527,17 +677,90 @@ impl ClientHost {
             .fold(base, |channels, hook| hook(channels))
     }
 
-    /// The panels the plugins want on the screen, in order: those within the limits, made not modal.
+    /// The panels the plugins want on the screen, in order, then the screens of the package that are always shown, in
+    /// order of name: those within the limits, made not modal.
     pub(crate) fn overlays(&mut self, context: &ClientContext<'_>) -> Vec<ui::Ui> {
-        self.overlays
+        let mut panels: Vec<ui::Ui> = self
+            .overlays
             .iter_mut()
             .filter_map(|hook| hook(context))
+            .collect();
+        let mut values = BTreeMap::new();
+        let shown = context
+            .view
+            .interface
+            .screens
+            .iter()
+            .filter(|(_, file)| file.shown_always)
+            .take(MOST_SCREENS_ALWAYS_SHOWN);
+        for (name, file) in shown {
+            if let Some((panel, _)) = self.package_screen(name, file, context, &mut values) {
+                panels.push(panel);
+            }
+        }
+        panels
+            .into_iter()
             .map(|mut panel| {
                 panel.modal = false;
                 panel
             })
             .filter(|panel| panel.check().is_ok())
             .collect()
+    }
+
+    /// A screen of the package's filled from the live values, in the player's language, with what each of its buttons
+    /// is numbered. None if there is nothing of it to show, or it cannot be filled (which is said once).
+    pub(crate) fn package_screen(
+        &mut self,
+        name: &NamespacedId,
+        file: &ui::ScreenFile,
+        context: &ClientContext<'_>,
+        values: &mut BTreeMap<String, ui::Data>,
+    ) -> Option<(ui::Ui, BTreeMap<u32, String>)> {
+        for wanted in file.screen.wanted_values() {
+            if !values.contains_key(&wanted)
+                && let Some(hook) = self.values.get_mut(&wanted)
+            {
+                let value = hook(context);
+                values.insert(wanted, value);
+            }
+        }
+        match file.screen.filled(values) {
+            Ok(filled) if filled.is_empty() => None,
+            Ok(filled) => {
+                let mut buttons = BTreeMap::new();
+                let panel = translated(filled, context).drawn(
+                    &context.view.interface.styles,
+                    &|block| context.view.package.swatch_color(block),
+                    &mut |action| {
+                        let number = buttons.len() as u32 + 1;
+                        buttons.insert(number, action.to_owned());
+                        number
+                    },
+                );
+                Some((panel, buttons))
+            }
+            Err(error) => {
+                if self.broken_screens.insert(name.clone()) {
+                    eprintln!("the screen {name} cannot be shown: {error}");
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether the game or the window has an action on this key.
+    pub(crate) fn has_action_on(&self, key: KeyCode) -> bool {
+        self.keys.iter().any(|binding| binding.keys.contains(&key))
+    }
+
+    /// The value of a name as it is now, and the names there are.
+    pub(crate) fn value_of(&mut self, name: &str, context: &ClientContext<'_>) -> Option<ui::Data> {
+        Some(self.values.get_mut(name)?(context))
+    }
+
+    pub(crate) fn value_names(&self) -> Vec<String> {
+        self.values.keys().cloned().collect()
     }
 
     /// The HUD lines of the plugins, in order.
@@ -605,33 +828,18 @@ impl ClientHost {
         }
     }
 
-    /// Runs a typed line that starts with a period and returns what to tell the player.
-    pub(crate) fn command(&mut self, line: &str, context: &mut ClientContext<'_>) -> String {
-        let text = line.trim().trim_start_matches('.');
-        let mut words = text.split_whitespace();
-        let Some(name) = words.next() else {
-            return self.usages();
+    /// Goes on with a typed line as far as it can without the server: runs the `{.}` holes in it (and, for a line that starts
+    /// with a period, its own command), which only the window can run. See [`WindowLine`].
+    pub(crate) fn go_on(
+        &mut self,
+        line: &mut WindowLine,
+        context: &mut ClientContext<'_>,
+    ) -> Result<Step, Failure> {
+        let mut runner = WindowRunner {
+            host: self,
+            context,
         };
-        let words: Vec<&str> = words.collect();
-        let parsed = match self.commands.get(name) {
-            Some(entry) => entry.spec.parse(&words),
-            None => return format!("unknown client command .{name}; {}", self.usages()),
-        };
-        let arguments = match parsed {
-            Ok(arguments) => arguments,
-            Err(reply) => return reply,
-        };
-        if name == "help" {
-            return self.help(arguments.present(0).then(|| arguments.word(0)));
-        }
-        if name == "keys" {
-            return self.bindings();
-        }
-        let entry = self
-            .commands
-            .get_mut(name)
-            .expect("the command was just found");
-        (entry.run)(context, &arguments)
+        line.go_on(&mut runner)
     }
 
     /// `client commands: .ambient [LEVEL], .help [COMMAND]`.
@@ -645,18 +853,58 @@ impl ClientHost {
     }
 
     /// What `.help` says: every command with its summary, or the one asked about.
-    pub(crate) fn help(&self, wanted: Option<&str>) -> String {
+    pub(crate) fn help(&self, wanted: Option<&str>) -> Result<String, String> {
         let describe =
             |entry: &CommandEntry| format!("{}: {}", entry.spec.usage(), entry.spec.summary());
         match wanted {
-            None => self.usages(),
+            None => Ok(self.usages()),
             Some(name) => {
                 let name = name.trim_start_matches('.');
                 match self.commands.get(name) {
-                    Some(entry) => describe(entry),
-                    None => format!("there is no client command .{name}; {}", self.usages()),
+                    Some(entry) => Ok(describe(entry)),
+                    None => Err(format!(
+                        "there is no client command .{name}; {}",
+                        self.usages()
+                    )),
                 }
             }
+        }
+    }
+}
+
+/// What a line comes to at once, for tests of the window's commands: none of them waits for a server.
+#[cfg(test)]
+impl ClientHost {
+    /// What a line that starts with a period tells the player.
+    pub(crate) fn command(&mut self, line: &str, context: &mut ClientContext<'_>) -> String {
+        let text = line.trim().trim_start_matches('.');
+        let mut line = match WindowLine::new(Sigil::Client, text) {
+            Ok(line) => line,
+            Err(error) => return error.to_string(),
+        };
+        match self.go_on(&mut line, context) {
+            Ok(Step::Show(value)) => value.to_text(),
+            Ok(other) => panic!("a line of the window ended as {other:?}"),
+            Err(failure) => failure.to_string(),
+        }
+    }
+
+    /// What is sent for a line of the server, or what the player is told in its place.
+    pub(crate) fn line_for_the_server(
+        &mut self,
+        line: &str,
+        context: &mut ClientContext<'_>,
+    ) -> Result<String, String> {
+        let line = line.trim_start();
+        let Some(sigil) = line.chars().next().and_then(Sigil::from_character) else {
+            return Ok(line.to_owned());
+        };
+        let text = &line[sigil.character().len_utf8()..];
+        let mut line = WindowLine::new(sigil, text).map_err(|error| error.to_string())?;
+        match self.go_on(&mut line, context) {
+            Ok(Step::Send(line)) => Ok(line),
+            Ok(other) => panic!("a line of the server ended as {other:?}"),
+            Err(failure) => Err(failure.to_string()),
         }
     }
 }
@@ -782,11 +1030,13 @@ mod tests {
         let players = BTreeMap::new();
         let entities = ClientEntities::default();
         let mut settings = ClientSettings::new(0);
+        let interface = ui::Interface::default();
         let mut host = ClientHost::new(&plugins).expect("the plugins register");
         let mut context = ClientContext::new(SessionView {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts,
@@ -796,6 +1046,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         let result = with(&mut host, &mut context);
         (result, context.into_outgoing())
@@ -881,7 +1132,7 @@ mod tests {
         );
         let command = |registrar: &mut ClientRegistrar<'_>| {
             registrar.command(CommandSpec::new("go", "goes").with_prefix('.'), |_, _| {
-                String::new()
+                Ok(String::new())
             });
         };
         assert_eq!(
@@ -892,7 +1143,7 @@ mod tests {
         let ambient = |registrar: &mut ClientRegistrar<'_>| {
             registrar.command(
                 CommandSpec::new("ambient", "mine").with_prefix('.'),
-                |_, _| String::new(),
+                |_, _| Ok(String::new()),
             );
         };
         assert_eq!(
@@ -1000,6 +1251,8 @@ mod tests {
             root: ui::Panel {
                 title: None,
                 color: ui::Color::BLACK,
+                title_color: ui::Color::WHITE,
+                border: ui::Color::BORDER,
                 direction: ui::Direction::Row,
                 children: vec![ui::Node::Label {
                     text: text.to_owned(),
@@ -1051,10 +1304,12 @@ mod tests {
         let table = BlockTable::of_cubes(&[false]);
         let (players, entities) = (BTreeMap::new(), ClientEntities::default());
         let mut settings = ClientSettings::new(0);
+        let interface = ui::Interface::default();
         let context = ClientContext::new(SessionView {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts: &[],
@@ -1064,6 +1319,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         assert_eq!(
             context
@@ -1153,7 +1409,7 @@ mod tests {
                 CommandSpec::new("pick", "picks a block")
                     .with_prefix('.')
                     .argument(Argument::integer("slot")),
-                |_, arguments| format!("picked {}", arguments.integer(0)),
+                |_, arguments| Ok(format!("picked {}", arguments.integer(0))),
             );
         })];
         let (replies, _) = with_host(plugins, |host, context| {
@@ -1169,6 +1425,192 @@ mod tests {
                 "usage: .pick SLOT",
                 "picked 4"
             ]
+        );
+    }
+
+    /// Commands of the window for the tests of holes: `.name` says Alex, `.pair` says two words, `.say` joins its words with
+    /// a plus, `.pick` takes a whole number, `.mark` writes down that it ran.
+    fn plugin_with_window_commands(log: &Log) -> Vec<Box<dyn ClientPlugin>> {
+        let log = Arc::clone(log);
+        vec![plugin("test:p", move |registrar| {
+            registrar.command(
+                CommandSpec::new("name", "says a name").with_prefix('.'),
+                |_, _| Ok("Alex".to_owned()),
+            );
+            registrar.command(
+                CommandSpec::new("pair", "says two words").with_prefix('.'),
+                |_, _| Ok("1 2".to_owned()),
+            );
+            registrar.command(
+                CommandSpec::new("say", "says words")
+                    .with_prefix('.')
+                    .argument(Argument::rest("words")),
+                |_, arguments| Ok(arguments.rest(0).join("+")),
+            );
+            registrar.command(
+                CommandSpec::new("pick", "picks a slot")
+                    .with_prefix('.')
+                    .argument(Argument::integer("slot")),
+                |_, arguments| Ok(format!("picked {}", arguments.integer(0))),
+            );
+            let log = Arc::clone(&log);
+            registrar.command(
+                CommandSpec::new("mark", "writes down that it ran").with_prefix('.'),
+                move |_, _| {
+                    log.lock().unwrap().push("mark".to_owned());
+                    Ok("marked".to_owned())
+                },
+            );
+        })]
+    }
+
+    #[test]
+    fn a_command_of_the_window_may_hold_commands_of_the_window_in_holes() {
+        let log: Log = Arc::default();
+        let (replies, _) = with_host(plugin_with_window_commands(&log), |host, context| {
+            [
+                ".say hi {.name}",
+                ".say {.say {.name} {.pair}} x",
+                ".say a{.name}b {.pair}",
+                r".say \{.name\} {.name}",
+                "say {.name}",
+            ]
+            .map(|line| host.command(line, context))
+        });
+        assert_eq!(
+            replies,
+            [
+                "hi+Alex",
+                "Alex+1+2+x",
+                "aAlexb+1+2",
+                "{.name}+Alex",
+                "Alex"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hole_that_fails_in_a_window_command_is_named_and_what_ran_before_is_said() {
+        let log: Log = Arc::default();
+        let (replies, _) = with_host(plugin_with_window_commands(&log), |host, context| {
+            [
+                ".pick {.name}",
+                ".say {.mark} {.nonsense}",
+                ".say {>1+1}",
+                ".say {.name",
+                ".{.name} x",
+            ]
+            .map(|line| host.command(line, context))
+        });
+        assert_eq!(
+            replies[0],
+            "usage: .pick SLOT; SLOT must be a whole number, and hole 1 (at character 7) gave text (1 hole before it already ran and is not undone)",
+            "a command of the window gives text, which is not a whole number, and nothing is converted by guessing"
+        );
+        assert!(
+            replies[1].starts_with(
+                "hole 2 (at character 14): unknown client command .nonsense; client commands: "
+            ) && replies[1].ends_with("(1 hole before it already ran and is not undone)"),
+            "{}",
+            replies[1]
+        );
+        assert_eq!(lines(&log), ["mark"]);
+        assert_eq!(
+            replies[2],
+            format!("hole 1 (at character 6): {NO_CODE_YET}")
+        );
+        assert!(
+            replies[3].starts_with("the hole that opens at character 6 is never closed"),
+            "{}",
+            replies[3]
+        );
+        assert!(replies[4].starts_with("a hole cannot be the name of a command"));
+    }
+
+    #[test]
+    fn a_line_for_the_server_has_its_holes_of_the_window_run_and_nothing_else_changed() {
+        let log: Log = Arc::default();
+        let (lines_made, _) = with_host(plugin_with_window_commands(&log), |host, context| {
+            [
+                "/tp 1 2 3",
+                "/say {.name} {/other {.name}} \\{.name\\}",
+                "/say {.pair}",
+                "  /say {.name}",
+                ">x = {.name} + {.pair}; y = \"{.name}\"",
+                "/say {>f({.name})}",
+                "hello {.name}",
+            ]
+            .map(|line| host.line_for_the_server(line, context))
+        });
+        let made: Vec<&str> = lines_made
+            .iter()
+            .map(|made| made.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            made,
+            [
+                "/tp 1 2 3",
+                "/say Alex {/other Alex} \\{.name\\}",
+                "/say 1 2",
+                "/say Alex",
+                ">x = 'Alex' + '1 2'; y = \"{.name}\"",
+                "/say {>f('Alex')}",
+                "hello {.name}",
+            ],
+            "text goes in as text, code gets literals, what is not a window hole is as it was typed, and chat is not read at all"
+        );
+    }
+
+    #[test]
+    fn a_line_for_the_server_that_cannot_be_made_ready_says_why_and_a_result_that_is_a_brace_is_escaped()
+     {
+        let log: Log = Arc::default();
+        let plugins = {
+            let mut plugins = plugin_with_window_commands(&log);
+            plugins.push(plugin("test:q", |registrar| {
+                registrar.command(
+                    CommandSpec::new("braces", "says braces").with_prefix('.'),
+                    |_, _| Ok("{/x} \\ }".to_owned()),
+                );
+                registrar.command(
+                    CommandSpec::new("long", "says a lot").with_prefix('.'),
+                    |_, _| Ok("a".repeat(1000)),
+                );
+            }));
+            plugins
+        };
+        let (made, _) = with_host(plugins, |host, context| {
+            (
+                host.line_for_the_server("/say {.braces}", context),
+                host.line_for_the_server("/say {.nope}", context),
+                host.line_for_the_server("/say {.long} {.long}", context),
+                host.line_for_the_server("/say {.name", context),
+                host.line_for_the_server(&format!("/say {}", "a".repeat(1010)), context),
+                host.line_for_the_server(&format!("/{}{{.long}}", "a".repeat(23)), context),
+                host.line_for_the_server(&format!("/{}{{.long}}", "a".repeat(24)), context),
+            )
+        });
+        assert_eq!(made.0.unwrap(), r"/say \{/x\} \\ \}");
+        assert!(
+            made.1
+                .unwrap_err()
+                .starts_with("hole 1 (at character 6): unknown client command .nope")
+        );
+        assert!(made.2.unwrap_err().contains("longer than 1024"));
+        assert!(made.3.unwrap_err().contains("never closed"));
+        assert_eq!(
+            made.4.unwrap().len(),
+            1015,
+            "a line with no hole is not touched"
+        );
+        assert_eq!(
+            made.5.unwrap().len(),
+            1024,
+            "the longest line there may be is allowed"
+        );
+        assert!(
+            made.6.unwrap_err().contains("1025 bytes"),
+            "and one byte more is not"
         );
     }
 
@@ -1266,10 +1708,12 @@ mod tests {
         let table = BlockTable::of_cubes(&[false]);
         let (players, entities) = (BTreeMap::new(), ClientEntities::default());
         let mut settings = ClientSettings::new(0);
+        let interface = ui::Interface::default();
         let context = ClientContext::new(SessionView {
             camera: &camera,
             block_table: &table,
             package: &package,
+            interface: &interface,
             players: &players,
             entities: &entities,
             prompts: &[],
@@ -1279,6 +1723,7 @@ mod tests {
             tick: Tick::ZERO,
             mode: Mode::Playing,
             own_client: ClientId::new(1),
+            own_key: PlayerKey::new([1; 32]),
         });
         assert_eq!(context.blocks_with(&FLAG), [id("a:one"), id("b:four")]);
     }

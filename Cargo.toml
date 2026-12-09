@@ -23,6 +23,7 @@ grid_bodies = { path = "engine/grid_bodies" }
 grid_lifecycle = { path = "engine/grid_lifecycle" }
 identity = { path = "engine/identity" }
 lattice = { path = "engine/lattice" }
+line_language = { path = "engine/line_language" }
 namespaced_id = { path = "engine/namespaced_id" }
 pack_archive = { path = "engine/pack_archive" }
 physics = { path = "engine/physics" }
@@ -32,6 +33,7 @@ protocol = { path = "engine/protocol" }
 region_octree = { path = "engine/region_octree" }
 replay = { path = "engine/replay" }
 renderer = { path = "engine/renderer" }
+script_host = { path = "engine/script_host" }
 secret_derivation = { path = "engine/secret_derivation" }
 server = { path = "engine/server" }
 terrain = { path = "engine/terrain" }

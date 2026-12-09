@@ -165,7 +165,7 @@ fn problems_in_a_zip_are_told_as_they_are_for_a_folder() {
     let errors = read_directory(scratch.path()).unwrap_err();
     assert_eq!(
         errors.to_string(),
-        "mine/recipes: nothing reads this folder; a pack's folders are \"blocks\", \"patches\", \"bodies\" and \"textures\""
+        "mine/recipes: nothing reads this folder; a pack's folders are \"blocks\", \"patches\", \"bodies\", \"textures\", \"screens\", \"styles\", \"screen_additions\" and \"languages\""
     );
 }
 

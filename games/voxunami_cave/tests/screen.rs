@@ -15,11 +15,12 @@ use game_shell::session::{Mode, Session};
 use game_shell::view::{camera_at, configure_renderer, show_screen};
 use namespaced_id::NamespacedId;
 use plugin_host::{
-    CommandSpec, FormId, HandlerSpec, Plugin, PromptAnswered, Registrar, UiAction, UiResponded,
+    CommandClass, CommandSpec, FormId, HandlerSpec, Plugin, PromptAnswered, Registrar, UiAction,
+    UiResponded,
 };
 use renderer::{GraphicsContext, VoxelRenderer};
 use transport::Connection;
-use ui::{Anchor, Color, Direction, Node, Panel, Ui};
+use ui::{PartKind, Section, Text};
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
 use voxunami_cave::plugins::cave_plugins;
@@ -39,25 +40,21 @@ fn contexts() -> Vec<GraphicsContext> {
     contexts
 }
 
-fn menu() -> Ui {
-    Ui {
-        modal: true,
-        anchor: Anchor::Center,
-        root: Panel {
-            title: Some("Board the ship?".to_owned()),
-            color: Color([20, 20, 40]),
-            direction: Direction::Column,
-            children: vec![
-                Node::Button {
-                    id: 1,
-                    text: "Yes".to_owned(),
-                },
-                Node::Button {
-                    id: 2,
-                    text: "No".to_owned(),
-                },
-            ],
+fn menu() -> ui::Screen {
+    let button = |action: &str, text: &str| {
+        PartKind::Button {
+            text: Text::plain(text),
+            action: action.to_owned(),
+        }
+        .into()
+    };
+    ui::Screen {
+        root: Section {
+            title: Some(Text::plain("Board the ship?")),
+            children: vec![button("yes", "Yes"), button("no", "No")],
+            ..Section::default()
         },
+        ..ui::Screen::default()
     }
 }
 
@@ -80,26 +77,29 @@ impl Plugin for Shower {
     fn register(&self, registrar: &mut Registrar<'_>) {
         let last = Arc::clone(&self.last);
         registrar.command(
-            CommandSpec::new("menu", "shows"),
+            CommandSpec::new("menu", "shows").class(CommandClass::Change),
             move |context, client, _| {
                 *last.lock().unwrap() = context.show_ui(client, &menu()).ok();
             },
         );
         let last = Arc::clone(&self.last);
         registrar.command(
-            CommandSpec::new("shut", "closes"),
+            CommandSpec::new("shut", "closes").class(CommandClass::Change),
             move |context, client, _| {
                 if let Some(id) = last.lock().unwrap().take() {
                     context.close_ui(client, id);
                 }
             },
         );
-        registrar.command(CommandSpec::new("ask", "asks"), |context, client, _| {
-            let _ = context.prompt(client, "Delete the level?", &["Keep it", "Delete it"]);
-        });
+        registrar.command(
+            CommandSpec::new("ask", "asks").class(CommandClass::Change),
+            |context, client, _| {
+                let _ = context.prompt(client, "Delete the level?", &["Keep it", "Delete it"]);
+            },
+        );
         let heard = Arc::clone(&self.heard);
         registrar.on::<UiResponded>(HandlerSpec::new("test:hear_forms"), move |event, _| {
-            heard.lock().unwrap().push(*event)
+            heard.lock().unwrap().push(event.clone())
         });
         let answers = Arc::clone(&self.answers);
         registrar.on::<PromptAnswered>(HandlerSpec::new("test:hear_answers"), move |event, _| {
@@ -140,14 +140,9 @@ fn tick(rig: &mut Rig, player: &mut Player, count: usize) {
 
 /// The screen of a session without the panels of Cave's own client plugins (the hotbar is always up, and these tests are about what the
 /// server shows).
-fn without_overlays(screen: Screen) -> Screen {
-    let (sources, uis): (Vec<Source>, Vec<Ui>) = screen
-        .sources
-        .into_iter()
-        .zip(screen.uis)
-        .filter(|(source, _)| !matches!(source, Source::Overlay(_)))
-        .unzip();
-    Screen { uis, sources }
+fn without_overlays(mut screen: Screen) -> Screen {
+    screen.retain(|source| !matches!(source, Source::Overlay(_)));
+    screen
 }
 
 fn screen_of<C: Connection>(session: &mut Session<C, Cave>) -> Screen {
@@ -247,8 +242,14 @@ fn a_click_on_a_button_and_a_key_reach_the_plugin_and_a_form_the_server_closes_i
     let mut focus = None;
     player.apply_screen_action(screen.key(&mut focus, ScreenKey::Number(1)).unwrap());
     tick(&mut rig, &mut player, 2);
-    let heard_now: Vec<UiAction> = heard.lock().unwrap().iter().map(|r| r.action).collect();
-    assert_eq!(heard_now, [UiAction::Pressed(2), UiAction::Pressed(1)]);
+    let heard_now: Vec<UiAction> = heard
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.action.clone())
+        .collect();
+    let pressed = |action: &str| UiAction::Pressed(action.to_owned());
+    assert_eq!(heard_now, [pressed("no"), pressed("yes")]);
 
     player.apply_screen_action(screen.key(&mut focus, ScreenKey::Dismiss).unwrap());
     tick(&mut rig, &mut player, 2);
@@ -347,6 +348,7 @@ fn a_replay_draws_the_form_exactly_as_it_was_drawn_live_and_stops_when_it_was_cl
     let mut replay = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),
@@ -437,7 +439,7 @@ fn a_screen_with_everything_on_it_is_drawn_where_the_layout_says_and_can_be_look
                 "placing stone (whole)".to_owned(),
             ],
             typing: Some("> /gamemode survival_".to_owned()),
-            reply: Some("this world is now in survival mode".to_owned()),
+            messages: vec!["this world is now in survival mode".to_owned()],
         };
         let screen = without_overlays(player.screen(&text));
         assert_eq!(screen.sources.len(), 5, "{:?}", screen.sources);

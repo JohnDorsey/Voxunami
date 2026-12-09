@@ -22,6 +22,9 @@ use crate::order::{Node, order, reachable};
 use crate::registry::{
     CommandEntry, HandlerEntry, HandlerKind, MessageEntry, Registry, Runner, SaveEntry, SystemEntry,
 };
+use crate::script_data::{
+    Datum, Reader, Reading, ScriptAttribute, Subject, Thing, engine_attributes,
+};
 use crate::spec::{HandlerSpec, Phase, SaveScope, SystemSpec};
 
 /// A unit of a game's server: what it adds to the rules, and nothing it should not touch. In-tree
@@ -63,6 +66,7 @@ pub(crate) struct Builder {
     handlers: Vec<PendingHandler>,
     messages: BTreeMap<NamespacedId, MessageEntry>,
     commands: BTreeMap<String, CommandEntry>,
+    script_attributes: BTreeMap<(Subject, &'static str), (ScriptAttribute, Reader)>,
     catalog: EntityCatalog,
     saves: Vec<SaveEntry>,
     far_file_savers: Vec<crate::registry::FarFileSaver>,
@@ -72,6 +76,48 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
+    /// Declares what the engine shows scripts itself, before any plugin declares its own.
+    pub(crate) fn define_engine_script_attributes(&mut self) {
+        for (attribute, read) in engine_attributes() {
+            self.declare_script_attribute(attribute, read);
+        }
+    }
+
+    fn declare_script_attribute(&mut self, attribute: ScriptAttribute, read: Reader) {
+        let name = attribute.name;
+        let clean = name.starts_with(|first: char| first.is_ascii_lowercase())
+            && name.chars().all(|character| {
+                character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+            });
+        if !clean {
+            self.errors
+                .push(RegistrationError::BadScriptAttributeName(name.to_owned()));
+            return;
+        }
+        // (`server`'s collections are the host's own, and are no attributes to declare)
+        if attribute.subject == Subject::Server
+            && ["players", "ships", "planets", "levels"].contains(&name)
+        {
+            self.errors
+                .push(RegistrationError::DuplicateScriptAttribute {
+                    subject: attribute.subject.noun(),
+                    name: name.to_owned(),
+                });
+            return;
+        }
+        match self.script_attributes.entry((attribute.subject, name)) {
+            Entry::Occupied(_) => self
+                .errors
+                .push(RegistrationError::DuplicateScriptAttribute {
+                    subject: attribute.subject.noun(),
+                    name: name.to_owned(),
+                }),
+            Entry::Vacant(place) => {
+                place.insert((attribute, read));
+            }
+        }
+    }
+
     pub(crate) fn define_engine_events(&mut self) {
         self.events
             .insert(TypeId::of::<ChannelsChanged>(), ChannelsChanged::id());
@@ -124,6 +170,19 @@ impl<'a> Registrar<'a> {
     /// The plugin being registered.
     pub fn plugin_id(&self) -> &NamespacedId {
         &self.plugin
+    }
+
+    /// Declares something scripts can read of a thing (see [`ScriptAttribute`]), and how it is read: `read` is given who is
+    /// reading and which thing, which is of the attribute's kind and was there when the script asked; its error is why it
+    /// cannot be read now, which the script gets as a `LookupError`. Who may read it is the host's to check. Reading must
+    /// change nothing.
+    pub fn script_attribute(
+        &mut self,
+        attribute: ScriptAttribute,
+        read: impl Fn(&Reading<'_>, Thing) -> Result<Datum, String> + Send + Sync + 'static,
+    ) {
+        self.builder
+            .declare_script_attribute(attribute, Box::new(read));
     }
 
     /// The world the server starts from.
@@ -305,15 +364,35 @@ impl<'a> Registrar<'a> {
         spec: CommandSpec,
         run: impl FnMut(&mut Context<'_>, ClientId, &Arguments<'_>) + Send + 'static,
     ) {
-        if spec.name == crate::host::HELP_COMMAND || self.builder.commands.contains_key(spec.name) {
+        // (the host's own names are taken)
+        if [
+            crate::host::HELP_COMMAND,
+            crate::host::SCREEN_COMMAND,
+            crate::perm_command::PERM_COMMAND,
+        ]
+        .contains(&spec.name)
+            || self.builder.commands.contains_key(spec.name)
+        {
             self.builder
                 .errors
                 .push(RegistrationError::DuplicateCommand(spec.name.to_owned()));
             return;
         }
+        let pack = self.plugin.namespace().to_owned();
+        // (The window's commands, typed with a dot, are the player's own and are not asked of the server's permissions.)
+        if spec.prefix() == '/' {
+            for node in spec.nodes(&pack) {
+                if node.runs && node.class.is_none() {
+                    self.builder
+                        .errors
+                        .push(RegistrationError::CommandWithoutClass(node.id.to_string()));
+                }
+            }
+        }
         self.builder.commands.insert(
             spec.name.to_owned(),
             CommandEntry {
+                pack,
                 spec,
                 run: RefCell::new(Box::new(run)),
             },
@@ -388,6 +467,7 @@ pub(crate) fn finish(builder: Builder) -> Result<Registry, RegistrationError> {
         handlers,
         messages,
         commands,
+        script_attributes,
         catalog,
         saves,
         far_file_savers,
@@ -603,6 +683,7 @@ pub(crate) fn finish(builder: Builder) -> Result<Registry, RegistrationError> {
         messages,
         malformed_messages: Arc::default(),
         commands,
+        script_attributes,
         catalog: Arc::new(catalog),
         saves,
         far_file_savers: Arc::new(far_file_savers),

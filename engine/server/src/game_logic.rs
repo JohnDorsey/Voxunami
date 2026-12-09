@@ -36,6 +36,12 @@ pub trait GameLogic: Debug + Send {
         world.reply(client, "this game has no commands");
     }
 
+    /// A line typed at the server's own console, by whoever runs it. The lines returned are for the console. The default says
+    /// the game has no commands.
+    fn console_command(&mut self, _command: &str, _world: &mut ServerWorld) -> Vec<String> {
+        vec!["this game has no commands".to_owned()]
+    }
+
     /// Advances the game by one tick, after the tick's incoming messages.
     fn tick(&mut self, tick: Tick, world: &mut ServerWorld);
 

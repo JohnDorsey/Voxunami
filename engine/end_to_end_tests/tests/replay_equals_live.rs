@@ -68,7 +68,8 @@ fn play_to_the_end<R: std::io::Read + Send>(player: &mut Player<ReplayConnection
 fn player_from<R: std::io::Read + Send>(
     connection: ReplayConnection<R>,
 ) -> Player<ReplayConnection<R>> {
-    let mut handshake = Handshake::start(connection, game_id(), &Identity::generate()).unwrap();
+    let mut handshake =
+        Handshake::start(connection, game_id(), &Identity::generate(), "player").unwrap();
     // The recording starts with the challenge, which the handshake answers to nobody, then the welcome.
     let welcomed = loop {
         handshake = match handshake.poll().unwrap() {
@@ -236,6 +237,7 @@ fn the_scenario_exercises_every_kind_of_message() {
             ServerMessage::TickCompleted { .. } => ticks += 1,
             ServerMessage::Disconnected { .. } => panic!("nobody was disconnected"),
             ServerMessage::CommandReply { .. } => panic!("nobody sent a command"),
+            ServerMessage::Chat { .. } => panic!("nobody chatted"),
             ServerMessage::EntitiesSpawned(_)
             | ServerMessage::EntitiesChanged(_)
             | ServerMessage::EntitiesDespawned(_) => panic!("this scenario has no entities"),
@@ -276,6 +278,58 @@ fn the_scenario_exercises_every_kind_of_message() {
     assert_eq!(session.bob.updates.len(), 61);
 }
 
+/// Who said what, in the order the player was told.
+fn chat_events<C: transport::Connection>(player: &Player<C>) -> Vec<(Option<String>, String)> {
+    player
+        .updates
+        .iter()
+        .flat_map(|update| &update.events)
+        .filter_map(|event| match event {
+            ClientEvent::Chat { speaker, text } => Some((
+                speaker.as_ref().map(|speaker| speaker.nickname.to_string()),
+                text.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Chat is in the stream like everything else, so a recording shows it: what each player was told of it live is what a replay tells.
+#[test]
+fn chat_is_in_the_recording_and_a_replay_tells_it_as_the_live_player_was_told() {
+    let (mut fixture, (mut alice, recording)) = {
+        let mut fixture = Fixture::new();
+        let joined = fixture.join_recorded(&ALL_PLUGINS);
+        (fixture, joined)
+    };
+    let mut bob = fixture.join(&ALL_PLUGINS);
+    for step in 0..12 {
+        match step {
+            3 => bob
+                .client
+                .send_chat(r"hello from bob {>1+1} \ /tp")
+                .unwrap(),
+            6 => alice.client.send_chat("hello bob").unwrap(),
+            _ => {}
+        }
+        fixture.step();
+        alice.catch_up().unwrap();
+        bob.catch_up().unwrap();
+    }
+    let expected = vec![
+        (
+            Some("player_2".to_owned()),
+            r"hello from bob {>1+1} \ /tp".to_owned(),
+        ),
+        (Some("player".to_owned()), "hello bob".to_owned()),
+    ];
+    assert_eq!(chat_events(&alice), expected);
+    assert_eq!(chat_events(&bob), expected);
+    let mut replayed = replay_player(recording.contents(), &ALL_PLUGINS).unwrap();
+    play_to_the_end(&mut replayed);
+    assert_eq!(chat_events(&replayed), expected);
+}
+
 #[test]
 fn replaying_one_tick_at_a_time_gives_the_same_ticks_in_order() {
     let session = play_session(Fixture::new(), 30);
@@ -304,7 +358,7 @@ fn the_standard_session_makes_the_same_recording_on_every_platform() {
     );
 }
 
-const PINNED_RECORDING_LENGTH: usize = 84_925;
+const PINNED_RECORDING_LENGTH: usize = 84_932;
 // Phase 27c: the checksum changed once, for the protocol version in the welcome (3, was 2); the length did not, and
 // setting the version back to 2 gave the old checksum.
 // Phase 27e: both changed: the challenge is in the stream, the welcome says version 4, and joins take longer, so the game's own
@@ -324,6 +378,14 @@ const PINNED_RECORDING_LENGTH: usize = 84_925;
 // Free regions in an interest (2026-11-23; protocol 13): the length moved by two bytes (84,923 to 84,925), the count of free regions that each of the two `InterestChanged` of this recording
 // has, and the checksum for that and for the version in the welcome (13, was 12). Checked by taking the recording apart: with the count taken out of those two frames and the version put back to 12,
 // the old length and the old checksum, 3_889_045_335, came back.
+// Chat and nicknames (2026-11-24; protocol 14): the welcome says what the server made of the player's name ("player": a length byte and six letters), 7 bytes more (84,925 to 84,932, predicted),
+// and says version 14, so the checksum moved to 3_343_312_725. Checked by taking the recording apart (`docs/history/spikes/scripting/take_apart_recording.py`: the welcome frame with its version put back to 13 and the nickname taken out,
+// the records' lengths and checksums made again): the old length and the old checksum, 74_998_034, came back.
+// Protocol 15 (2026-12-07, code may be 8,192 bytes): the welcome says version 15, so the checksum moved to 143_067_646; the length did not.
+// Control, run: with the version set back to 14, the old checksum passed.
+// Protocol 20 (2026-12-08, screens): the welcome says version 20, so the checksum moved to 17_531_940; the length did not.
+// Control, run: with the version set back to 15, the old checksum passed.
+// The same days on the graphics branch:
 // A replaced package (2026-11-16; protocol 12): the checksum changed once, for the protocol version in the welcome (12, was 11); the length did not, and with the version put
 // back to 11 the old checksum, 4_054_084_584, came back (this scenario replaces no package).
 // Packs a client keeps as files (2026-11-22; protocol 13): the checksum changed once, for the protocol version in the welcome (13, was 12); the length did not, and with the
@@ -340,7 +402,9 @@ const PINNED_RECORDING_LENGTH: usize = 84_925;
 // old values passed. This session has no materials, so it is told none.
 // 64 colour families (2026-12-02; protocol 19): only the checksum changed, for the version in the welcome; with the version put back to 18 the
 // old values passed. This session has no materials, so it is told none.
-const PINNED_RECORDING_CHECKSUM: u32 = 1_261_389_780;
+// The graphics branch merged into `main` (2026-12-08; protocol 21): the checksum is measured.
+// Looks by name (2026-12-08; protocol 22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
+const PINNED_RECORDING_CHECKSUM: u32 = 1_173_970_739;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

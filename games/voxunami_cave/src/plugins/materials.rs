@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use game_shell::{PackageData, SharedPackage};
 use namespaced_id::NamespacedId;
 use player_presence::{SharedPresence, lock};
-use plugin_host::{Argument, CommandSpec, Context, HandlerSpec, Plugin, Registrar};
+use plugin_host::{Argument, CommandClass, CommandSpec, Context, HandlerSpec, Plugin, Registrar};
 use protocol::ClientId;
 
 use super::block_editing::{BlockBroken, BlockPlaced};
@@ -78,6 +78,8 @@ impl Plugin for MaterialsPlugin {
                 "for testing: gives you a block as if you had mined it, making a material first if there is none of that id; \
                  /dev_discover_material voxunami_cave:m and 32 hexadecimal digits",
             )
+            // (open to everyone until the review of the dev commands before the first beta: the owner, 2026-11-30)
+            .class(CommandClass::Change)
             .argument(Argument::rest("id").optional()),
             move |context, client, arguments| {
                 let typed = arguments.rest(0).join(" ");

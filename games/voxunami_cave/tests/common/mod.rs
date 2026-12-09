@@ -16,13 +16,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use block_models::FacePicture;
-use game_shell::host::build_server_with;
+use game_shell::host::{build_server_with, build_server_with_roots};
 use game_shell::session::{Mode, Session};
 use game_shell::view::camera_at;
 use game_shell::{GameContent, GameDefinition, Identity, KeyCode};
 use namespaced_id::NamespacedId;
 use player_presence::{PlayerClient, player_kind};
-use plugin_host::{Phase, Plugin, Registrar, SystemSpec};
+use plugin_host::{Phase, Plugin, Registrar, Roots, SystemSpec};
 use protocol::ClientId;
 use renderer::Camera;
 use server::{GridView, Server, ServerWorld, ShipSettings};
@@ -127,6 +127,31 @@ impl Rig {
         }
     }
 
+    /// The usual rig with this said of who is root (the others make every player root).
+    pub fn with_roots(roots: Roots) -> Self {
+        let content = CaveContent::new();
+        let world = content.new_overworld_world(SEED);
+        let files = MemoryShipFiles::new();
+        let plugins = Cave::plugins(&content);
+        let (mut server, connector) = build_server_with_roots::<Cave>(
+            &content,
+            world,
+            VIEW_RADIUS,
+            plugins,
+            Box::new(files.clone()),
+            roots,
+        )
+        .unwrap();
+        server.set_ship_settings(ShipSettings::everywhere());
+        Self {
+            content,
+            server,
+            connector,
+            files,
+            joined: 0,
+        }
+    }
+
     pub fn with_world(content: CaveContent, world: world_storage::WorldData) -> Self {
         let plugins = if BREAKING.get() {
             Cave::plugins(&content)
@@ -169,6 +194,7 @@ impl Rig {
         let mut player = Session::<_, Cave>::connect(
             connection,
             &identity,
+            "player",
             Mode::Playing,
             VIEW_RADIUS,
             start,
@@ -211,6 +237,7 @@ impl Rig {
         Session::<_, Cave>::connect(
             connection,
             &identity,
+            "player",
             Mode::Playing,
             VIEW_RADIUS,
             start,

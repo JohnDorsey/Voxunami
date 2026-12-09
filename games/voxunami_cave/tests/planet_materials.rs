@@ -346,6 +346,7 @@ fn materials_are_told_when_the_body_comes_near_once_and_a_recording_of_it_holds_
     let mut viewer = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),
@@ -536,6 +537,7 @@ fn a_player_far_from_the_planet_is_told_a_materials_traits_when_first_shown_a_bl
     let mut viewer = Session::<_, Cave>::connect(
         connection,
         &Identity::generate(),
+        "player",
         Mode::Replaying,
         VIEW_RADIUS,
         camera_at([0.0; 3], 0.0, 0.0),

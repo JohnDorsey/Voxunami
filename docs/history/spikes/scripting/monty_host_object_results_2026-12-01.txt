@@ -1,0 +1,127 @@
+Host objects in the Monty fork at 693cfe46, release build, Windows, 2026-12-01 (the programs are in monty_host_object_probe/).
+
+==== player objects without an eager key
+the model line                       => 2.0
+                                        host asked: ["players", "by_nickname()", "position"]
+repr of a player                     => Player()
+                                        host asked: []
+repr of server                       => Server()
+                                        host asked: []
+type name                            => 'Player'
+                                        host asked: []
+unknown attribute                    => ERROR AttributeError: 'Player' object has no attribute 'health'
+                                        host asked: ["health"]
+position: fields, index, unpacking   => (Position(x=1.5, y=64.0, z=-3.0), -3.0, -3.0, 1.5)
+                                        host asked: ["position"]
+position + tuple                     => (1.5, 64.0, -3.0, 0, 0, 5)
+                                        host asked: ["position"]
+position - position                  => ERROR TypeError: unsupported operand type(s) for -: 'Position' and 'Position'
+                                        host asked: ["position", "position"]
+assign an attribute, read it back    => 100
+                                        host asked: []
+the same through a fresh object      => -3.0
+                                        host asked: ["players", "by_nickname()", "z"]
+assign a made-up attribute           => 20
+                                        host asked: []
+same player twice ==                 => True
+                                        host asked: ["players", "by_nickname()", "players", "by_nickname()"]
+two different players ==             => True
+                                        host asked: ["players", "by_nickname()", "players", "other()"]
+a player as a dict key               => ERROR TypeError: cannot use 'Player' as a dict key (unhashable type: 'Player')
+                                        host asked: []
+a player in a set                    => ERROR TypeError: cannot use 'Player' as a set element (unhashable type: 'Player')
+                                        host asked: []
+player in a list                     => True
+                                        host asked: ["players", "by_nickname()", "players", "all()"]
+iterate server.players               => ERROR TypeError: 'Players' object is not iterable
+                                        host asked: ["players"]
+len(server.players)                  => ERROR TypeError: object of type 'Players' has no len()
+                                        host asked: ["players"]
+server.players['Alex']               => ERROR TypeError: 'Players' object is not subscriptable
+                                        host asked: ["players"]
+iterate a method's list              => [Player(), Player()]
+                                        host asked: ["players", "all()"]
+dir()                                => None
+                                        host asked: ["dir()"]
+underscore name                      => ERROR AttributeError: 'Player' object has no attribute '_secret'
+                                        host asked: []
+if of a player                       => True
+                                        host asked: []
+vars/asdict                          => ERROR AttributeError: 'Player' object has no attribute '__dict__'
+                                        host asked: []
+==== player objects with an eager key
+the model line                       => 2.0
+                                        host asked: ["players", "by_nickname()", "position"]
+repr of a player                     => Player(key='key1')
+                                        host asked: []
+repr of server                       => Server()
+                                        host asked: []
+type name                            => 'Player'
+                                        host asked: []
+unknown attribute                    => ERROR AttributeError: 'Player' object has no attribute 'health'
+                                        host asked: ["health"]
+position: fields, index, unpacking   => (Position(x=1.5, y=64.0, z=-3.0), -3.0, -3.0, 1.5)
+                                        host asked: ["position"]
+position + tuple                     => (1.5, 64.0, -3.0, 0, 0, 5)
+                                        host asked: ["position"]
+position - position                  => ERROR TypeError: unsupported operand type(s) for -: 'Position' and 'Position'
+                                        host asked: ["position", "position"]
+assign an attribute, read it back    => 100
+                                        host asked: []
+the same through a fresh object      => -3.0
+                                        host asked: ["players", "by_nickname()", "z"]
+assign a made-up attribute           => 20
+                                        host asked: []
+same player twice ==                 => True
+                                        host asked: ["players", "by_nickname()", "players", "by_nickname()"]
+two different players ==             => False
+                                        host asked: ["players", "by_nickname()", "players", "other()"]
+a player as a dict key               => ERROR TypeError: cannot use 'Player' as a dict key (unhashable type: 'Player')
+                                        host asked: []
+a player in a set                    => ERROR TypeError: cannot use 'Player' as a set element (unhashable type: 'Player')
+                                        host asked: []
+player in a list                     => True
+                                        host asked: ["players", "by_nickname()", "players", "all()"]
+iterate server.players               => ERROR TypeError: 'Players' object is not iterable
+                                        host asked: ["players"]
+len(server.players)                  => ERROR TypeError: object of type 'Players' has no len()
+                                        host asked: ["players"]
+server.players['Alex']               => ERROR TypeError: 'Players' object is not subscriptable
+                                        host asked: ["players"]
+iterate a method's list              => [Player(key='key1'), Player(key='key2')]
+                                        host asked: ["players", "all()"]
+dir()                                => None
+                                        host asked: ["dir()"]
+underscore name                      => ERROR AttributeError: 'Player' object has no attribute '_secret'
+                                        host asked: []
+if of a player                       => True
+                                        host asked: []
+vars/asdict                          => ERROR AttributeError: 'Player' object has no attribute '__dict__'
+                                        host asked: []
+==== kept across feeds, then gone, then dumped and loaded
+read after the player left           => ERROR RuntimeError: that player is not here
+repr after the player left           => Player(key='key1')
+after dump and load, a new host      => (Player(key='key1'), -3.0, True)
+                                        host asked: ["position", "players", "by_nickname()"]   dump: 1724 bytes
+==== cost (release build)
+1000 reads of a lazy attribute       => -3000.0 in 1.1147ms
+1000 reads of an eager attribute     => 4000 in 125.3µs
+
+==== a class defined in the session
+"a + (0, 0, 5)"                => Vector(x=1, y=2, z=8)
+"(0, 0, 5) + a"                => Vector(x=1, y=2, z=8)
+"a - a"                        => Vector(x=0, y=0, z=0)
+"a * 2"                        => Vector(x=2, y=4, z=6)
+"a == Vector(1, 2, 3)"         => True
+"x, y, z = a\n(x, y, z)"       => (1, 2, 3)
+"a[2]"                         => 3
+"len(a)"                       => 3
+"abs(a)"                       => 3.7416573867739413
+"tuple(a)"                     => (1, 2, 3)
+"str(a)"                       => 'Vector(1, 2, 3)'
+"{a: 1}"                       => ERROR TypeError: cannot use 'Vector' as a dict key (unhashable type: 'Vector')
+"dir(a)"                       => ERROR NameError: name 'dir' is not defined
+"help(a)"                      => ERROR NameError: name 'help' is not defined
+"def f():\n    yield 1"        => ERROR NotImplementedError: The monty syntax parser does not yet support yield expressions
+==== an instance of it made by the host
+v + (1, 1, 1)                  => ERROR RuntimeError: invalid input type: sandbox instance of 'Vector' (id 00000000-0000-0000-0000-00000000004d) no longer exists

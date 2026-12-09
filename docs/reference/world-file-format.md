@@ -59,6 +59,23 @@ dense (32768 `u32`s). Storage is always written in its minimal form, so equal co
 Terrain that the generator reproduces is **not** stored. A brick in `engine:override_bricks` replaces the generated
 one completely, and is only stored if it differs from what the generator makes (`WorldData::prune_unmodified_overrides`).
 
+## `engine:scripts`
+
+Written by `plugin_host`, not by `world_storage`, to which it is a section like any other it does not know: what players and the console have defined in code (`docs/specs/scripting-spec.md` section 9.3). Version 1: a count, then per owner a byte (`0` the console, `1` a player, followed by the 32 bytes of their public key) and the owner's record as length-prefixed bytes. The console comes first and players in the order of their keys; no owner is there twice. Written only when something has been saved, and from then on even with a count of 0. Not in a description.
+
+A **record** (`script_host::KeptSession`, version 1 in its first byte): a varint of the names left out beyond the limit, a count, then per name its text and a byte: `0` a value, `1` a statement (text) that binds the name, `2` nothing, being too large, `3` nothing, with the name of its type (text). A **value** is a byte and what follows it: `0` none; `1` false; `2` true; `3` an integer (zigzag varint); `4` a wider integer (length-prefixed, two's complement, least byte first); `5` a float (`u64` bits); `6` text; `7` bytes; `8` list, `9` tuple, `10` set, `11` frozenset (a count, then the values); `12` dict (a count, then key and value in turn). Values nest at most 40 deep.
+
+A section of another version, or one that does not read, is written back as it was; so is a single record that does not read, with the others saved beside it.
+
+## `engine:shared_variables`
+
+Written by `plugin_host`: the variables scripts share (`docs/specs/scripting-sharing-review.md`). Version 1: a varint of the serial of the newest variable ever made, a count, then per variable, in order of name: its name (text), its serial (varint, no greater than the newest), its owner (a byte, `0` the console, `1` a player followed by the 32 bytes of their public key), its value (as a value of a script record, above), and a count of what is written of grants. Each of those: the subject (`0` everyone; `1` a group, with its name; `2` a player, with the key), the verb (`0` read, `1` write, `2` share), then `0` held for good; `1` held until a time of the world (varint); `2` taken away, with who took it (text) and when (varint). Written once a variable has been made, and from then on. Not in a description.
+
+A section of another version, or one that does not read, is written back as it was, and the server shares nothing while it holds it.
+
+## `engine:shared_functions`
+
+Written by `plugin_host`: the functions scripts share (`docs/specs/scripting-functions-review.md`). Version 1: laid out as `engine:shared_variables`, with the source of the function (text; the definition as its owner's session saved it) where a variable has its value, and two more verbs: `3` call, `4` call as owner. A grant of a verb a function has not (`0` read) does not read. The marks and loans of the review (F12) are not here: they are in a file of the server's. Written once a function has been made, and from then on. Not in a description. A section that does not read is written back as it was, and no function is shared while the server holds it.
 ## The private file
 
 A world with materials has a second file beside it, `<world file>.private` (`cave.vox.private`), which a copy of the world given away

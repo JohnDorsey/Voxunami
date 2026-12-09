@@ -169,6 +169,10 @@ fn a_dedicated_server_does_not_start_a_world_without_its_private_file() {
         autosave_seconds: 3600.0,
         view_radius: VIEW_RADIUS,
         ships: server::ShipSettings::default(),
+        roots_file: None,
+        root_keys: Vec::new(),
+        ops_file: None,
+        rules_file: None,
     };
     let listener = game_shell::host::listen_on(&options.listen).unwrap();
 
@@ -188,7 +192,9 @@ fn an_autosave_writes_the_private_file() {
     let content = CaveContent::new();
     let world = world_with_a_material(&content);
     let mut settings = HostSettings::local(VIEW_RADIUS);
-    settings.world_file = Some(path.clone());
+    settings
+        .keep_world_and_lists(Some(path.clone()), None, None)
+        .unwrap();
     settings.autosave = Some(Autosave {
         interval: Duration::from_millis(1),
     });
