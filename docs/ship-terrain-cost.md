@@ -8,6 +8,8 @@ written for one grid with one box of bounds may be wrong for those, so it waited
 not scheduled. What was done takes the bounds of the body's colliders and its velocity, as the cube did, so it is no more tied to one grid than the cube was; a ship of several grids that is
 cut into bodies should find its tube from each body's own bounds and velocity. The one number it adds is `physics::TERRAIN_EVERY_WAY_VOXELS`.
 
+**2026-12-09:** what the *ground* costs a ship that is in it or comes down on it (5.6 ms a brick to make, 2.7 to drop, linear in the speed, where it goes and what each option does) is measured below, "Measured, not changed"; nothing was changed.
+
 ## What was found (measured)
 
 A free 3-voxel cube of stone, 2 km over Cave's planet, costs the server this much a tick (`engine:grid_bodies_move`; the tick is 50 ms):
@@ -126,6 +128,62 @@ A free 3-voxel cube of stone, 2 km over Cave's planet, costs the server this muc
   some other ticks; spreading it over ticks was tried and left out (the worst ticks did not change).
   **Tried outside the repository, not built (needs the owner: a patched copy of parry):** parry has no way to put a whole chunk of voxels in at once. A prototype that works out a chunk's neighbour bits from a mask put 1.8 million voxels
   in in 8 ms where `set_voxel` took 175, with the same state for every voxel. A removal of a whole chunk would be the like for dropping.
+
+## Measured, not changed: the ground that a ship in it, or coming down on it, needs (2026-12-09; the options and the choice are in `decisions/players-and-ships.md`, "Open, measured, nothing changed")
+
+The question was where the first tick goes when a ship that is inside the home planet is given a speed (`75616c6`: the pull is a ball inside the solid core, so nothing now makes a ship go fast in it; the ground a fast ship needs was still bounded by nothing but its speed).
+
+- **Short answer (ran).** The tube of ground it could reach in two ticks is made brick by brick, **about 5.6 ms a brick to make and 2.7 ms to drop** (the next tick, when the ship has stopped), and the bricks are about **0.28 for each voxel a second of speed**, 900 and more besides. It is **not the planning of the tube, not the generator and not Rapier's solver** (together under 8 percent at 10,000 voxels a second): it is parry's `set_voxel`, once for each of the 28,500 voxels that change in a brick (77 percent of making a brick, 91 percent of dropping one).
+- **What was run.** Release build, throwaway timers (taken out again, never committed) in the stages of `Bodies::step`, in `keep_terrain`, in `bricks_to_change`, inside `physics::BodyWorld::set_brick` and in `Server::step`; a Cave `Scene` test for each of two scenes, not kept. *Inside:* the stone ship of 30 by 1 by 30 made at (14, 116, 14), three ticks, then given a speed along x in `scene.run`. *From space:* a ship of 5 by 5 by 5 or 30 by 1 by 30 made (speed x 1 s + 30) voxels over the ground at (3, 3) of the home planet, let settle, given a speed straight down, 40 ticks. **The machine was shared** (30 to 37 percent busy when sampled, by other sessions), so the time of a tick varies up to 1.7 times from run to run (the same tick at 10,000 voxels a second: 20.2, 20.3 and 34.5 s): **trust the counts of bricks, which repeat exactly, and the cost of one brick, more than any one time.** To do it again, time those places; the probe is not in the repository.
+- **The figures of `decisions/players-and-ships.md` before this (0.36, 3.1 and 8.1 s) were the second tick, and the counter was not zero.** The speed is applied in the tick it is given in and the plan of the ground is made from it before the step, so *that* tick makes the whole tube (203, 1,343 and 3,323 bricks at 1,000, 3,000 and 10,000: `terrain_bricks_made_last_tick` says so) and the rock holds the ship within 8 voxels at 1,000 and 3,000 (130 voxels at 10,000, 92 at 20,000); the *next* tick finds nothing wanted any more and drops the tube (131, 1,303 and 3,283), and that was the tick measured, whose counter read 0 because it makes none.
+
+**Where the first tick goes** (ran; ms; the tick the speed is given in, then the one after):
+
+| Speed | Bricks made | Tick | Making colliders | Generating (workers) | Planning the tube | Rapier's step | Next tick | Dropping colliders |
+|---|---|---|---|---|---|---|---|---|
+| 1,000 | 203 | 1,148 | 1,056 | 79 | 2 | 11 | 467 (131 bricks) | 462 |
+| 3,000 | 1,343 | 8,967 | 8,440 | 505 | 8 | 12 | 3,283 (1,303) | 3,280 |
+| 10,000 | 3,323 | 18,708 | 17,411 | 1,131 | 23 | 136 | 8,034 (3,283) | 8,032 |
+
+Inside making a brick (a run at 10,000, 20,164 ms, 3,323 bricks): `set_voxel` 14,440 ms (72 percent of the tick; 4.3 ms a brick, 0.15 us a voxel; 94.7 million changes, 28,500 of the 32,768 voxels of a brick: the inside of the planet is solid with sheets of caves), reading the collision of every voxel through `CollisionSource::collision_at` 3,396 (17 percent; 1.0 ms a brick, 31 ns a voxel), making the list of what changed 691 (3 percent), generating 1,289 (6 percent, on the workers), planning 26, Rapier 143 (0.7 percent), all else a few ms. Dropping (8,843 ms, 3,283 bricks): `set_voxel` 8,007 (91 percent; 2.4 ms a brick), the list 673 (8 percent).
+
+**How the cost grows with the speed** (ran; this ship is 2 by 1 by 2 bricks):
+
+| Speed | 100 | 300 | 600 | 1,000 | 2,000 | 3,000 | 5,000 | 10,000 | 20,000 |
+|---|---|---|---|---|---|---|---|---|---|
+| Bricks needed | 8 | 48 | 60 | 210 | 704 | 1,350 | 1,980 | 3,330 | 6,210 |
+| The tick the speed is given in, ms | 9 | 227 | 352 | 1,138 | 3,489 | 8,901 | 13,646 | 20,320 | 36,294 |
+| The tick after, ms | 1 | 7 | 46 | 430 | 1,040 | 3,202 | 5,130 | 9,181 | 16,706 |
+
+The needed ground (`needed_reach`) is the cube round the ship's bounds that it can cross in a tick, 32 to 128 voxels (`physics::TERRAIN_EVERY_WAY_VOXELS`; 900 bricks for this ship, calculated), and past it a tube the way it goes, 2 voxels and a tenth of a second of its speed long: 90 bricks of cross-section for each 32 voxels of length, **0.28 bricks for each voxel a second** (ran: from 5,000 to 20,000 voxels a second 4,230 bricks more, 0.282). A brick made and dropped is 8.3 ms, so **2.3 ms for each voxel a second of speed**, with no top: 53 s at 20,000 (36 and 17). Under 600 voxels a second, which the crash tests use, it is a few tenths of a second at most.
+
+**A ship that comes down from space pays the same** (ran; 40 ticks; the ticks over 50 ms: how many, the worst, all of them together; the ship stopped on the ground in every run):
+
+| Ship, speed | Ticks over 50 ms | Worst tick | Time in them | Bricks made | Lowest height |
+|---|---|---|---|---|---|
+| 5x5x5, 1,000 | 2 | 0.18 s | 0.3 s | 135 | 8.2 |
+| 5x5x5, 3,000 | 10 | 2.4 s | 6.7 s | 1,067 | 15.7 |
+| 5x5x5, 10,000 | 21 | 8.0 s | 24.8 s | 3,800 | 8.2 |
+| 30x1x30, 1,000 | 4 | 0.27 s | 0.5 s | 126 | 2.6 |
+| 30x1x30, 3,000 | 4 | 2.6 s | 7.3 s | 1,023 | 1.9 |
+| 30x1x30, 10,000 | 4 | 8.4 s | 24.6 s | 3,223 | -5.3 |
+
+(Height: of the ship's middle over the ground of its column, at its lowest; the slab is 30 wide over hills. `fast_ships.rs` fails a ship that goes below -40.) The cost falls in the two ticks before it touches, when the tube first reaches the ground (the slab at 10,000 made 1,500 and 1,600 bricks in them: 7.7 and 8.4 s, 5 ms a brick), and in the tick after, which drops the tube (8.3 s). The ticks before them, in the sky, are under 25 ms (air is not asked for, above).
+
+**Options measured** (ran; ms; the tick the speed is given in / the tick after, for the ship inside; the coming-down figure is the time in ticks over 50 ms, for the cube at 3,000 and 10,000 and the slab at 3,000 and 10,000). Each was run on the 55 Cave test programs that put ships near the ground (494 tests: all that give a speed, find the ground or count its bricks, and those about flight, bodies, ships and the golden sessions); **with nothing changed all pass**.
+
+| | 1,000 | 3,000 | 10,000 | Coming down | The tests | Ended up |
+|---|---|---|---|---|---|---|
+| Nothing changed | 1,138 / 430 | 8,901 / 3,202 | 20,320 / 9,181 | 6.7, 24.8, 7.3, 24.6 s | 494 pass | the ship stops at 130 in the rock; the lowest heights above |
+| The bulk insert of `edde8fc` (the parry fork) | 370 / 57 | 2,154 / 520 | 5,344 / 1,356 | 2.1, 7.8, 2.1, 6.6 s | not run | the same bricks and heights |
+| One tick of margin ahead (`TERRAIN_NEEDED_SECONDS` 0.05) | 738 / 238 | 5,802 / 2,061 | 10,483 / 4,152 | 2.6, 11.3, 2.6, 9.7 s | 493 pass | stops at 130; heights within a voxel |
+| At most 64 needed bricks a tick, nearest first | 307 / 28 | 317 / 64 | 368 / 433 | 0.5, 3.2, 0.6, 0.7 s | 494 pass | stops at 319; heights within 0.1 |
+| At most 8 | 53 / 27 | 59 / 18 | 71 / 125 | 0.0, 0.2, 0.1, 0.5 s | 494 pass | stops at 319; **-11 and -49 (cube), -107 and -983 (slab)** |
+
+- **The bulk insert** was run in a scratch copy of this branch with that commit applied (on `graphics-world-painting`, not on `main`; it makes `parry3d-f64` a git dependency, the owner's fork, on 2026-12-08). Every brick made or dropped and every lowest height is the same as without it (all nine inside runs and the six coming down), and 3.1 to 4.1 times less in the first tick, 6.2 to 7.5 in the next (3.8 and 6.8 at 10,000). What is left at 10,000 (ran, the first tick 5,311 ms): the collision reads 2,719 (51 percent; 0.82 ms a brick, 25 ns a voxel), the chunk insert 1,417 (27 percent; 0.43 ms a brick), generating 1,009 (19 percent), planning and Rapier the rest; the drop tick 1,330, all of it chunk removal (0.40 ms a brick). The tests were not run on it.
+- **One tick of margin** fails one test, `group_on_the_ground::the_ground_that_a_group_holds_grows_with_the_speed_it_closes_on_it` ("the group held 10 bricks of the ground at 50 voxels a second and 10 at 400"): it pins the size of the needed set. A ship that touches the ground at speed ends up up to a voxel from where it did (the slab at 3,000: 0.9 and not 1.9), so a golden session with such a hit would move.
+- **A count of needed bricks** (a throwaway prototype: the needed bricks in rings of 32 voxels from the ship by `visit_bricks_by_first_margin`, at most N made in a tick on a planet's ground, the rest left for the next tick). **a count of 8 lets a ship through the planet** and 494 tests do not see it; 64 does not in these runs (believed: the cube of 4 by 3 by 4 bricks round the slab is 48, and 64 covers it) and still takes 0.3 s a tick (80 ms with the bulk insert, calculated). The ship in the rock ends up farther with a count (319 voxels and not 130 at 10,000): it passes rock whose colliders are not made yet before it meets any.
+- **Calculated, not run:** with the bulk insert, the reads made on the threads that generate, and the drop at a count a tick, a brick costs about 0.5 ms on the tick thread and 0.4 to drop, so a tick is over 50 ms from about 1,000 voxels a second (0.1 s at 1,000, 0.7 s at 3,000, 1.7 s at 10,000, and the drops 1.3 s at 10,000): the speeds above that are still a count of bricks, whatever a brick costs.
 
 ## Not done (options, with what each needs)
 
