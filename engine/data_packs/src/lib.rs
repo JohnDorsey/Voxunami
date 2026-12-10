@@ -11,6 +11,7 @@ mod face_colors;
 mod family;
 mod files;
 mod interface;
+mod interface_schema;
 mod live_values;
 mod load;
 mod manifest;
@@ -37,6 +38,7 @@ pub use interface::{
     GameInterface, InterfaceFiles, MAXIMUM_LANGUAGES, MAXIMUM_SCREENS, MAXIMUM_TRANSLATIONS,
     OWN_NAMESPACE, builtin_interface, is_language, own_interface, read_interface, values_from_json,
 };
+pub use interface_schema::{InterfaceSchemas, interface_schemas};
 pub use live_values::{LiveValue, engine_live_values, samples};
 pub use load::{Loaded, RawFile, RawPack, RawTexture, load_packs};
 pub use manifest::{PackManifest, read_manifest};

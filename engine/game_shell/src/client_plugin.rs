@@ -679,11 +679,17 @@ impl ClientHost {
 
     /// The panels the plugins want on the screen, in order, then the screens of the package that are always shown, in
     /// order of name: those within the limits, made not modal.
-    pub(crate) fn overlays(&mut self, context: &ClientContext<'_>) -> Vec<ui::Ui> {
-        let mut panels: Vec<ui::Ui> = self
+    /// Where each screen of the package's was written is told when `tracing`.
+    pub(crate) fn overlays_traced(
+        &mut self,
+        context: &ClientContext<'_>,
+        tracing: bool,
+    ) -> Vec<(ui::Ui, Option<crate::screen::Traced>)> {
+        let mut panels: Vec<(ui::Ui, Option<crate::screen::Traced>)> = self
             .overlays
             .iter_mut()
             .filter_map(|hook| hook(context))
+            .map(|panel| (panel, None))
             .collect();
         let mut values = BTreeMap::new();
         let shown = context
@@ -694,17 +700,23 @@ impl ClientHost {
             .filter(|(_, file)| file.shown_always)
             .take(MOST_SCREENS_ALWAYS_SHOWN);
         for (name, file) in shown {
-            if let Some((panel, _)) = self.package_screen(name, file, context, &mut values) {
-                panels.push(panel);
+            if let Some((panel, _, trace)) =
+                self.package_screen(name, file, context, &mut values, tracing)
+            {
+                let traced = trace.map(|trace| crate::screen::Traced {
+                    screen: name.clone(),
+                    trace,
+                });
+                panels.push((panel, traced));
             }
         }
         panels
             .into_iter()
-            .map(|mut panel| {
+            .map(|(mut panel, traced)| {
                 panel.modal = false;
-                panel
+                (panel, traced)
             })
-            .filter(|panel| panel.check().is_ok())
+            .filter(|(panel, _)| panel.check().is_ok())
             .collect()
     }
 
@@ -716,7 +728,8 @@ impl ClientHost {
         file: &ui::ScreenFile,
         context: &ClientContext<'_>,
         values: &mut BTreeMap<String, ui::Data>,
-    ) -> Option<(ui::Ui, BTreeMap<u32, String>)> {
+        tracing: bool,
+    ) -> Option<(ui::Ui, BTreeMap<u32, String>, Option<ui::Trace>)> {
         for wanted in file.screen.wanted_values() {
             if !values.contains_key(&wanted)
                 && let Some(hook) = self.values.get_mut(&wanted)
@@ -725,9 +738,16 @@ impl ClientHost {
                 values.insert(wanted, value);
             }
         }
-        match file.screen.filled(values) {
-            Ok(filled) if filled.is_empty() => None,
-            Ok(filled) => {
+        let filled = if tracing {
+            file.screen
+                .filled_traced(values)
+                .map(|(filled, trace)| (filled, Some(trace)))
+        } else {
+            file.screen.filled(values).map(|filled| (filled, None))
+        };
+        match filled {
+            Ok((filled, _)) if filled.is_empty() => None,
+            Ok((filled, trace)) => {
                 let mut buttons = BTreeMap::new();
                 let panel = translated(filled, context).drawn(
                     &context.view.interface.styles,
@@ -738,7 +758,7 @@ impl ClientHost {
                         number
                     },
                 );
-                Some((panel, buttons))
+                Some((panel, buttons, trace))
             }
             Err(error) => {
                 if self.broken_screens.insert(name.clone()) {
@@ -1283,7 +1303,12 @@ mod tests {
                 });
             }),
         ];
-        let (panels, _) = with_host(plugins, |host, context| host.overlays(context));
+        let (panels, _) = with_host(plugins, |host, context| {
+            host.overlays_traced(context, false)
+                .into_iter()
+                .map(|(panel, _)| panel)
+                .collect::<Vec<_>>()
+        });
         assert_eq!(
             panels,
             [panel_of("first", false), panel_of("tick 0", false)]

@@ -53,6 +53,71 @@ fn wrong<T>(path: &str, problem: impl Into<String>) -> Result<T, ReadError> {
     })
 }
 
+/// The kinds of part, with what each is called in a message and the keys it may have. The reader goes by this table,
+/// and so does the generated schema of screen files, so that the two cannot differ about what a part may say.
+pub const PART_KINDS: [(&str, &str, &[&str]); 7] = [
+    (
+        "panel",
+        "a panel",
+        &[
+            "type",
+            "name",
+            "title",
+            "children",
+            "direction",
+            "style",
+            "if",
+            "unless",
+        ],
+    ),
+    (
+        "label",
+        "a label",
+        &["type", "name", "text", "style", "if", "unless"],
+    ),
+    (
+        "button",
+        "a button",
+        &["type", "name", "text", "action", "if", "unless"],
+    ),
+    (
+        "bar",
+        "a bar",
+        &["type", "name", "fraction", "width", "style", "if", "unless"],
+    ),
+    (
+        "swatch",
+        "a swatch",
+        &["type", "name", "block", "count", "selected", "if", "unless"],
+    ),
+    (
+        "space",
+        "a space",
+        &["type", "name", "size", "if", "unless"],
+    ),
+    (
+        "each",
+        "a repeat",
+        &[
+            "type", "name", "list", "as", "children", "empty", "if", "unless",
+        ],
+    ),
+];
+
+/// The keys of a whole screen.
+pub const SCREEN_KEYS: [&str; 10] = [
+    "type",
+    "name",
+    "title",
+    "children",
+    "place",
+    "direction",
+    "style",
+    "takes_input",
+    "if",
+    "unless",
+];
+
 /// A part as a dictionary: what it holds by key, with what was not asked for left over to be refused.
 struct Fields<'data> {
     path: String,
@@ -74,11 +139,14 @@ impl<'data> Fields<'data> {
             if !known.contains(&key.as_str()) {
                 return wrong(
                     path,
-                    format!("{what} has no {key:?} (it has {})", known.join(", ")),
+                    format!(
+                        "{what} must have only these keys: {} (not {key:?})",
+                        known.join(", ")
+                    ),
                 );
             }
             if fields.insert(key.as_str(), value).is_some() {
-                return wrong(path, format!("{key:?} is there twice"));
+                return wrong(path, format!("{key:?} must not be there twice"));
             }
         }
         Ok(Self {
@@ -99,7 +167,7 @@ impl<'data> Fields<'data> {
     fn need(&self, key: &str) -> Result<&'data Data, ReadError> {
         match self.get(key) {
             Some(data) => Ok(data),
-            None => wrong(&self.path, format!("{} needs {key:?}", self.what)),
+            None => wrong(&self.path, format!("{} must have {key:?}", self.what)),
         }
     }
 
@@ -111,7 +179,10 @@ impl<'data> Fields<'data> {
         match self.get(key) {
             None => Ok(None),
             Some(Data::Text(text)) => Ok(Some(text)),
-            Some(other) => wrong(&self.at(key), format!("a text, not {}", other.kind())),
+            Some(other) => wrong(
+                &self.at(key),
+                format!("must be a text, not {}", other.kind()),
+            ),
         }
     }
 
@@ -121,7 +192,7 @@ impl<'data> Fields<'data> {
             Some(Data::Truth(truth)) => Ok(*truth),
             Some(other) => wrong(
                 &self.at(key),
-                format!("True or False, not {}", other.kind()),
+                format!("must be True or False, not {}", other.kind()),
             ),
         }
     }
@@ -132,11 +203,14 @@ impl<'data> Fields<'data> {
             None => Ok(None),
             Some(Data::Integer(number)) => match T::try_from(*number) {
                 Ok(count) if *number >= 0 => Ok(Some(count)),
-                _ => wrong(&self.at(key), format!("{number} is out of range")),
+                _ => wrong(
+                    &self.at(key),
+                    format!("must be 0 or more and small enough to be used here, not {number}"),
+                ),
             },
             Some(other) => wrong(
                 &self.at(key),
-                format!("a whole number, not {}", other.kind()),
+                format!("must be a whole number, not {}", other.kind()),
             ),
         }
     }
@@ -152,7 +226,7 @@ impl<'data> Fields<'data> {
                 let there: Vec<&str> = names.iter().map(|(name, _)| *name).collect();
                 wrong(
                     &self.at(key),
-                    format!("{typed:?} is not one of {}", there.join(", ")),
+                    format!("must be one of {}, not {typed:?}", there.join(", ")),
                 )
             }
         }
@@ -171,7 +245,9 @@ impl<'data> Fields<'data> {
         }
         wrong(
             &self.at("style"),
-            format!("{typed:?} is not one of default, muted, good, warning, bad"),
+            format!(
+                "must be one of default, muted, good, warning, bad, or a name like pack:name, not {typed:?}"
+            ),
         )
     }
 
@@ -180,10 +256,13 @@ impl<'data> Fields<'data> {
             Data::Text(text) => text.parse().or_else(|_| {
                 wrong(
                     &self.at(key),
-                    format!("{text:?} is not an identifier like pack:name"),
+                    format!("must be an identifier like pack:name, not {text:?}"),
                 )
             }),
-            other => wrong(&self.at(key), format!("a text, not {}", other.kind())),
+            other => wrong(
+                &self.at(key),
+                format!("must be a text, not {}", other.kind()),
+            ),
         }
     }
 }
@@ -197,7 +276,7 @@ fn text(path: &str, data: &Data, inside_a_keyed: bool) -> Result<Text, ReadError
             return wrong(
                 path,
                 format!(
-                    "a text, a {{\"value\": ...}} or a {{\"key\": ...}}, not {}",
+                    "must be a text, a {{\"value\": ...}} or a {{\"key\": ...}}, not {}",
                     other.kind()
                 ),
             );
@@ -210,7 +289,7 @@ fn text(path: &str, data: &Data, inside_a_keyed: bool) -> Result<Text, ReadError
         ));
     }
     if inside_a_keyed {
-        return wrong(path, "a thing put into a text is a text or a value");
+        return wrong(path, "a thing put into a text must be a text or a value");
     }
     let fields = Fields::new(path, "a keyed text", entries, &["key", "fallback", "with"])?;
     let key = fields.identifier("key")?;
@@ -228,7 +307,7 @@ fn text(path: &str, data: &Data, inside_a_keyed: bool) -> Result<Text, ReadError
         Some(other) => {
             return wrong(
                 &fields.at("with"),
-                format!("a dictionary, not {}", other.kind()),
+                format!("must be a dictionary, not {}", other.kind()),
             );
         }
     };
@@ -242,7 +321,10 @@ fn text(path: &str, data: &Data, inside_a_keyed: bool) -> Result<Text, ReadError
 /// `{"value": reference}`, where nothing else will do.
 fn reference(path: &str, data: &Data) -> Result<String, ReadError> {
     let Data::Map(entries) = data else {
-        return wrong(path, format!("a {{\"value\": ...}}, not {}", data.kind()));
+        return wrong(
+            path,
+            format!("must be a {{\"value\": ...}}, not {}", data.kind()),
+        );
     };
     let fields = Fields::new(path, "a value", entries, &["value"])?;
     fields.need("value")?;
@@ -271,12 +353,15 @@ fn fraction(path: &str, data: &Data) -> Result<Fraction, ReadError> {
         other => {
             return wrong(
                 path,
-                format!("a number from 0 to 1 or a value, not {}", other.kind()),
+                format!(
+                    "must be a number from 0 to 1 or a value, not {}",
+                    other.kind()
+                ),
             );
         }
     };
     if !(0.0..=1.0).contains(&number) {
-        return wrong(path, "a number from 0 to 1");
+        return wrong(path, "must be a number from 0 to 1");
     }
     Ok(Fraction::Permille((number * 1000.0).round() as u16))
 }
@@ -325,7 +410,10 @@ impl Reading {
                     self.part(&path, part, depth)
                 })
                 .collect(),
-            Some(other) => wrong(&fields.at(key), format!("a list, not {}", other.kind())),
+            Some(other) => wrong(
+                &fields.at(key),
+                format!("must be a list, not {}", other.kind()),
+            ),
         }
     }
 
@@ -334,47 +422,19 @@ impl Reading {
         if self.parts > MAXIMUM_NODES {
             return wrong(
                 path,
-                format!("there are too many parts: at most {MAXIMUM_NODES}"),
+                format!("there must not be more than {MAXIMUM_NODES} parts"),
             );
         }
         let (entries, kind) = typed(path, data)?;
-        let known: &[&str] = match kind {
-            "panel" => &[
-                "type",
-                "name",
-                "title",
-                "children",
-                "direction",
-                "style",
-                "if",
-                "unless",
-            ],
-            "label" => &["type", "name", "text", "style", "if", "unless"],
-            "button" => &["type", "name", "text", "action", "if", "unless"],
-            "bar" => &["type", "name", "fraction", "width", "style", "if", "unless"],
-            "swatch" => &["type", "name", "block", "count", "selected", "if", "unless"],
-            "space" => &["type", "name", "size", "if", "unless"],
-            "each" => &[
-                "type", "name", "list", "as", "children", "empty", "if", "unless",
-            ],
-            "screen" => return wrong(path, "a screen is the whole, and not a part of one"),
-            other => {
-                return wrong(
-                    path,
-                    format!(
-                        "{other:?} is not one of panel, label, button, bar, swatch, space, each"
-                    ),
-                );
-            }
-        };
-        let what = match kind {
-            "panel" => "a panel",
-            "label" => "a label",
-            "button" => "a button",
-            "bar" => "a bar",
-            "swatch" => "a swatch",
-            "each" => "a repeat",
-            _ => "a space",
+        if kind == "screen" {
+            return wrong(path, "a screen must be the whole, and not a part of one");
+        }
+        let Some((_, what, known)) = PART_KINDS.iter().find(|(name, _, _)| *name == kind) else {
+            let kinds: Vec<&str> = PART_KINDS.iter().map(|(name, _, _)| *name).collect();
+            return wrong(
+                path,
+                format!("a part must be one of {}, not {kind:?}", kinds.join(", ")),
+            );
         };
         let fields = Fields::new(path, what, entries, known)?;
         let needed_text = |key: &str| text(&fields.at(key), fields.need(key)?, false);
@@ -454,7 +514,7 @@ impl Reading {
 fn too_deep<T>(path: &str) -> Result<T, ReadError> {
     wrong(
         path,
-        format!("panels are nested too deeply: at most {MAXIMUM_DEPTH}"),
+        format!("panels must not be nested more than {MAXIMUM_DEPTH} deep"),
     )
 }
 
@@ -469,16 +529,16 @@ fn typed<'data>(path: &str, data: &'data Data) -> Result<(&'data Entries, &'data
     let Data::Map(entries) = data else {
         return wrong(
             path,
-            format!("a dictionary with a \"type\", not {}", data.kind()),
+            format!("must be a dictionary with a \"type\", not {}", data.kind()),
         );
     };
     match entries.iter().find(|(key, _)| key == "type") {
         Some((_, Data::Text(kind))) => Ok((entries, kind)),
         Some((_, other)) => wrong(
             &under(path, "type"),
-            format!("a text, not {}", other.kind()),
+            format!("must be a text, not {}", other.kind()),
         ),
-        None => wrong(path, "there is no \"type\""),
+        None => wrong(path, "must have a \"type\""),
     }
 }
 
@@ -487,21 +547,12 @@ impl Screen {
     pub fn read(data: &Data) -> Result<Self, ReadError> {
         let (entries, kind) = typed("", data)?;
         if kind != "screen" {
-            return wrong("", format!("the whole is of type \"screen\", not {kind:?}"));
+            return wrong(
+                "",
+                format!("the whole must be of type \"screen\", not {kind:?}"),
+            );
         }
-        let known = [
-            "type",
-            "name",
-            "title",
-            "children",
-            "place",
-            "direction",
-            "style",
-            "takes_input",
-            "if",
-            "unless",
-        ];
-        let fields = Fields::new("", "a screen", entries, &known)?;
+        let fields = Fields::new("", "a screen", entries, &SCREEN_KEYS)?;
         let condition = |key: &str| {
             fields
                 .get(key)

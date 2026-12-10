@@ -133,7 +133,7 @@ fn a_key_opens_a_packs_screen_and_a_command_is_sent_only_after_the_player_has_se
     press(&mut player, 1);
     let (source, question) = modal(&mut player).unwrap();
     assert_eq!(source, Source::Confirm);
-    assert_eq!(question.title.as_deref(), Some("Send this command?"));
+    assert_eq!(question.title.as_deref(), Some("Run this command?"));
     assert!(
         matches!(&question.children[0], Node::Label { text, .. } if text == "/gamemode survival"),
         "{question:?}"
@@ -400,4 +400,112 @@ fn a_reload_gives_the_players_the_new_screens_and_scripts_can_show_them() {
     drop(player);
     drop(host);
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// What is under the pointer, when the window is asked to say.
+#[test]
+fn the_inspector_names_the_file_and_place_of_what_is_under_the_pointer() {
+    use game_shell::screen::Whose;
+
+    let (_rig, mut player) = setup();
+    // not asked for: nothing is worked out
+    assert!(screen(&mut player).traces.is_empty());
+    assert_eq!(
+        player.client_command(".screen inspect").as_deref(),
+        Some(
+            "inspecting: point at a part of a screen to see where it was written (.screen inspect again to stop)"
+        )
+    );
+    let shown = player.screen(&ScreenText {
+        status: vec!["where".to_owned()],
+        ..ScreenText::default()
+    });
+    let size = (1280, 720);
+    let laid = shown.layout(size, 2, None, &[]);
+    // the slots of the hotbar: one part of the drawn screen for each of the blocks that can be placed, all written at
+    // children[0].children[0], so what is found is the row of the repeat it was made for
+    let slots: Vec<&ui::PartArea> = laid
+        .areas
+        .iter()
+        .filter(|part| {
+            part.path.len() == 1
+                && part.area.width > 0
+                && shown.sources[part.ui] == Source::Overlay(0)
+        })
+        .collect();
+    assert!(slots.len() >= 2, "{:?}", laid.areas);
+    let third = slots[1];
+    let found = shown
+        .inspected(&laid, third.area.x + 1, third.area.y + 1)
+        .expect("the pointer is on a part");
+    let Whose::File {
+        screen: name,
+        origin,
+    } = &found.whose
+    else {
+        panic!("{:?}", found.whose);
+    };
+    assert_eq!(name.as_str(), "voxunami_cave:hotbar");
+    assert_eq!(origin.path, "children[0].children[0]");
+    assert_eq!(origin.rows, [1]);
+    assert_eq!(found.area, third.area);
+    // what the window itself puts on the screen is said to be the window's
+    let status = laid
+        .areas
+        .iter()
+        .find(|part| shown.sources[part.ui] == Source::Status)
+        .expect("the status line is on the screen");
+    let found = shown
+        .inspected(&laid, status.area.x, status.area.y)
+        .unwrap();
+    assert!(matches!(found.whose, Whose::Code), "{:?}", found.whose);
+    // the same again, off: nothing is kept
+    player.client_command(".screen inspect");
+    assert!(screen(&mut player).traces.is_empty());
+}
+
+#[test]
+fn the_inspector_follows_a_screen_the_player_opens_and_says_what_it_was_written_as() {
+    use game_shell::screen::Whose;
+
+    let (_rig, mut player) = setup();
+    player.client_command(".screen inspect");
+    player.client_command(".screen menus:main");
+    let shown = screen(&mut player);
+    let laid = shown.layout((1280, 720), 2, None, &[]);
+    let opened = shown
+        .sources
+        .iter()
+        .position(|source| *source == Source::Opened)
+        .unwrap();
+    // the second button, "More": written at children[1]
+    let more = laid.area_of(opened, &[1]).unwrap();
+    let found = shown.inspected(&laid, more.x, more.y).unwrap();
+    let Whose::File {
+        screen: name,
+        origin,
+    } = &found.whose
+    else {
+        panic!("{:?}", found.whose);
+    };
+    assert_eq!(name.as_str(), "menus:main");
+    assert_eq!(
+        (origin.path.as_str(), origin.rows.is_empty()),
+        ("children[1]", true)
+    );
+    assert_eq!(
+        found.caption(),
+        "menus:main children[1]",
+        "what the pointer is over, as it is said at the bottom"
+    );
+    // the panel itself, by its border
+    let whole = laid.area_of(opened, &[]).unwrap();
+    let found = shown.inspected(&laid, whole.x, whole.y).unwrap();
+    assert_eq!(found.caption(), "menus:main (the screen itself)");
+    // and what is drawn over it: the outline is of the part, and the words are on the screen
+    let draws = shown.inspector_draws(&laid, (more.x, more.y), (1280, 720), 2);
+    assert!(
+        draws.iter().any(|draw| matches!(draw, ui::Draw::Text { text, .. } if text.contains("menus:main children[1]"))),
+        "{draws:?}"
+    );
 }

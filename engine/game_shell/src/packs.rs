@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use data_packs::{ReadPack, pack_identities, pack_schemas, read_manifest, read_pack_directory};
+use data_packs::{
+    ReadPack, interface_schemas, pack_identities, pack_schemas, read_manifest, read_pack_directory,
+};
 use server::ServedPack;
 
 use crate::definition::{GameContent, GameDefinition};
@@ -200,8 +202,9 @@ Usage: voxunami check-pack GAME DIRECTORY
 const SCHEMA_USAGE: &str = "Write the JSON Schemas of pack files for a game.
 
 Usage: voxunami pack-schema GAME DIRECTORY
-  Writes pack.schema.json, block.schema.json, patch.schema.json and body.schema.json into DIRECTORY (made if it is not there),
-  made from the properties, families of generators and levels the game declares. Name them in the `$schema` key of a pack's files, or give them to
+  Writes pack.schema.json, block.schema.json, patch.schema.json and body.schema.json, and for the files that make an interface
+  screen.schema.json, screen_addition.schema.json, style.schema.json and language.schema.json, into DIRECTORY (made if it is not there),
+  made from the properties, families of generators, levels and live values the game declares. Name them in the `$schema` key of a pack's files, or give them to
   an editor, to complete and check the files as you type.";
 
 /// Checks the packs in the directory named by the arguments against game `G`. `arguments` are the command line after
@@ -278,7 +281,8 @@ pub fn run_pack_schemas<G: GameDefinition>(
     );
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("cannot make {}: {error}", directory.display()))?;
-    for (name, text) in schemas.files() {
+    let interface = interface_schemas(&content.live_values());
+    for (name, text) in schemas.files().into_iter().chain(interface.files()) {
         let path = directory.join(name);
         std::fs::write(&path, text)
             .map_err(|error| format!("cannot write {}: {error}", path.display()))?;

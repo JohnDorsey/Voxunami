@@ -18,12 +18,12 @@ use crate::styles::Styles;
 pub const MAXIMUM_BUTTON_COMMAND: usize = 200;
 
 /// The keys the engine itself takes: no screen may be opened by them.
-const ENGINE_KEYS: [&str; 6] = ["KeyW", "KeyA", "KeyS", "KeyD", "KeyT", "KeyO"];
+pub const ENGINE_KEYS: [&str; 6] = ["KeyW", "KeyA", "KeyS", "KeyD", "KeyT", "KeyO"];
 
 /// What a button of a player's screen has the window do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Does {
-    /// Send this line as the player's typing, after showing it to them and being told to.
+    /// Run this line as the player's typing, after showing it to them and being told to.
     Command(String),
     /// Show this screen instead.
     Open(NamespacedId),
@@ -78,24 +78,24 @@ fn is_key(name: &str) -> bool {
 /// A line a button may send: a command of the server's as typed, with nothing in it that runs anything else.
 fn command(path: &str, line: &str) -> Result<Does, ReadError> {
     if !line.starts_with('/') {
-        return wrong(path, "a button's command is a line that starts with /");
+        return wrong(path, "a button's command must be a line that starts with /");
     }
     if line.contains(['{', '}']) || line.chars().any(char::is_control) {
         return wrong(
             path,
-            "a button's command has no holes ({...}) and no line breaks: the player is shown exactly what is sent",
+            "a button's command must have no holes ({...}) and no line breaks, so that the player is shown exactly what is run",
         );
     }
     if !line.chars().all(|letter| (' '..='~').contains(&letter)) {
         return wrong(
             path,
-            "a button's command is plain ASCII, so that the player is shown exactly what is sent",
+            "a button's command must be plain ASCII, so that the player is shown exactly what is run",
         );
     }
     if line.chars().count() > MAXIMUM_BUTTON_COMMAND {
         return wrong(
             path,
-            format!("a button's command is at most {MAXIMUM_BUTTON_COMMAND} letters"),
+            format!("a button's command must be at most {MAXIMUM_BUTTON_COMMAND} letters"),
         );
     }
     Ok(Does::Command(line.to_owned()))
@@ -128,19 +128,22 @@ fn take_what_buttons_do(
             return Ok(());
         };
         if said.len() > 1 || entries.iter().any(|(key, _)| key == "action") {
-            return wrong(path, "a button has one of action, command, open and close");
+            return wrong(
+                path,
+                "a button must have only one of these: action, command, open, close",
+            );
         }
         let at = format!("{path}.{key}");
         let what = match (key.as_str(), value) {
             ("command", Data::Text(line)) => command(&at, line)?,
-            ("command", _) => return wrong(&at, "a line that starts with /"),
+            ("command", _) => return wrong(&at, "must be a line that starts with /"),
             ("open", Data::Text(name)) => match name.parse() {
                 Ok(name) => Does::Open(name),
-                Err(_) => return wrong(&at, "the screen to open, as pack:name"),
+                Err(_) => return wrong(&at, "must be the screen to open, as pack:name"),
             },
-            ("open", _) => return wrong(&at, "the screen to open, as pack:name"),
+            ("open", _) => return wrong(&at, "must be the screen to open, as pack:name"),
             (_, Data::Truth(true)) => Does::Close,
-            _ => return wrong(&at, "it can only say true"),
+            _ => return wrong(&at, "must say true"),
         };
         let action = format!("window_{}", does.len() + 1);
         entries.retain(|(other, _)| other != key);
@@ -174,17 +177,20 @@ impl ScreenFile {
             for (name, value) in entries.iter() {
                 match (name.as_str(), value) {
                     ("shown", Data::Text(when)) if when == "always" => shown_always = true,
-                    ("shown", _) => return wrong("shown", "it can only say \"always\""),
+                    ("shown", _) => return wrong("shown", "must say \"always\""),
                     ("key", Data::Text(name)) if is_key(name) => {
                         if ENGINE_KEYS.contains(&name.as_str()) {
-                            return wrong("key", format!("the engine uses {name}"));
+                            return wrong(
+                                "key",
+                                format!("must not be {name}, which the engine uses"),
+                            );
                         }
                         key = Some(name.clone());
                     }
                     ("key", _) => {
                         return wrong(
                             "key",
-                            "a letter, digit or function key, as KeyJ, Digit5 or F6",
+                            "must be a letter, digit or function key, as KeyJ, Digit5 or F6",
                         );
                     }
                     _ => {}
@@ -203,13 +209,13 @@ impl ScreenFile {
         if shown_always && (screen.wants_input() || key.is_some()) {
             return wrong(
                 "",
-                "a screen that is always shown takes no input, so it has no button, no key and no takes_input",
+                "a screen that is always shown takes no input, so it must have no button, no key and no takes_input",
             );
         }
         if for_a_script && for_a_window {
             return wrong(
                 "",
-                "a button's action is for a script to wire up, so such a screen has no key and no command, open or close",
+                "a button's action is for a script to wire up, so such a screen must have no key and no command, open or close",
             );
         }
         if for_a_window
@@ -221,7 +227,7 @@ impl ScreenFile {
             return wrong(
                 "",
                 format!(
-                    "a screen that a player's window shows can only use live values, whose names have a namespace: not {given:?}"
+                    "a screen that a player's window shows must use only live values, whose names have a namespace, not {given:?}"
                 ),
             );
         }

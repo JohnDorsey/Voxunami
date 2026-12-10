@@ -398,30 +398,32 @@ pub fn show_screen(
     size: (u32, u32),
     focus: Option<u32>,
 ) -> ui::Layout {
-    show_screen_with_editor(renderer, screen, size, focus, None)
+    show_screen_with_editor(renderer, screen, size, focus, None, None)
 }
 
 /// [`show_screen`] with a text editor the window has open (the script box), drawn over the screen at the bottom left: the
-/// panels of that corner stack above it.
+/// panels of that corner stack above it. With a `pointer` (the window is asked to say what is under it, `.screen inspect`) the
+/// part of a screen under that pixel is outlined and named, over everything.
 pub fn show_screen_with_editor(
     renderer: &mut VoxelRenderer,
     screen: &crate::screen::Screen,
     size: (u32, u32),
     focus: Option<u32>,
     editor: Option<&ui::EditorDrawing>,
+    pointer: Option<(i32, i32)>,
 ) -> ui::Layout {
     let taken: Vec<(ui::Anchor, ui::Rect)> = editor
         .iter()
         .map(|editor| (ui::Anchor::BottomLeft, editor.area))
         .collect();
-    let mut laid = screen.layout(
-        (size.0 as i32, size.1 as i32),
-        ui::scale_for_height(size.1),
-        focus,
-        &taken,
-    );
+    let scale = ui::scale_for_height(size.1);
+    let mut laid = screen.layout((size.0 as i32, size.1 as i32), scale, focus, &taken);
     if let Some(editor) = editor {
         laid.draws.extend(editor.draws.iter().cloned());
+    }
+    if let Some(pointer) = pointer {
+        let said = screen.inspector_draws(&laid, pointer, (size.0 as i32, size.1 as i32), scale);
+        laid.draws.extend(said);
     }
     let rectangles: Vec<OverlayRect> = ui::paint(&laid)
         .into_iter()

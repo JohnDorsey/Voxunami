@@ -462,3 +462,50 @@ fn the_code_in_the_box_is_colored() {
     assert!(keyword != plain && hole != plain && string != plain);
     assert!(keyword != hole && keyword != string && hole != string);
 }
+
+#[test]
+fn while_a_line_is_being_typed_every_key_is_the_lines_and_no_menu_hears_it() {
+    for modal in [false, true] {
+        // (a `t` or a `/` in what is being typed is a letter of it, and opens nothing)
+        for opens in [None, Some(""), Some("/")] {
+            assert_eq!(key_goes_to(true, modal, opens), KeyGoesTo::Line);
+        }
+    }
+}
+
+#[test]
+fn the_keys_that_open_the_chat_and_commands_open_them_over_a_menu_too() {
+    for modal in [false, true] {
+        for first in ["", "/", ".", ">"] {
+            assert_eq!(
+                key_goes_to(false, modal, Some(first)),
+                KeyGoesTo::Opens(first)
+            );
+        }
+    }
+}
+
+#[test]
+fn any_other_key_is_the_menus_if_one_has_the_input_and_else_the_games() {
+    assert_eq!(key_goes_to(false, true, None), KeyGoesTo::Menu);
+    assert_eq!(key_goes_to(false, false, None), KeyGoesTo::Game);
+}
+
+#[test]
+fn over_a_menu_the_script_box_has_the_pointer_only_where_it_is_or_while_a_drag_that_began_in_it_goes_on()
+ {
+    // (modal, pointer over the box, dragging)
+    for (modal, over, dragging, its) in [
+        (false, false, false, true),
+        (false, true, false, true),
+        (true, false, false, false),
+        (true, true, false, true),
+        (true, false, true, true),
+    ] {
+        assert_eq!(
+            script_box_has_the_pointer(modal, over, dragging),
+            its,
+            "{modal} {over} {dragging}"
+        );
+    }
+}

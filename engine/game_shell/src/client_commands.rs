@@ -44,6 +44,9 @@ pub struct ClientSettings {
     pub language: Option<String>,
     /// The screen of the package's that the player has open (`.screen`, a screen's key, or a button of another).
     pub opened_screen: Option<NamespacedId>,
+    /// Whether the window works out where every part of a screen of the package's was written, so that it can say what is
+    /// under the pointer (`.screen inspect`).
+    pub inspect_screens: bool,
 }
 
 /// What `.paint` asks of the window.
@@ -76,6 +79,7 @@ impl ClientSettings {
             paint_requested: None,
             language: None,
             opened_screen: None,
+            inspect_screens: false,
         }
     }
 
@@ -489,7 +493,7 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
     registrar.command(
         CommandSpec::new(
             "screen",
-            "opens a screen of this world's: .screen voxunami_cave:guide, .screen close to put it away, .screen alone lists them",
+            "opens a screen of this world's: .screen voxunami_cave:guide, .screen close to put it away, .screen alone lists them; .screen inspect says, for the part of a screen under the pointer, which file and place it was written in",
         )
         .with_prefix('.')
         .argument(Argument::word("name").optional()),
@@ -507,6 +511,16 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
             if arguments.word(0) == "close" {
                 context.settings_mut().opened_screen = None;
                 return Ok("put away".to_owned());
+            }
+            if arguments.word(0) == "inspect" {
+                let settings = context.settings_mut();
+                settings.inspect_screens = !settings.inspect_screens;
+                return Ok(if settings.inspect_screens {
+                    "inspecting: point at a part of a screen to see where it was written (.screen inspect again to stop)"
+                } else {
+                    "not inspecting"
+                }
+                .to_owned());
             }
             let name = arguments.word(0);
             match there.iter().find(|one| one.as_str() == name) {

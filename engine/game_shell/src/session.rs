@@ -2160,15 +2160,39 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         if self.drawn_language != self.settings.language {
             self.draw_screens_again();
         }
-        let overlays = self.with_client_context(|host, context| host.overlays(context));
+        let tracing = self.settings.inspect_screens;
+        let (overlays, traces): (Vec<ui::Ui>, Vec<Option<crate::screen::Traced>>) = self
+            .with_client_context(|host, context| host.overlays_traced(context, tracing))
+            .into_iter()
+            .unzip();
         let opened = self.with_client_context(|host, context| {
             let name = context.settings().opened_screen.clone()?;
             let file = context.openable_screen(&name)?;
-            host.package_screen(&name, &file, context, &mut BTreeMap::new())
+            let (ui, buttons, trace) =
+                host.package_screen(&name, &file, context, &mut BTreeMap::new(), tracing)?;
+            Some((ui, buttons, trace.map(|trace| (name, trace))))
         });
         let mut screen = crate::screen::build(&self.prompts, &self.forms, &overlays, text);
+        for (index, traced) in traces.into_iter().enumerate() {
+            if let Some(traced) = traced {
+                screen
+                    .traces
+                    .push((crate::screen::Source::Overlay(index), traced));
+            }
+        }
         match opened {
-            Some((ui, buttons)) => screen.show_opened(ui, buttons),
+            Some((ui, buttons, trace)) => {
+                screen.show_opened(ui, buttons);
+                if let Some((screen_name, trace)) = trace {
+                    screen.traces.push((
+                        crate::screen::Source::Opened,
+                        crate::screen::Traced {
+                            screen: screen_name,
+                            trace,
+                        },
+                    ));
+                }
+            }
             // (a screen that a new package no longer has, or has nothing to show of, is put away)
             None => self.settings.opened_screen = None,
         }

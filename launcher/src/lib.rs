@@ -491,10 +491,31 @@ mod tests {
         );
         let written = std::fs::read(&picture).expect("the picture was written");
         assert!(written.starts_with(&[0x89, b'P', b'N', b'G']));
+        // the same with every part outlined: a picture of its own, from the same screen
+        let outlined = packs.0.join("dashboard_outlined.png");
+        assert_eq!(
+            run(vec![
+                "draw-screen".into(),
+                "cave".into(),
+                "hud_pack:dashboard".into(),
+                outlined.to_string_lossy().into_owned(),
+                "--packs".into(),
+                packs.argument(),
+                "--size".into(),
+                "320x200".into(),
+                "--language".into(),
+                "de".into(),
+                "--inspect".into(),
+            ]),
+            Ok(())
+        );
+        let with_outlines = std::fs::read(&outlined).expect("the picture was written");
+        assert!(with_outlines.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_ne!(with_outlines, written);
     }
 
     #[test]
-    fn pack_schema_writes_three_schemas_that_name_the_games_properties() {
+    fn pack_schema_writes_the_schemas_that_name_the_games_properties_and_values() {
         let scratch = Scratch::new("schemas");
         let out = scratch.0.join("schemas");
         assert_eq!(
@@ -509,6 +530,21 @@ mod tests {
             let text = std::fs::read_to_string(out.join(name)).unwrap();
             assert!(text.contains("\"$schema\""), "{name}");
             assert!(text.ends_with('\n'));
+        }
+        // the files that make an interface, with the values this game's window offers
+        for name in [
+            "screen.schema.json",
+            "screen_addition.schema.json",
+            "style.schema.json",
+            "language.schema.json",
+        ] {
+            let text = std::fs::read_to_string(out.join(name)).unwrap();
+            assert!(text.contains("\"$schema\""), "{name}");
+            assert!(text.ends_with('\n'));
+        }
+        let screen = std::fs::read_to_string(out.join("screen.schema.json")).unwrap();
+        for value in ["engine:position", "voxunami_cave:selected"] {
+            assert!(screen.contains(value), "{value}");
         }
         let block = std::fs::read_to_string(out.join("block.schema.json")).unwrap();
         for property in [
