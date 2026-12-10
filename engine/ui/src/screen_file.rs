@@ -18,7 +18,7 @@ use crate::styles::Styles;
 pub const MAXIMUM_BUTTON_COMMAND: usize = 200;
 
 /// The keys the engine itself takes: no screen may be opened by them.
-const ENGINE_KEYS: [&str; 6] = ["KeyW", "KeyA", "KeyS", "KeyD", "KeyT", "KeyO"];
+pub const ENGINE_KEYS: [&str; 6] = ["KeyW", "KeyA", "KeyS", "KeyD", "KeyT", "KeyO"];
 
 /// What a button of a player's screen has the window do.
 #[derive(Clone, Debug, PartialEq, Eq)]

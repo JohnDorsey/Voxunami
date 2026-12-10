@@ -32,11 +32,11 @@ pub use model::{
     MAXIMUM_TEXT_CHARACTERS, Node, Panel, Ui, UiError, next_button,
 };
 pub use paint::{Painted, paint};
-pub use reader::{Data, ReadError};
+pub use reader::{Data, PART_KINDS, ReadError, SCREEN_KEYS};
 pub use screen::{
     Fault, Flow, Fraction, MAXIMUM_FIELDS, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place,
     Screen, ScreenError, Section, Slot, Style, Text, is_name, is_reference,
 };
-pub use screen_file::{Does, Interface, MAXIMUM_BUTTON_COMMAND, ScreenFile};
+pub use screen_file::{Does, ENGINE_KEYS, Interface, MAXIMUM_BUTTON_COMMAND, ScreenFile};
 pub use styles::{Look, StyleChange, Styles};
 pub use wrap::{NO_BREAK_SPACE, wrap_text};

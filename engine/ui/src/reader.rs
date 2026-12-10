@@ -53,6 +53,71 @@ fn wrong<T>(path: &str, problem: impl Into<String>) -> Result<T, ReadError> {
     })
 }
 
+/// The kinds of part, with what each is called in a message and the keys it may have. The reader goes by this table,
+/// and so does the generated schema of screen files, so that the two cannot differ about what a part may say.
+pub const PART_KINDS: [(&str, &str, &[&str]); 7] = [
+    (
+        "panel",
+        "a panel",
+        &[
+            "type",
+            "name",
+            "title",
+            "children",
+            "direction",
+            "style",
+            "if",
+            "unless",
+        ],
+    ),
+    (
+        "label",
+        "a label",
+        &["type", "name", "text", "style", "if", "unless"],
+    ),
+    (
+        "button",
+        "a button",
+        &["type", "name", "text", "action", "if", "unless"],
+    ),
+    (
+        "bar",
+        "a bar",
+        &["type", "name", "fraction", "width", "style", "if", "unless"],
+    ),
+    (
+        "swatch",
+        "a swatch",
+        &["type", "name", "block", "count", "selected", "if", "unless"],
+    ),
+    (
+        "space",
+        "a space",
+        &["type", "name", "size", "if", "unless"],
+    ),
+    (
+        "each",
+        "a repeat",
+        &[
+            "type", "name", "list", "as", "children", "empty", "if", "unless",
+        ],
+    ),
+];
+
+/// The keys of a whole screen.
+pub const SCREEN_KEYS: [&str; 10] = [
+    "type",
+    "name",
+    "title",
+    "children",
+    "place",
+    "direction",
+    "style",
+    "takes_input",
+    "if",
+    "unless",
+];
+
 /// A part as a dictionary: what it holds by key, with what was not asked for left over to be refused.
 struct Fields<'data> {
     path: String,
@@ -361,43 +426,15 @@ impl Reading {
             );
         }
         let (entries, kind) = typed(path, data)?;
-        let known: &[&str] = match kind {
-            "panel" => &[
-                "type",
-                "name",
-                "title",
-                "children",
-                "direction",
-                "style",
-                "if",
-                "unless",
-            ],
-            "label" => &["type", "name", "text", "style", "if", "unless"],
-            "button" => &["type", "name", "text", "action", "if", "unless"],
-            "bar" => &["type", "name", "fraction", "width", "style", "if", "unless"],
-            "swatch" => &["type", "name", "block", "count", "selected", "if", "unless"],
-            "space" => &["type", "name", "size", "if", "unless"],
-            "each" => &[
-                "type", "name", "list", "as", "children", "empty", "if", "unless",
-            ],
-            "screen" => return wrong(path, "a screen must be the whole, and not a part of one"),
-            other => {
-                return wrong(
-                    path,
-                    format!(
-                        "a part must be one of panel, label, button, bar, swatch, space, each, not {other:?}"
-                    ),
-                );
-            }
-        };
-        let what = match kind {
-            "panel" => "a panel",
-            "label" => "a label",
-            "button" => "a button",
-            "bar" => "a bar",
-            "swatch" => "a swatch",
-            "each" => "a repeat",
-            _ => "a space",
+        if kind == "screen" {
+            return wrong(path, "a screen must be the whole, and not a part of one");
+        }
+        let Some((_, what, known)) = PART_KINDS.iter().find(|(name, _, _)| *name == kind) else {
+            let kinds: Vec<&str> = PART_KINDS.iter().map(|(name, _, _)| *name).collect();
+            return wrong(
+                path,
+                format!("a part must be one of {}, not {kind:?}", kinds.join(", ")),
+            );
         };
         let fields = Fields::new(path, what, entries, known)?;
         let needed_text = |key: &str| text(&fields.at(key), fields.need(key)?, false);
@@ -515,19 +552,7 @@ impl Screen {
                 format!("the whole must be of type \"screen\", not {kind:?}"),
             );
         }
-        let known = [
-            "type",
-            "name",
-            "title",
-            "children",
-            "place",
-            "direction",
-            "style",
-            "takes_input",
-            "if",
-            "unless",
-        ];
-        let fields = Fields::new("", "a screen", entries, &known)?;
+        let fields = Fields::new("", "a screen", entries, &SCREEN_KEYS)?;
         let condition = |key: &str| {
             fields
                 .get(key)

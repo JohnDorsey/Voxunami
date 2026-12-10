@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn pack_schema_writes_three_schemas_that_name_the_games_properties() {
+    fn pack_schema_writes_the_schemas_that_name_the_games_properties_and_values() {
         let scratch = Scratch::new("schemas");
         let out = scratch.0.join("schemas");
         assert_eq!(
@@ -509,6 +509,21 @@ mod tests {
             let text = std::fs::read_to_string(out.join(name)).unwrap();
             assert!(text.contains("\"$schema\""), "{name}");
             assert!(text.ends_with('\n'));
+        }
+        // the files that make an interface, with the values this game's window offers
+        for name in [
+            "screen.schema.json",
+            "screen_addition.schema.json",
+            "style.schema.json",
+            "language.schema.json",
+        ] {
+            let text = std::fs::read_to_string(out.join(name)).unwrap();
+            assert!(text.contains("\"$schema\""), "{name}");
+            assert!(text.ends_with('\n'));
+        }
+        let screen = std::fs::read_to_string(out.join("screen.schema.json")).unwrap();
+        for value in ["engine:position", "voxunami_cave:selected"] {
+            assert!(screen.contains(value), "{value}");
         }
         let block = std::fs::read_to_string(out.join("block.schema.json")).unwrap();
         for property in [

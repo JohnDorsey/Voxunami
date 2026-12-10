@@ -449,7 +449,7 @@ fn what_a_repeat_may_not_hold_is_refused_when_it_is_read() {
     );
     assert_eq!(
         said(label("a..b")),
-        "children[0].text: a value is a name, or a name and its fields with dots between: not \"a..b\""
+        "children[0].text: a value must be a name, or a name and its fields with dots between, not \"a..b\""
     );
     assert_eq!(
         said(part(

@@ -346,7 +346,9 @@ voxunami draw-screen cave voxunami_cave:inventory inventory.png --packs packs --
 
 ```
 voxunami check-pack cave packs        what the server would say, for every pack in `packs`
-voxunami pack-schema cave schemas     writes pack.schema.json, block.schema.json, patch.schema.json, body.schema.json
+voxunami pack-schema cave schemas     writes pack.schema.json, block.schema.json, patch.schema.json, body.schema.json,
+                                      and for screens: screen.schema.json, screen_addition.schema.json, style.schema.json,
+                                      language.schema.json
 ```
 
 `check-pack` loads the packs exactly as a server does and prints *every* problem, each with the file and the place in it:
@@ -362,6 +364,12 @@ relative to the file works in most editors) and the editor completes and checks 
 ```json
 { "$schema": "../../schemas/block.schema.json", "color": [0.9, 0.9, 0.95] }
 ```
+
+The schemas of screens work the same way: `"$schema": "../../schemas/screen.schema.json"` in a file of `screens/` (and `screen_addition`, `style` and
+`language` for the other folders). The keys of every kind of part come from the very table the game reads files by, and the live values the game's
+window offers are listed beside every `{"value": ...}` with what each holds, so an editor can say what is there. The schema asks that a key be left out and
+not set to `null`, which the game would take as left out. It cannot say which values, screens and panels exist, that a file is for a window or for a script and
+not both, how deep a screen nests, or that a name is free: those are `check-pack`'s.
 
 A schema can check the shape of a file, not everything: that a box has some size, that a state number is one the block has,
 that a name is free, that dependencies exist and do not form a loop, and that a `test` holds are checked only by `check-pack` (and

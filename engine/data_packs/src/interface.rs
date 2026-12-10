@@ -244,7 +244,7 @@ pub(crate) fn check_openings(interface: &InterfaceFiles, errors: &mut Vec<PackEr
             };
             let problem = match read.screens.get(target) {
                 None => format!(
-                    "a button must open a screen that there is, and there is no screen {target}"
+                    "a button must open a screen that exists, and there is no screen {target}"
                 ),
                 Some(other) if other.shown_always || !other.is_for_a_window() => {
                     format!(
