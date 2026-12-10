@@ -68,7 +68,7 @@ driven by the stream, so a replay shows exactly what the player saw, and a clien
   tree is checked on both ends (a depth and size limit, text length, a button identifier is unique within a form) so a hostile server
   cannot make a client do unbounded work.
 - **Input:** a modal form releases the mouse (the window already captures it on a click, gives it back while Left Alt is held, takes it again when the player comes back to the window with Left Alt up, and a modal form releases it on Esc), the player clicks a
-  button or presses its number, and Esc dismisses it; the world stops taking mouse and movement keys while a modal is open. A
+  button or presses its number, and Esc dismisses it; the world stops taking mouse and movement keys while a modal is open. The chat and commands still open over it (T, `/`, `.`, `>`; the owner, 2026-12-10): while something is being typed every key is the line's, so none presses a button, the line and the replies are drawn over the menu (under a question), and a menu that appears meanwhile does not drop the line. A
   replay shows the form and never answers.
 - **Replay and tests:** what is drawn is a function of the stream, local settings and the screen size. Tests render pictures headless and pin them,
   as the Cave pictures tests do, and the golden sessions do not move (no golden session shows a form).

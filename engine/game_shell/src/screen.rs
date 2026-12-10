@@ -6,7 +6,8 @@
 //! of what the keys and the mouse did, so it can be tested without a window; the window only feeds it input and draws what
 //! [`ui::layout`] makes of it.
 //!
-//! The topmost modal interface (the last one in the list that is modal) takes the player's input: the world hears
+//! The topmost modal interface (the last one in the list that is modal) takes the player's input, but for the keys that
+//! open the chat or a command and what is then typed (`command_entry::key_goes_to`): the world hears
 //! nothing while there is one.
 
 use std::collections::BTreeMap;
@@ -378,8 +379,9 @@ pub fn build(
         add(Source::Form(form.id), form.ui.clone());
     }
     // The command line sits closest to the bottom edge and the reply stacks above it.
+    let mut said_and_typed = Vec::new();
     if let Some(typing) = &text.typing {
-        add(
+        said_and_typed.push((
             Source::Typing,
             lines(
                 Anchor::BottomLeft,
@@ -387,10 +389,10 @@ pub fn build(
                 Color::WHITE,
                 std::slice::from_ref(typing),
             ),
-        );
+        ));
     }
     if !text.messages.is_empty() {
-        add(
+        said_and_typed.push((
             Source::Reply,
             lines(
                 Anchor::BottomLeft,
@@ -398,7 +400,17 @@ pub fn build(
                 REPLY_TEXT,
                 &text.messages,
             ),
-        );
+        ));
+    }
+    // While a line is being typed they are over the menus, so that a menu open behind does not dim or cover them; else
+    // under.
+    let over_the_menus = if text.typing.is_some() {
+        std::mem::take(&mut said_and_typed)
+    } else {
+        Vec::new()
+    };
+    for (source, ui) in said_and_typed {
+        add(source, ui);
     }
     for modal in [false, true] {
         for form in forms.iter().filter(|form| {
@@ -406,6 +418,9 @@ pub fn build(
         }) {
             add(Source::Form(form.id), form.ui.clone());
         }
+    }
+    for (source, ui) in over_the_menus {
+        add(source, ui);
     }
     if let Some(oldest) = questions.first() {
         add(
@@ -546,7 +561,8 @@ impl Screen {
         let at = self
             .sources
             .iter()
-            .position(|source| matches!(source, Source::Question(_)))
+            // (under a line being typed too)
+            .position(|source| matches!(source, Source::Question(_) | Source::Typing))
             .unwrap_or(self.sources.len());
         self.sources.insert(at, Source::Opened);
         self.uis.insert(at, ui);
@@ -951,15 +967,16 @@ mod tests {
             ],
             &text(&["players 1"], Some("/gamemode"), Some("done")),
         );
-        // The status, the command line and its reply, then the panels of the server before its modals, then the question.
+        // The status, then the panels of the server before its modals, then what is being typed and its reply over them,
+        // then the question.
         assert_eq!(
             screen.sources,
             [
                 Source::Status,
-                Source::Typing,
-                Source::Reply,
                 Source::Form(FormId::new(1)),
                 Source::Form(FormId::new(2)),
+                Source::Typing,
+                Source::Reply,
                 Source::Question(Id::new(4)),
             ]
         );
@@ -1794,5 +1811,47 @@ mod tests {
             let found = screen.inspected(&laid, area.x, area.y).unwrap();
             assert_eq!(found.caption(), format!("{name} children[1]"));
         }
+    }
+
+    #[test]
+    fn while_a_line_is_typed_it_and_the_replies_are_drawn_over_the_menu_that_still_has_the_input() {
+        let forms = [shown(FormId::new(1), &tall(1))];
+        let typed = text(&["players 1"], Some("hello"), Some("a reply"));
+        let mut screen = build(&[], &forms, &[], &typed);
+        screen.show_opened(tall(1), BTreeMap::from([(1, "a".to_owned())]));
+        assert_eq!(
+            screen.sources,
+            [
+                Source::Status,
+                Source::Form(FormId::new(1)),
+                Source::Opened,
+                Source::Typing,
+                Source::Reply,
+            ]
+        );
+        assert_eq!(screen.modal(), Some(2), "the menu has the input as before");
+        // a question of the engine's or the server's stays over what is typed
+        let asked = [question(1, "Sure?", &["yes"])];
+        let mut screen = build(&asked, &[], &[], &typed);
+        screen.show_opened(tall(1), BTreeMap::new());
+        screen.ask_to_send("/fly");
+        assert_eq!(
+            screen.sources[1..],
+            [
+                Source::Opened,
+                Source::Typing,
+                Source::Reply,
+                Source::Question(PromptId::new(1)),
+                Source::Confirm,
+            ]
+        );
+        // with nothing being typed the replies are under the menu, as before
+        let quiet = text(&[], None, Some("a reply"));
+        let mut screen = build(&[], &forms, &[], &quiet);
+        screen.show_opened(tall(1), BTreeMap::new());
+        assert_eq!(
+            screen.sources,
+            [Source::Reply, Source::Form(FormId::new(1)), Source::Opened]
+        );
     }
 }

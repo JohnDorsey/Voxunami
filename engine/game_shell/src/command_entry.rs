@@ -57,6 +57,37 @@ pub fn opens_a_command(
     }
 }
 
+/// Where a key that is pressed goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyGoesTo {
+    /// Into the line or the script being typed.
+    Line,
+    /// It opens a line, starting with this.
+    Opens(&'static str),
+    /// To the menu that has the player's input.
+    Menu,
+    /// To the game.
+    Game,
+}
+
+/// While something is being typed every key is its own, so that no key of it presses a button. Else a key that opens the
+/// chat or a command does so, with a menu open or not (`opens` is what [`opens_a_command`] says of it); any other key is
+/// the menu's if `modal` (a menu has the player's input), and else the game's.
+pub(crate) fn key_goes_to(typing: bool, modal: bool, opens: Option<&'static str>) -> KeyGoesTo {
+    match opens {
+        _ if typing => KeyGoesTo::Line,
+        Some(first) => KeyGoesTo::Opens(first),
+        None if modal => KeyGoesTo::Menu,
+        None => KeyGoesTo::Game,
+    }
+}
+
+/// Whether the mouse is the open script box's: all of it, unless a menu has the input too; then only where the box is, or
+/// while a drag that began in it goes on.
+pub(crate) fn script_box_has_the_pointer(modal: bool, over_the_box: bool, dragging: bool) -> bool {
+    !modal || over_the_box || dragging
+}
+
 /// Which of the keys that change what others do are down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {

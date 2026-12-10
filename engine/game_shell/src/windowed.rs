@@ -26,7 +26,8 @@ use crate::client_commands::PaintRequest;
 use crate::client_plugin::MouseButton as GameButton;
 use crate::clipboard::Clipboard;
 use crate::command_entry::{
-    CommandEntry, Line, Modifiers, Typed, classify, draw_script_box, opens_a_command,
+    CommandEntry, KeyGoesTo, Line, Modifiers, Typed, classify, draw_script_box, key_goes_to,
+    opens_a_command, script_box_has_the_pointer,
 };
 use crate::definition::GameDefinition;
 use crate::files::{
@@ -524,6 +525,16 @@ impl<G: GameDefinition> Viewer<G> {
         }
     }
 
+    /// Whether what the mouse does now is the script box's.
+    fn mouse_is_the_script_boxs(&self) -> bool {
+        self.entry.script().is_some()
+            && script_box_has_the_pointer(
+                self.modal_has_the_input(),
+                self.pointer_is_in_the_script_box(),
+                self.selecting,
+            )
+    }
+
     /// Whether the pointer is over the script box.
     fn pointer_is_in_the_script_box(&self) -> bool {
         self.script_drawing.as_ref().is_some_and(|drawing| {
@@ -579,7 +590,7 @@ impl<G: GameDefinition> Viewer<G> {
     }
 
     /// Notices that an interface that takes the player's input has appeared or gone, or been replaced by another: the mouse is let
-    /// go, the keys held are forgotten, a half typed command is dropped, and no button has the focus.
+    /// go, the keys held are forgotten, and no button has the focus. A line being typed stays, and keeps the keys.
     fn follow_the_modal(&mut self, screen: &Screen) {
         let source = screen.modal().map(|index| screen.sources[index]);
         if source == self.modal_source {
@@ -587,7 +598,6 @@ impl<G: GameDefinition> Viewer<G> {
         }
         if source.is_some() && self.session.mode() == Mode::Playing {
             self.keys.clear();
-            self.entry.cancel();
             self.set_mouse_captured(false);
         }
         self.focus = None;
@@ -626,11 +636,17 @@ impl<G: GameDefinition> Viewer<G> {
     fn click_on_the_screen(&mut self) {
         let screen = self.screen();
         let size = self.size();
+        // (laid out as it was drawn, with the script box taking its corner)
+        let taken: Vec<(ui::Anchor, ui::Rect)> = self
+            .script_drawing
+            .iter()
+            .map(|editor| (ui::Anchor::BottomLeft, editor.area))
+            .collect();
         let laid = screen.layout(
             (size.0 as i32, size.1 as i32),
             ui::scale_for_height(size.1),
             None,
-            &[],
+            &taken,
         );
         if let Some(action) = screen.click(&laid, self.cursor.0 as i32, self.cursor.1 as i32) {
             self.do_on_the_screen(action);
@@ -1328,29 +1344,9 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
-                        // An interface that takes the input takes every key: the world hears none.
-                        ElementState::Pressed if viewer.modal_has_the_input() => {
-                            // (a key held down moves among the buttons, and presses nothing again)
-                            if let Some(key) = screen_key(code, viewer.modifiers.shift)
-                                && (!event.repeat
-                                    || matches!(key, ScreenKey::Next | ScreenKey::Previous))
-                            {
-                                viewer.press_on_the_screen(key);
-                            }
-                            if code == KeyCode::Escape {
-                                viewer.set_mouse_captured(false);
-                            }
-                        }
-                        ElementState::Pressed if viewer.entry.is_active() => {
-                            viewer.press_while_typing(
-                                &event.logical_key,
-                                code,
-                                event.text.as_deref(),
-                            );
-                        }
                         ElementState::Pressed => {
                             // A recording takes no commands for the server, but the window's own work.
-                            let opened_with = opens_a_command(
+                            let opens = opens_a_command(
                                 event.text.as_deref(),
                                 event.repeat,
                                 false,
@@ -1359,25 +1355,51 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                             .filter(|&first| {
                                 viewer.session.mode() == Mode::Playing || first == "."
                             });
-                            if let Some(first) = opened_with {
-                                // Typing is not moving: let go of every key.
-                                viewer.keys.clear();
-                                viewer.entry.begin(first);
-                                println!(
-                                    "typing: Enter sends the line, Esc drops it (a script: Ctrl+Enter runs it)"
-                                );
-                            } else if code == KeyCode::Escape {
-                                // (Left Alt gives the pointer back; Escape is not for that.)
-                                viewer.keys.insert(code);
-                            } else {
-                                // (a screen of another player's that waits has the key before the game does)
-                                if !viewer.keys.contains(&code)
-                                    && !(code == KeyCode::KeyO
-                                        && viewer.session.open_waiting_screen())
-                                {
-                                    viewer.session.key_pressed(code);
+                            match key_goes_to(
+                                viewer.entry.is_active(),
+                                viewer.modal_has_the_input(),
+                                opens,
+                            ) {
+                                KeyGoesTo::Line => viewer.press_while_typing(
+                                    &event.logical_key,
+                                    code,
+                                    event.text.as_deref(),
+                                ),
+                                KeyGoesTo::Opens(first) => {
+                                    // Typing is not moving: let go of every key.
+                                    viewer.keys.clear();
+                                    viewer.entry.begin(first);
+                                    println!(
+                                        "typing: Enter sends the line, Esc drops it (a script: Ctrl+Enter runs it)"
+                                    );
                                 }
-                                viewer.keys.insert(code);
+                                // A menu that has the input takes every other key: the world hears none.
+                                KeyGoesTo::Menu => {
+                                    // (a key held down moves among the buttons, and presses nothing again)
+                                    if let Some(key) = screen_key(code, viewer.modifiers.shift)
+                                        && (!event.repeat
+                                            || matches!(key, ScreenKey::Next | ScreenKey::Previous))
+                                    {
+                                        viewer.press_on_the_screen(key);
+                                    }
+                                    if code == KeyCode::Escape {
+                                        viewer.set_mouse_captured(false);
+                                    }
+                                }
+                                // (Left Alt gives the pointer back; Escape is not for that.)
+                                KeyGoesTo::Game if code == KeyCode::Escape => {
+                                    viewer.keys.insert(code);
+                                }
+                                KeyGoesTo::Game => {
+                                    // (a screen of another player's that waits has the key before the game does)
+                                    if !viewer.keys.contains(&code)
+                                        && !(code == KeyCode::KeyO
+                                            && viewer.session.open_waiting_screen())
+                                    {
+                                        viewer.session.key_pressed(code);
+                                    }
+                                    viewer.keys.insert(code);
+                                }
                             }
                         }
                         ElementState::Released => {
@@ -1386,10 +1408,9 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                     }
                 }
             }
-            // While the script box is open the mouse points at its text: nothing of it reaches the world.
-            WindowEvent::MouseInput { state, button, .. }
-                if viewer.entry.script().is_some() && !viewer.modal_has_the_input() =>
-            {
+            // While the script box is open the mouse points at its text: nothing of it reaches the world. (A menu open too has
+            // what is not over the box.)
+            WindowEvent::MouseInput { state, button, .. } if viewer.mouse_is_the_script_boxs() => {
                 if button == MouseButton::Left {
                     viewer.selecting =
                         state == ElementState::Pressed && viewer.pointer_is_in_the_script_box();
@@ -1423,9 +1444,7 @@ impl<G: GameDefinition> ApplicationHandler for App<G> {
                 (MouseButton::Right, true) => viewer.session.mouse_pressed(GameButton::Secondary),
                 _ => {}
             },
-            WindowEvent::MouseWheel { delta, .. }
-                if viewer.entry.script().is_some() && !viewer.modal_has_the_input() =>
-            {
+            WindowEvent::MouseWheel { delta, .. } if viewer.mouse_is_the_script_boxs() => {
                 let notches = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => {
                         viewer.wheel.add_lines(f64::from(lines))
