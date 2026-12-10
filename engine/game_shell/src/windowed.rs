@@ -1022,12 +1022,21 @@ impl<G: GameDefinition> Viewer<G> {
             .entry
             .script_mut()
             .map(|editor| draw_script_box(editor, size));
+        // (what is under the pointer, or under the crosshair while the mouse turns the camera, as paint mode has it)
+        let pointer = if !self.session.settings().inspect_screens {
+            None
+        } else if self.mouse_captured {
+            Some((size.0 as i32 / 2, size.1 as i32 / 2))
+        } else {
+            Some((self.cursor.0 as i32, self.cursor.1 as i32))
+        };
         show_screen_with_editor(
             &mut self.renderer,
             &screen,
             size,
             self.focus,
             self.script_drawing.as_ref(),
+            pointer,
         );
 
         let (frame, reconfigure) = match self.surface.get_current_texture() {

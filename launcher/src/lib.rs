@@ -491,6 +491,27 @@ mod tests {
         );
         let written = std::fs::read(&picture).expect("the picture was written");
         assert!(written.starts_with(&[0x89, b'P', b'N', b'G']));
+        // the same with every part outlined: a picture of its own, from the same screen
+        let outlined = packs.0.join("dashboard_outlined.png");
+        assert_eq!(
+            run(vec![
+                "draw-screen".into(),
+                "cave".into(),
+                "hud_pack:dashboard".into(),
+                outlined.to_string_lossy().into_owned(),
+                "--packs".into(),
+                packs.argument(),
+                "--size".into(),
+                "320x200".into(),
+                "--language".into(),
+                "de".into(),
+                "--inspect".into(),
+            ]),
+            Ok(())
+        );
+        let with_outlines = std::fs::read(&outlined).expect("the picture was written");
+        assert!(with_outlines.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_ne!(with_outlines, written);
     }
 
     #[test]

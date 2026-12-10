@@ -63,11 +63,24 @@ pub struct ButtonArea {
     pub ui: usize,
 }
 
-/// What to paint, and where the buttons are.
+/// Where a part of an interface landed. `path` is its place in the interface's tree as it was given, the index of the child in
+/// each panel going down from the root (the root panel itself is `[]`), whatever was done to make it fit: text broken into
+/// lines is still the one label, so it has an area for each line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartArea {
+    /// The index (in the list given to [`layout`]) of the interface it belongs to.
+    pub ui: usize,
+    pub path: Vec<usize>,
+    pub area: Rect,
+}
+
+/// What to paint, and where the buttons and the parts are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     pub draws: Vec<Draw>,
     pub buttons: Vec<ButtonArea>,
+    /// Every part, a panel before what is in it.
+    pub areas: Vec<PartArea>,
 }
 
 impl Layout {
@@ -77,6 +90,33 @@ impl Layout {
             .iter()
             .rev()
             .find(|button| button.area.contains(x, y))
+    }
+
+    /// The innermost part of the interface drawn last that is under a pixel, if any.
+    pub fn part_at(&self, x: i32, y: i32) -> Option<&PartArea> {
+        self.areas
+            .iter()
+            .rev()
+            .find(|part| part.area.contains(x, y))
+    }
+
+    /// Where a part is: the whole of it, if it is in several lines.
+    pub fn area_of(&self, ui: usize, path: &[usize]) -> Option<Rect> {
+        self.areas
+            .iter()
+            .filter(|part| part.ui == ui && part.path == path)
+            .map(|part| part.area)
+            .reduce(|first, next| {
+                let (left, top) = (first.x.min(next.x), first.y.min(next.y));
+                let right = (first.x + first.width).max(next.x + next.width);
+                let bottom = (first.y + first.height).max(next.y + next.height);
+                Rect {
+                    x: left,
+                    y: top,
+                    width: right - left,
+                    height: bottom - top,
+                }
+            })
     }
 }
 
@@ -161,9 +201,12 @@ fn measure_panel(panel: &Panel) -> Size {
 struct Painter<'a> {
     draws: &'a mut Vec<Draw>,
     buttons: &'a mut Vec<ButtonArea>,
+    areas: &'a mut Vec<PartArea>,
     scale: i32,
     focus: Option<u32>,
     ui: usize,
+    /// The place in the interface's tree, as it was given, of what is being painted.
+    path: Vec<usize>,
 }
 
 impl Painter<'_> {
@@ -189,10 +232,20 @@ impl Painter<'_> {
         });
     }
 
-    /// Paints a panel with its top left at a pixel.
-    fn panel(&mut self, x: i32, y: i32, panel: &Panel) {
+    /// Paints a panel with its top left at a pixel. `sources` says where each of its children was in the tree given.
+    fn panel(&mut self, x: i32, y: i32, panel: &Panel, sources: &[Source]) {
         let size = measure_panel(panel);
         let scale = self.scale;
+        self.areas.push(PartArea {
+            ui: self.ui,
+            path: self.path.clone(),
+            area: Rect {
+                x,
+                y,
+                width: size.width * scale,
+                height: size.height * scale,
+            },
+        });
         let [red, green, blue] = panel.border.0;
         self.rect(x, y, size, [red, green, blue, 255]);
         let inner = Size {
@@ -212,9 +265,24 @@ impl Painter<'_> {
             self.text(cursor_x, cursor_y, title, panel.title_color);
             cursor_y += (GLYPH + if panel.children.is_empty() { 0 } else { GAP }) * scale;
         }
-        for child in &panel.children {
+        for (child, source) in panel.children.iter().zip(sources) {
             let child_size = measure(child, panel.direction);
-            self.node(cursor_x, cursor_y, child);
+            self.path.push(source.index);
+            // (a panel's own area is put by the panel)
+            if !matches!(child, Node::Panel(_)) {
+                self.areas.push(PartArea {
+                    ui: self.ui,
+                    path: self.path.clone(),
+                    area: Rect {
+                        x: cursor_x,
+                        y: cursor_y,
+                        width: child_size.width * scale,
+                        height: child_size.height * scale,
+                    },
+                });
+            }
+            self.node(cursor_x, cursor_y, child, &source.children);
+            self.path.pop();
             match panel.direction {
                 Direction::Row => cursor_x += (child_size.width + GAP) * scale,
                 Direction::Column => cursor_y += (child_size.height + GAP) * scale,
@@ -222,10 +290,10 @@ impl Painter<'_> {
         }
     }
 
-    fn node(&mut self, x: i32, y: i32, node: &Node) {
+    fn node(&mut self, x: i32, y: i32, node: &Node, sources: &[Source]) {
         let scale = self.scale;
         match node {
-            Node::Panel(panel) => self.panel(x, y, panel),
+            Node::Panel(panel) => self.panel(x, y, panel, sources),
             Node::Label { text, color } => self.text(x, y, text, *color),
             Node::Button { id, text } => {
                 let size = measure(node, Direction::Row);
@@ -325,40 +393,80 @@ impl Painter<'_> {
     }
 }
 
-/// The panel with the text of its labels broken into lines that fit `units` of width (the width its content may have), and the panels in it too, to what is left of that.
+/// Where a child of a panel that was made to fit was in the panel it was made from: the index it had, and what the children of
+/// a panel among them came from.
+struct Source {
+    index: usize,
+    children: Vec<Source>,
+}
+
+/// What the children of a panel came from when none was changed.
+fn unchanged(panel: &Panel) -> Vec<Source> {
+    panel
+        .children
+        .iter()
+        .enumerate()
+        .map(|(index, child)| Source {
+            index,
+            children: match child {
+                Node::Panel(inner) => unchanged(inner),
+                _ => Vec::new(),
+            },
+        })
+        .collect()
+}
+
+/// The panel with the text of its labels broken into lines that fit `units` of width (the width its content may have), and the panels in it too, to what is left of that, and where each child came from.
 /// The labels of a row are left as they are: nothing says how a row is to share its width.
-fn wrapped(panel: &Panel, units: i32) -> Panel {
+fn wrapped(panel: &Panel, units: i32) -> (Panel, Vec<Source>) {
     if panel.direction == Direction::Row {
-        return panel.clone();
+        return (panel.clone(), unchanged(panel));
     }
     let columns = letters_in(units);
     let mut children = Vec::with_capacity(panel.children.len());
-    for child in &panel.children {
+    let mut sources = Vec::with_capacity(panel.children.len());
+    for (index, child) in panel.children.iter().enumerate() {
         match child {
             Node::Label { text, color } => {
-                children.extend(
-                    wrap_text(text, columns)
-                        .into_iter()
-                        .map(|line| Node::Label {
-                            text: line,
-                            color: *color,
-                        }),
-                );
+                for line in wrap_text(text, columns) {
+                    children.push(Node::Label {
+                        text: line,
+                        color: *color,
+                    });
+                    sources.push(Source {
+                        index,
+                        children: Vec::new(),
+                    });
+                }
             }
             Node::Panel(inner) => {
-                children.push(Node::Panel(wrapped(inner, units - 2 * (PADDING + BORDER))));
+                let (inner, inside) = wrapped(inner, units - 2 * (PADDING + BORDER));
+                children.push(Node::Panel(inner));
+                sources.push(Source {
+                    index,
+                    children: inside,
+                });
             }
-            other => children.push(other.clone()),
+            other => {
+                children.push(other.clone());
+                sources.push(Source {
+                    index,
+                    children: Vec::new(),
+                });
+            }
         }
     }
-    Panel {
-        title: panel.title.clone(),
-        color: panel.color,
-        title_color: panel.title_color,
-        border: panel.border,
-        direction: panel.direction,
-        children,
-    }
+    (
+        Panel {
+            title: panel.title.clone(),
+            color: panel.color,
+            title_color: panel.title_color,
+            border: panel.border,
+            direction: panel.direction,
+            children,
+        },
+        sources,
+    )
 }
 
 /// How many letters a width of units holds, at least one.
@@ -368,7 +476,7 @@ fn letters_in(units: i32) -> usize {
 
 /// Takes the last lines off a column of text that is taller than `units` until it fits, and says so with dots at the end of the last line left: a text that is longer
 /// than the screen is tall (a very long reply) is cut and not drawn off it.
-fn cut_to_height(panel: &mut Panel, units: i32, columns: usize) {
+fn cut_to_height(panel: &mut Panel, sources: &mut Vec<Source>, units: i32, columns: usize) {
     // Only a panel of nothing but text (what the window says, and a reply): a button, a bar or a swatch that was cut off could not be answered or shown, and the work of
     // a description that is not that is bounded by its limits.
     let only_text = panel
@@ -381,6 +489,7 @@ fn cut_to_height(panel: &mut Panel, units: i32, columns: usize) {
     let mut cut = false;
     while measure_panel(panel).height > units && panel.children.len() > 1 {
         panel.children.pop();
+        sources.pop();
         cut = true;
     }
     if cut && let Some(Node::Label { text, .. }) = panel.children.last_mut() {
@@ -421,9 +530,10 @@ pub fn layout_beside(
     for (index, ui) in uis.iter().enumerate() {
         // Text wider than the screen is broken into lines, and text taller than it is cut.
         let content = screen.0 / scale - 2 * MARGIN - 2 * (PADDING + BORDER);
-        let mut root = wrapped(&ui.root, content);
+        let (mut root, mut sources) = wrapped(&ui.root, content);
         cut_to_height(
             &mut root,
+            &mut sources,
             screen.1 / scale - 2 * MARGIN,
             letters_in(content),
         );
@@ -456,11 +566,13 @@ pub fn layout_beside(
         let mut painter = Painter {
             draws: &mut result.draws,
             buttons: &mut result.buttons,
+            areas: &mut result.areas,
             scale,
             focus,
             ui: index,
+            path: Vec::new(),
         };
-        painter.panel(x, y, &root);
+        painter.panel(x, y, &root, &sources);
     }
     result
 }

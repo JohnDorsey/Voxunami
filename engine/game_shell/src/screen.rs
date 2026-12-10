@@ -191,6 +191,67 @@ impl ConfirmGuard {
     }
 }
 
+/// Where a screen of the package's was written, kept while the window is asked to say what is under the pointer
+/// (`.screen inspect`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Traced {
+    pub screen: NamespacedId,
+    pub trace: ui::Trace,
+}
+
+/// Whose a part under the pointer is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// Written in a file of a game, a pack or the player's own folder, at this place.
+    File {
+        screen: NamespacedId,
+        origin: ui::Origin,
+    },
+    /// Of a screen a script shows, which no file of the player's holds.
+    Script,
+    /// Made by the window's own code or a plugin's.
+    Code,
+}
+
+/// What is under the pointer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inspected {
+    pub whose: Whose,
+    /// All of the part, if it is in several lines.
+    pub area: ui::Rect,
+}
+
+impl Inspected {
+    /// What to say of it: the screen, the place in its file, and which rows of its repeats it is made for, counted from 0
+    /// as the places are.
+    pub fn caption(&self) -> String {
+        match &self.whose {
+            Whose::File { screen, origin } => format!("{screen} {}", said(origin)),
+            Whose::Script => "a screen a script shows".to_owned(),
+            Whose::Code => "drawn by the game's code, not by a file".to_owned(),
+        }
+    }
+}
+
+/// Where a part was written, in words: its place in the file and the rows of the repeats it was made for, counted from 0 as
+/// the places are (`children[0].children[0] (row 1, then row 4)`).
+pub fn said(origin: &ui::Origin) -> String {
+    if origin.path.is_empty() {
+        return "(the screen itself)".to_owned();
+    }
+    let mut rows = origin.rows.iter();
+    match rows.next() {
+        None => origin.path.clone(),
+        Some(first) => {
+            let rest: String = rows.map(|row| format!(", then row {row}")).collect();
+            format!("{} (row {first}{rest})", origin.path)
+        }
+    }
+}
+
+/// The colour of the outline of the part under the pointer.
+const INSPECTOR_COLOR: [u8; 4] = [255, 220, 0, 255];
+
 /// The interfaces to draw, in order (later over earlier), and where each came from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
@@ -203,6 +264,9 @@ pub struct Screen {
     forms: BTreeMap<FormId, (u32, BTreeMap<u32, String>)>,
     /// What the buttons of the open screen of the package's ask for.
     opened: BTreeMap<u32, String>,
+    /// Where each screen of the package's here was written, by where it came from: only while the window is asked to
+    /// say (`.screen inspect`).
+    pub traces: Vec<(Source, Traced)>,
 }
 
 /// The most letters a line of the window's own text (its status, the command typed, the reply to the last one) may have. The layout breaks it into lines that fit the screen
@@ -405,6 +469,77 @@ impl Screen {
         }
     }
 
+    /// What is under a pixel, if anything is: the innermost part, and whose it is.
+    pub fn inspected(&self, layout: &Layout, x: i32, y: i32) -> Option<Inspected> {
+        let part = layout.part_at(x, y)?;
+        let source = *self.sources.get(part.ui)?;
+        let area = layout.area_of(part.ui, &part.path)?;
+        let written = self
+            .traces
+            .iter()
+            .find(|(traced, _)| *traced == source)
+            .and_then(|(_, traced)| {
+                Some(Whose::File {
+                    screen: traced.screen.clone(),
+                    origin: traced.trace.at(&part.path)?.origin.clone(),
+                })
+            });
+        let whose = match (written, source) {
+            (Some(written), _) => written,
+            (None, Source::Form(_)) => Whose::Script,
+            (None, _) => Whose::Code,
+        };
+        Some(Inspected { whose, area })
+    }
+
+    /// What to draw over everything while the window is asked to say: an outline round the part under the pointer, and at
+    /// the bottom the words that say whose it is.
+    pub fn inspector_draws(
+        &self,
+        layout: &Layout,
+        pointer: (i32, i32),
+        size: (i32, i32),
+        scale: i32,
+    ) -> Vec<ui::Draw> {
+        let Some(found) = self.inspected(layout, pointer.0, pointer.1) else {
+            return Vec::new();
+        };
+        let (area, thickness) = (found.area, scale.max(1));
+        let bar = |x: i32, y: i32, width: i32, height: i32| ui::Draw::Rect {
+            area: ui::Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            color: INSPECTOR_COLOR,
+        };
+        let mut draws = vec![
+            bar(area.x, area.y, area.width, thickness),
+            bar(
+                area.x,
+                area.y + area.height - thickness,
+                area.width,
+                thickness,
+            ),
+            bar(area.x, area.y, thickness, area.height),
+            bar(
+                area.x + area.width - thickness,
+                area.y,
+                thickness,
+                area.height,
+            ),
+        ];
+        let caption = lines(
+            Anchor::Bottom,
+            COMMAND_COLOR,
+            Color::WHITE,
+            &[cut_to(&found.caption(), MAXIMUM_LINE_CHARACTERS)],
+        );
+        draws.extend(ui::layout(&[caption], size, scale, None).draws);
+        draws
+    }
+
     /// Puts the player's open screen of the package's over what the server shows, and under any question of the
     /// server's. `buttons` says what each of its buttons asks for.
     pub fn show_opened(&mut self, ui: Ui, buttons: BTreeMap<u32, String>) {
@@ -519,6 +654,12 @@ impl Screen {
         if let Some(index) = question {
             let alone = ui::layout(std::slice::from_ref(&self.uis[index]), size, scale, focus);
             laid.draws.extend(alone.draws);
+            laid.areas.extend(
+                alone
+                    .areas
+                    .into_iter()
+                    .map(|part| ui::PartArea { ui: index, ..part }),
+            );
             laid.buttons = alone
                 .buttons
                 .into_iter()
@@ -1409,5 +1550,249 @@ mod tests {
             screen.sources,
             [Source::Form(FormId::new(1)), Source::Typing]
         );
+    }
+
+    /// A screen of a pack's of one panel with two labels, written as the file `pack:menu` says.
+    fn traced_menu() -> (Ui, Traced) {
+        let label = |text: &str| Node::Label {
+            text: text.to_owned(),
+            color: Color::WHITE,
+        };
+        let origin = |path: &str, rows: &[usize]| ui::Origin {
+            path: path.to_owned(),
+            rows: rows.to_vec(),
+        };
+        let leaf = |path: &str, rows: &[usize]| ui::Trace {
+            origin: origin(path, rows),
+            children: Vec::new(),
+        };
+        let ui = Ui {
+            modal: false,
+            anchor: Anchor::Center,
+            root: Panel {
+                title: None,
+                color: Color::BLACK,
+                title_color: Color::WHITE,
+                border: Color::BORDER,
+                direction: Way::Column,
+                children: vec![label("one"), label("two")],
+            },
+        };
+        let trace = ui::Trace {
+            origin: origin("", &[]),
+            children: vec![
+                leaf("children[0].children[0]", &[2]),
+                leaf("children[1]", &[]),
+            ],
+        };
+        (
+            ui,
+            Traced {
+                screen: "pack:menu".parse().unwrap(),
+                trace,
+            },
+        )
+    }
+
+    #[test]
+    fn what_is_under_the_pointer_is_said_by_its_file_its_place_and_its_rows() {
+        let (menu, traced) = traced_menu();
+        let mut screen = build(
+            &[],
+            &[],
+            std::slice::from_ref(&menu),
+            &ScreenText::default(),
+        );
+        screen.traces.push((Source::Overlay(0), traced));
+        let laid = screen.layout((640, 360), 1, None, &[]);
+        let first = laid.area_of(0, &[0]).unwrap();
+        let found = screen.inspected(&laid, first.x, first.y).unwrap();
+        assert_eq!(found.caption(), "pack:menu children[0].children[0] (row 2)");
+        assert_eq!(found.area, first);
+        let second = laid.area_of(0, &[1]).unwrap();
+        assert_eq!(
+            screen
+                .inspected(&laid, second.x, second.y)
+                .unwrap()
+                .caption(),
+            "pack:menu children[1]"
+        );
+        let whole = laid.area_of(0, &[]).unwrap();
+        assert_eq!(
+            screen.inspected(&laid, whole.x, whole.y).unwrap().caption(),
+            "pack:menu (the screen itself)"
+        );
+        assert_eq!(screen.inspected(&laid, 0, 0), None, "nothing is there");
+    }
+
+    #[test]
+    fn rows_of_repeats_inside_repeats_are_said_outermost_first() {
+        let found = Inspected {
+            whose: Whose::File {
+                screen: "pack:menu".parse().unwrap(),
+                origin: ui::Origin {
+                    path: "children[0].children[0]".to_owned(),
+                    rows: vec![1, 4],
+                },
+            },
+            area: ui::Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+        };
+        assert_eq!(
+            found.caption(),
+            "pack:menu children[0].children[0] (row 1, then row 4)"
+        );
+    }
+
+    #[test]
+    fn what_no_file_made_is_said_to_be_the_games_or_a_scripts() {
+        let (menu, traced) = traced_menu();
+        // a screen a script shows, a line of the window's own, and a panel of a plugin's, none traced to a file
+        let script = shown(FormId::new(7), &menu);
+        let mut screen = build(
+            &[],
+            &[script],
+            std::slice::from_ref(&menu),
+            &text(&["where"], None, None),
+        );
+        // (the traced screen is taken to be of the overlay)
+        let overlay = screen
+            .sources
+            .iter()
+            .position(|source| *source == Source::Overlay(0))
+            .unwrap();
+        let laid = screen.layout((1280, 720), 1, None, &[]);
+        let whose_at = |screen: &Screen, ui: usize| {
+            let area = laid.area_of(ui, &[]).unwrap();
+            screen.inspected(&laid, area.x, area.y).unwrap().whose
+        };
+        let form = screen
+            .sources
+            .iter()
+            .position(|source| matches!(source, Source::Form(_)))
+            .unwrap();
+        let status = screen
+            .sources
+            .iter()
+            .position(|source| *source == Source::Status)
+            .unwrap();
+        assert_eq!(whose_at(&screen, form), Whose::Script);
+        assert_eq!(whose_at(&screen, status), Whose::Code);
+        assert_eq!(whose_at(&screen, overlay), Whose::Code, "no trace was kept");
+        screen.traces.push((Source::Overlay(0), traced));
+        assert!(matches!(whose_at(&screen, overlay), Whose::File { .. }));
+        // a trace that does not match what was drawn is not believed
+        screen.traces[0].1.trace.children.clear();
+        let first = laid.area_of(overlay, &[0]).unwrap();
+        assert_eq!(
+            screen.inspected(&laid, first.x, first.y).unwrap().whose,
+            Whose::Code
+        );
+    }
+
+    #[test]
+    fn the_outline_is_round_the_part_and_the_words_are_over_everything_and_nothing_is_drawn_for_nothing()
+     {
+        let (menu, traced) = traced_menu();
+        let mut screen = build(
+            &[],
+            &[],
+            std::slice::from_ref(&menu),
+            &ScreenText::default(),
+        );
+        screen.traces.push((Source::Overlay(0), traced));
+        let laid = screen.layout((640, 360), 2, None, &[]);
+        let second = laid.area_of(0, &[1]).unwrap();
+        let draws = screen.inspector_draws(&laid, (second.x, second.y), (640, 360), 2);
+        // four edges, two pixels thick at this scale, enclosing exactly the part
+        let edges: Vec<ui::Rect> = draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Rect { area, color } if *color == INSPECTOR_COLOR => Some(*area),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edges.len(), 4);
+        assert!(edges.iter().all(|edge| edge.width == 2 || edge.height == 2));
+        assert_eq!(edges.iter().map(|edge| edge.x).min(), Some(second.x));
+        assert_eq!(
+            edges.iter().map(|edge| edge.x + edge.width).max(),
+            Some(second.x + second.width)
+        );
+        assert_eq!(edges.iter().map(|edge| edge.y).min(), Some(second.y));
+        assert_eq!(
+            edges.iter().map(|edge| edge.y + edge.height).max(),
+            Some(second.y + second.height),
+            "the outline is inside the part, not round it"
+        );
+        assert!(draws.iter().any(
+            |draw| matches!(draw, Draw::Text { text, .. } if text == "pack:menu children[1]")
+        ));
+        assert!(
+            screen
+                .inspector_draws(&laid, (0, 0), (640, 360), 2)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_question_over_a_traced_screen_is_found_as_the_questions_and_not_the_screens() {
+        let (menu, traced) = traced_menu();
+        let questions = [question(1, "Sure?", &["yes", "no"])];
+        let mut screen = build(
+            &questions,
+            &[],
+            std::slice::from_ref(&menu),
+            &ScreenText::default(),
+        );
+        screen.traces.push((Source::Overlay(0), traced));
+        let asked = screen
+            .sources
+            .iter()
+            .position(|source| matches!(source, Source::Question(_)))
+            .unwrap();
+        // (a question that has the input is laid out by itself, over everything)
+        let laid = screen.layout((640, 360), 1, None, &[]);
+        let button = laid.buttons[0];
+        assert_eq!(button.ui, asked);
+        let found = screen
+            .inspected(&laid, button.area.x, button.area.y)
+            .expect("the button is a part");
+        assert_eq!(found.whose, Whose::Code);
+        assert_eq!(
+            laid.part_at(button.area.x, button.area.y).unwrap().ui,
+            asked
+        );
+    }
+
+    #[test]
+    fn two_screens_of_files_are_each_told_by_their_own_file() {
+        let (menu, first) = traced_menu();
+        let (other, mut second) = traced_menu();
+        second.screen = "pack:other".parse().unwrap();
+        let mut screen = build(
+            &[],
+            &[],
+            &[
+                menu,
+                Ui {
+                    anchor: Anchor::Top,
+                    ..other
+                },
+            ],
+            &ScreenText::default(),
+        );
+        screen.traces.push((Source::Overlay(0), first));
+        screen.traces.push((Source::Overlay(1), second));
+        let laid = screen.layout((640, 360), 1, None, &[]);
+        for (ui, name) in [(0, "pack:menu"), (1, "pack:other")] {
+            let area = laid.area_of(ui, &[1]).unwrap();
+            let found = screen.inspected(&laid, area.x, area.y).unwrap();
+            assert_eq!(found.caption(), format!("{name} children[1]"));
+        }
     }
 }

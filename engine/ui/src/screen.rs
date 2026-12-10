@@ -659,6 +659,31 @@ impl<'screen> Wanted<'screen> {
     }
 }
 
+/// Where a drawn part was written: its place in the file, as `children[1].children[0]` (`empty[0]` for what a repeat
+/// of nothing shows), and which item of each repeat around it it was made for, the outermost first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub path: String,
+    pub rows: Vec<usize>,
+}
+
+/// The origin of every part of a filled screen, in the shape of its tree: what [`Screen::filled_traced`] says of the
+/// parts that [`Screen::drawn`] turns into nodes, one for one, so that something drawn can be traced back to the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trace {
+    pub origin: Origin,
+    pub children: Vec<Trace>,
+}
+
+impl Trace {
+    /// The part at a place in the drawn tree: the index of the child in each panel going down from the root, as
+    /// [`crate::PartArea::path`] says. `None` if there is no such part.
+    pub fn at(&self, path: &[usize]) -> Option<&Trace> {
+        path.iter()
+            .try_fold(self, |trace, index| trace.children.get(*index))
+    }
+}
+
 /// Fills a written screen in.
 struct Filling<'a> {
     values: &'a BTreeMap<String, Data>,
@@ -670,11 +695,70 @@ struct Filling<'a> {
     steps: usize,
     /// The parts the screen was written with: room that rows of a repeat leave for what comes after them.
     reserved: usize,
+    /// Where each part made came from, if that is being kept: the traces of the parts of each panel being filled in, the
+    /// innermost last.
+    frames: Option<Vec<Vec<Trace>>>,
+    /// Which item of each repeat being filled in, the innermost last.
+    rows: Vec<usize>,
 }
 
 const NOTHING: Data = Data::Nothing;
 
 impl<'a> Filling<'a> {
+    /// A part written at `path` has been made, with nothing inside it.
+    fn note(&mut self, path: &str) {
+        let rows = &self.rows;
+        if let Some(frame) = self.frames.as_mut().and_then(|frames| frames.last_mut()) {
+            frame.push(Trace {
+                origin: Origin {
+                    path: path.to_owned(),
+                    rows: rows.clone(),
+                },
+                children: Vec::new(),
+            });
+        }
+    }
+
+    /// A panel begins: what is made until [`Self::close_panel`] is in it.
+    fn open_panel(&mut self) {
+        if let Some(frames) = &mut self.frames {
+            frames.push(Vec::new());
+        }
+    }
+
+    /// The panel written at `path` is made, with the parts made since it began.
+    fn close_panel(&mut self, path: &str) {
+        let Some(frames) = &mut self.frames else {
+            return;
+        };
+        let children = frames.pop().unwrap_or_default();
+        let rows = self.rows.clone();
+        if let Some(frame) = frames.last_mut() {
+            frame.push(Trace {
+                origin: Origin {
+                    path: path.to_owned(),
+                    rows,
+                },
+                children,
+            });
+        }
+    }
+
+    /// How many traces the panel being filled has so far.
+    fn traced(&self) -> usize {
+        self.frames
+            .as_ref()
+            .and_then(|frames| frames.last())
+            .map_or(0, Vec::len)
+    }
+
+    /// Forgets the traces of the panel being filled after the first `count`.
+    fn forget_traces_after(&mut self, count: usize) {
+        if let Some(frame) = self.frames.as_mut().and_then(|frames| frames.last_mut()) {
+            frame.truncate(count);
+        }
+    }
+
     fn value(&self, path: &str, reference: &str) -> Result<&'a Data, ScreenError> {
         let mut names = reference.split('.');
         let head = names.next().unwrap_or_default();
@@ -825,18 +909,24 @@ impl<'a> Filling<'a> {
                     if self.steps >= MAXIMUM_FILLING_STEPS {
                         self.parts += 1;
                         made.push(rows_left_out(items.len() - index));
+                        self.note(path);
                         break;
                     }
                     self.steps += 1;
                     let before = self.parts;
+                    let traced_before = self.traced();
                     let mut row = Vec::new();
                     self.items.push((item, data));
+                    self.rows.push(index);
                     let filled = self.parts_of(path, "children", children, true, &mut row);
+                    self.rows.pop();
                     self.items.pop();
                     filled?;
                     if self.parts + self.reserved >= MAXIMUM_NODES {
                         self.parts = before + 1;
+                        self.forget_traces_after(traced_before);
                         made.push(rows_left_out(items.len() - index));
+                        self.note(path);
                         break;
                     }
                     made.append(&mut row);
@@ -845,7 +935,9 @@ impl<'a> Filling<'a> {
             }
             PartKind::Panel(inner) => {
                 self.parts += 1;
+                self.open_panel();
                 let section = self.section(path, inner, repeated)?;
+                self.close_panel(path);
                 made.push(Part {
                     name: part.name.clone().filter(|_| !repeated),
                     kind: PartKind::Panel(section),
@@ -922,6 +1014,7 @@ impl<'a> Filling<'a> {
             name: part.name.clone().filter(|_| !repeated),
             kind,
         });
+        self.note(path);
         Ok(())
     }
 }
@@ -971,6 +1064,23 @@ impl Screen {
     /// hold. One whose own condition does not hold is filled with nothing. The screen must have passed
     /// [`Screen::check`].
     pub fn filled(&self, values: &BTreeMap<String, Data>) -> Result<Screen, ScreenError> {
+        self.fill(values, false).map(|(screen, _)| screen)
+    }
+
+    /// [`Screen::filled`], and where each part of what it made was written: the screen the same, and a [`Trace`] of the
+    /// same shape. For a tool that says what a drawn thing is made of; a window that only draws has no need of it.
+    pub fn filled_traced(
+        &self,
+        values: &BTreeMap<String, Data>,
+    ) -> Result<(Screen, Trace), ScreenError> {
+        self.fill(values, true)
+    }
+
+    fn fill(
+        &self,
+        values: &BTreeMap<String, Data>,
+        tracing: bool,
+    ) -> Result<(Screen, Trace), ScreenError> {
         let mut reserved = 0;
         each_part(&self.root, &mut |part| {
             if !matches!(part.kind, PartKind::When { .. }) {
@@ -983,6 +1093,8 @@ impl Screen {
             parts: 0,
             steps: 0,
             reserved,
+            frames: tracing.then(|| vec![Vec::new()]),
+            rows: Vec::new(),
         };
         let shown = match &self.shown_if {
             Some(value) => filling.truth("if", value)?,
@@ -1000,14 +1112,22 @@ impl Screen {
                 ..Section::default()
             }
         };
-        Ok(Screen {
+        let trace = Trace {
+            origin: Origin::default(),
+            children: filling
+                .frames
+                .and_then(|mut frames| frames.pop())
+                .unwrap_or_default(),
+        };
+        let screen = Screen {
             name: self.name.clone(),
             place: self.place,
             takes_input: self.takes_input && shown,
             shown_if: None,
             shown_unless: None,
             root,
-        })
+        };
+        Ok((screen, trace))
     }
 
     /// The screen with the fallback of every keyed text that `translations` has a word for replaced by it. What a

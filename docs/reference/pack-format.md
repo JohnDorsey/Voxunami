@@ -342,6 +342,20 @@ A player chooses with `.language de`. A pack speaks only for its own namespace a
 voxunami draw-screen cave voxunami_cave:inventory inventory.png --packs packs --size 640x360 --language de
 ```
 
+**Asking where something was written.** `--inspect` on `draw-screen` outlines every part (each depth in another colour) and prints one line for each: its place in the
+file and where it landed.
+
+```
+(the screen itself)  at 540,156 92x48
+children[0].children[0] (row 0)  at 545,173 82x26
+children[0].children[0].children[0] (row 0)  at 550,178 28x16
+```
+
+In the game, `.screen inspect` does the same for what is under the pointer (or under the crosshair while the mouse turns the camera), over everything: the part is outlined
+and the bottom of the window says which screen and which place in its file made it, and for a repeat which row, counted from 0 as the places are (`(row 1, then row 4)`
+inside one repeat in another). A part of a screen a script shows says so, and so does one the game's own code draws. `.screen inspect` again stops. It works out where
+everything was written only while it is on.
+
 ## Checking a pack
 
 ```

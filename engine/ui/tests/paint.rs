@@ -13,6 +13,7 @@ fn picture(text: &str, scale: i32, width: usize, height: usize) -> Vec<String> {
             scale,
         }],
         buttons: Vec::new(),
+        areas: Vec::new(),
     };
     let mut grid = vec![vec!['.'; width]; height];
     for painted in paint(&laid) {
@@ -116,6 +117,7 @@ fn a_run_of_lit_pixels_in_a_row_is_one_rectangle_so_text_is_not_a_rectangle_for_
             scale: 1,
         }],
         buttons: Vec::new(),
+        areas: Vec::new(),
     };
     let painted = paint(&laid);
     assert_eq!(

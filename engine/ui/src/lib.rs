@@ -25,7 +25,7 @@ pub use editor_view::{
 };
 pub use layout::{
     BACKDROP_COLOR, BAR_BACKGROUND, BORDER_COLOR, BUTTON_COLOR, ButtonArea, Draw,
-    FOCUSED_BUTTON_COLOR, GLYPH, Layout, Rect, layout, layout_beside, scale_for_height,
+    FOCUSED_BUTTON_COLOR, GLYPH, Layout, PartArea, Rect, layout, layout_beside, scale_for_height,
 };
 pub use model::{
     Anchor, Color, Direction, MAXIMUM_BAR_CELLS, MAXIMUM_DEPTH, MAXIMUM_NODES, MAXIMUM_SPACE,
@@ -34,8 +34,8 @@ pub use model::{
 pub use paint::{Painted, paint};
 pub use reader::{Data, PART_KINDS, ReadError, SCREEN_KEYS};
 pub use screen::{
-    Fault, Flow, Fraction, MAXIMUM_FIELDS, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Part, PartKind, Place,
-    Screen, ScreenError, Section, Slot, Style, Text, is_name, is_reference,
+    Fault, Flow, Fraction, MAXIMUM_FIELDS, MAXIMUM_NAME, MAXIMUM_PARAMETERS, Origin, Part,
+    PartKind, Place, Screen, ScreenError, Section, Slot, Style, Text, Trace, is_name, is_reference,
 };
 pub use screen_file::{Does, ENGINE_KEYS, Interface, MAXIMUM_BUTTON_COMMAND, ScreenFile};
 pub use styles::{Look, StyleChange, Styles};
