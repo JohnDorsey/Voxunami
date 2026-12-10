@@ -427,7 +427,7 @@ impl Screen {
             modal: true,
             anchor: Anchor::Center,
             root: Panel {
-                title: Some("Send this command?".to_owned()),
+                title: Some("Run this command?".to_owned()),
                 color: QUESTION_COLOR,
                 title_color: Color::WHITE,
                 border: Color::BORDER,

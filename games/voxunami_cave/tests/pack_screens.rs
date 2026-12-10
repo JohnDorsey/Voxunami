@@ -133,7 +133,7 @@ fn a_key_opens_a_packs_screen_and_a_command_is_sent_only_after_the_player_has_se
     press(&mut player, 1);
     let (source, question) = modal(&mut player).unwrap();
     assert_eq!(source, Source::Confirm);
-    assert_eq!(question.title.as_deref(), Some("Send this command?"));
+    assert_eq!(question.title.as_deref(), Some("Run this command?"));
     assert!(
         matches!(&question.children[0], Node::Label { text, .. } if text == "/gamemode survival"),
         "{question:?}"

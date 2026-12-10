@@ -102,7 +102,7 @@ fn value_data(
     if depth > MAXIMUM_VALUE_DEPTH || *left == 0 {
         return Err(wrong(
             ErrorKind::Value,
-            format!("the value {name:?} is nested too deeply or has too much in it"),
+            format!("the value {name:?} must not be nested too deeply or have too much in it"),
         ));
     }
     *left -= 1;
@@ -111,7 +111,7 @@ fn value_data(
             return Err(wrong(
                 ErrorKind::Value,
                 format!(
-                    "the value {name:?} is longer than {} letters",
+                    "the value {name:?} must not be longer than {} letters",
                     ui::MAXIMUM_TEXT_CHARACTERS
                 ),
             ));
@@ -280,7 +280,7 @@ pub(crate) fn data(value: &KeptValue) -> Result<Data, ScriptError> {
         if depth > MAXIMUM_DATA_DEPTH || *left == 0 {
             return Err(wrong(
                 ErrorKind::Value,
-                "the screen is nested too deeply or has too much in it",
+                "the screen must not be nested too deeply or have too much in it",
             ));
         }
         *left -= 1;

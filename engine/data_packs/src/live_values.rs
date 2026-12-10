@@ -70,7 +70,7 @@ pub(crate) fn check(file: &ScreenFile, game: &[LiveValue]) -> Result<(), (String
         return Err((
             String::new(),
             format!(
-                "a file uses live values or given ones, not both: this one has {first_live} and {first_given}"
+                "a file must use live values or given ones, not both: this one has {first_live} and {first_given}"
             ),
         ));
     }

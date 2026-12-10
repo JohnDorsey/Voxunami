@@ -112,7 +112,7 @@ impl Styles {
         let Data::Map(entries) = data else {
             return wrong(
                 String::new(),
-                format!("a dictionary of looks by name, not {}", data.kind()),
+                format!("must be a dictionary of looks by name, not {}", data.kind()),
             );
         };
         let mut styles = Styles::default();
@@ -121,11 +121,14 @@ impl Styles {
             if !engines && name.parse::<NamespacedId>().is_err() {
                 return wrong(
                     name.clone(),
-                    "a look is one of default, muted, good, warning, bad, or has a name like pack:name".to_owned(),
+                    "a look must be one of default, muted, good, warning, bad, or have a name like pack:name".to_owned(),
                 );
             }
             let Data::Map(keys) = look else {
-                return wrong(name.clone(), format!("a dictionary, not {}", look.kind()));
+                return wrong(
+                    name.clone(),
+                    format!("must be a dictionary, not {}", look.kind()),
+                );
             };
             let mut change = StyleChange::default();
             for (key, value) in keys {
@@ -136,14 +139,16 @@ impl Styles {
                     _ => {
                         return wrong(
                             name.clone(),
-                            format!("a look has no {key:?} (it has panel, text, border)"),
+                            format!(
+                                "a look must have only these keys: panel, text, border (not {key:?})"
+                            ),
                         );
                     }
                 };
                 let Some(color) = color(value) else {
                     return wrong(
                         format!("{name}.{key}"),
-                        "a colour is three whole numbers from 0 to 255, as [255, 200, 0]"
+                        "a colour must be three whole numbers from 0 to 255, as [255, 200, 0]"
                             .to_owned(),
                     );
                 };

@@ -223,7 +223,7 @@ fn what_is_wrong_with_a_screen_is_said_and_nothing_is_shown() {
     for (line_typed, why) in [
         (
             show("{'type': 'screen', 'titel': 'x'}", ""),
-            "ValueError: a screen has no \"titel\" (it has type, name, title, children, place, direction, style, takes_input, if, unless)",
+            "ValueError: a screen must have only these keys: type, name, title, children, place, direction, style, takes_input, if, unless (not \"titel\")",
         ),
         (
             show("{'type': 'screen', 'title': {'value': 'who'}}", ""),
@@ -361,7 +361,7 @@ fn what_the_server_holds_of_a_screen_is_bounded() {
             &mut root,
             ">server.screens.show(me, {'type': 'screen'}, values={'a': 'x' * 81})"
         ),
-        ["ValueError: the value \"a\" is longer than 80 letters"]
+        ["ValueError: the value \"a\" must not be longer than 80 letters"]
     );
     assert_eq!(
         said(
@@ -456,11 +456,12 @@ fn a_value_may_be_a_list_that_a_screen_repeats_over() {
     };
     assert_eq!(
         refused(&mut rig, &mut root, "[{'name': 'x' * 81, 'points': 1}]"),
-        ["ValueError: the value \"scores\" is longer than 80 letters"]
+        ["ValueError: the value \"scores\" must not be longer than 80 letters"]
     );
     // a list that holds one list many times over is as large as it is walked
     quietly(&mut rig, &mut root, ">row = [0] * 100");
-    let too_much = "ValueError: the value \"scores\" is nested too deeply or has too much in it";
+    let too_much =
+        "ValueError: the value \"scores\" must not be nested too deeply or have too much in it";
     assert_eq!(refused(&mut rig, &mut root, "[row] * 20"), [too_much]);
     // within one call and over several, a screen holds only so much
     line(

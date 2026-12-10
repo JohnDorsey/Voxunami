@@ -70,12 +70,12 @@ fn a_command_is_a_slash_line_with_nothing_in_it_that_runs_something_else() {
     for line in ["fly", ".shadows off", ">1+1", ""] {
         assert_eq!(
             refused(line),
-            "children[0].command: a button's command is a line that starts with /",
+            "children[0].command: a button's command must be a line that starts with /",
             "{line:?}"
         );
     }
     for line in ["/say {>steal()}", "/tp {.where}", "/say a\n/say b"] {
-        assert!(refused(line).contains("has no holes"), "{line:?}");
+        assert!(refused(line).contains("must have no holes"), "{line:?}");
     }
     assert!(refused(&format!("/say {}", "a".repeat(200))).contains("at most 200 letters"));
 }
@@ -103,7 +103,7 @@ fn a_screen_is_for_a_window_or_for_a_script_and_not_both() {
             ])]
         )
         .unwrap_err(),
-        "children[0]: a button has one of action, command, open and close"
+        "children[0]: a button must have only one of these: action, command, open, close"
     );
     // a window's screen has no values anybody could give it
     assert!(
@@ -115,7 +115,7 @@ fn a_screen_is_for_a_window_or_for_a_script_and_not_both() {
             vec![]
         )
         .unwrap_err()
-        .contains("can only use live values")
+        .contains("must use only live values")
     );
 }
 
@@ -128,13 +128,13 @@ fn a_key_is_one_the_engine_leaves_free() {
         assert!(
             file(&[("key", text(key))], vec![])
                 .unwrap_err()
-                .starts_with("key: a letter, digit or function key"),
+                .starts_with("key: must be a letter, digit or function key"),
             "{key}"
         );
     }
     assert_eq!(
         file(&[("key", text("KeyW"))], vec![]).unwrap_err(),
-        "key: the engine uses KeyW"
+        "key: must not be KeyW, which the engine uses"
     );
 }
 
@@ -150,7 +150,7 @@ fn a_command_is_only_letters_the_window_can_show_as_they_are() {
         let refused = file(&[], vec![button("command", text(line))]).unwrap_err();
         assert_eq!(
             refused,
-            "children[0].command: a button's command is plain ASCII, so that the player is shown exactly what is sent",
+            "children[0].command: a button's command must be plain ASCII, so that the player is shown exactly what is run",
             "{line:?}"
         );
     }

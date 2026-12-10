@@ -159,14 +159,14 @@ fn apply_addition(
 ) -> Result<Option<String>, (String, String)> {
     let wrong = |path: &str, problem: String| Err((path.to_owned(), problem));
     let Value::Object(entries) = json(text)? else {
-        return wrong("", "an addition is a dictionary".to_owned());
+        return wrong("", "an addition must be a dictionary".to_owned());
     };
     const KEYS: [&str; 4] = ["to", "into", "children", "optional"];
     if let Some(unknown) = entries.keys().find(|key| !KEYS.contains(&key.as_str())) {
         return wrong(
             "",
             format!(
-                "an addition has no {unknown:?} (it has {})",
+                "an addition must have only these keys: {} (not {unknown:?})",
                 KEYS.join(", ")
             ),
         );
@@ -174,20 +174,23 @@ fn apply_addition(
     let optional = match entries.get("optional") {
         None => false,
         Some(Value::Bool(optional)) => *optional,
-        Some(_) => return wrong("optional", "true or false".to_owned()),
+        Some(_) => return wrong("optional", "must be true or false".to_owned()),
     };
     let Some(Ok(to)) = entries
         .get("to")
         .and_then(Value::as_str)
         .map(str::parse::<NamespacedId>)
     else {
-        return wrong("to", "the screen to add to, as pack:name".to_owned());
+        return wrong(
+            "to",
+            "must be the screen to add to, as pack:name".to_owned(),
+        );
     };
     if !allowed(to.namespace()) {
         return wrong("to", not_allowed(to.namespace()));
     }
     let Some(Value::Array(children)) = entries.get("children") else {
-        return wrong("children", "the parts to add, as a list".to_owned());
+        return wrong("children", "must be the parts to add, as a list".to_owned());
     };
     let missing = |path: &str, problem: String| {
         if optional {
@@ -211,7 +214,7 @@ fn apply_addition(
                 );
             }
         },
-        Some(_) => return wrong("into", "the name of a panel".to_owned()),
+        Some(_) => return wrong("into", "must be the name of a panel".to_owned()),
     };
     let Value::Object(target) = target else {
         return wrong("into", "there is no place to add to".to_owned());
@@ -240,9 +243,13 @@ pub(crate) fn check_openings(interface: &InterfaceFiles, errors: &mut Vec<PackEr
                 continue;
             };
             let problem = match read.screens.get(target) {
-                None => format!("a button opens {target}, and there is no such screen"),
+                None => format!(
+                    "a button must open a screen that there is, and there is no screen {target}"
+                ),
                 Some(other) if other.shown_always || !other.is_for_a_window() => {
-                    format!("a button opens {target}, which is not a screen a player opens")
+                    format!(
+                        "a button must open a screen that a player opens, and {target} is not one"
+                    )
                 }
                 Some(_) => continue,
             };
@@ -312,7 +319,7 @@ pub(crate) fn add_pack(
     };
     for (label, file) in files_of(&raw.screens, &raw.folder, "screens") {
         let Some(id) = screen_id(pack_id, &file.name) else {
-            problem(&label, String::new(), "the name of this file is not the name of a screen: lowercase letters, digits and _".to_owned());
+            problem(&label, String::new(), "the name of this file must be the name of a screen: lowercase letters, digits and _".to_owned());
             continue;
         };
         if !allowed(id.namespace()) {
@@ -332,7 +339,7 @@ pub(crate) fn add_pack(
         problem(
             &raw.folder,
             String::new(),
-            format!("there are more screens than a world may have: at most {MAXIMUM_SCREENS}"),
+            format!("a world must have at most {MAXIMUM_SCREENS} screens"),
         );
     }
     for (label, file) in files_of(&raw.styles, &raw.folder, "styles") {
@@ -374,14 +381,14 @@ fn add_languages(
         if !is_language(&file.name) {
             problem(
                 "",
-                "the name of this file is not a language, as de or pt_br is".to_owned(),
+                "the name of this file must be a language, as de or pt_br is".to_owned(),
             );
             continue;
         }
         let entries = match json(&file.text) {
             Ok(Value::Object(entries)) => entries,
             Ok(_) => {
-                problem("", "a dictionary of translations by key".to_owned());
+                problem("", "must be a dictionary of translations by key".to_owned());
                 continue;
             }
             Err((path, message)) => {
@@ -391,7 +398,7 @@ fn add_languages(
         };
         for (key, translation) in &entries {
             let Ok(key_id) = key.parse::<NamespacedId>() else {
-                problem(key, "a key is an identifier like pack:name".to_owned());
+                problem(key, "a key must be an identifier like pack:name".to_owned());
                 continue;
             };
             if !allowed(key_id.namespace()) {
@@ -409,7 +416,7 @@ fn add_languages(
                 _ => problem(
                     key,
                     format!(
-                        "a translation is a text of at most {} letters",
+                        "a translation must be a text of at most {} letters",
                         ui::MAXIMUM_TEXT_CHARACTERS
                     ),
                 ),

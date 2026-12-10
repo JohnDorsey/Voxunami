@@ -169,15 +169,15 @@ fn what_is_wrong_in_a_file_of_looks_is_refused_saying_where() {
     let said = |data: Data| Styles::read(&data).unwrap_err().to_string();
     assert_eq!(
         said(Data::List(vec![])),
-        "a dictionary of looks by name, not a list"
+        "must be a dictionary of looks by name, not a list"
     );
     assert_eq!(
         said(map(&[("shiny", map(&[]))])),
-        "shiny: a look is one of default, muted, good, warning, bad, or has a name like pack:name"
+        "shiny: a look must be one of default, muted, good, warning, bad, or have a name like pack:name"
     );
     assert_eq!(
         said(map(&[("pack:a", map(&[("pannel", color(1, 1, 1))]))])),
-        "pack:a: a look has no \"pannel\" (it has panel, text, border)"
+        "pack:a: a look must have only these keys: panel, text, border (not \"pannel\")"
     );
     for wrong in [
         color(1, 2, 256),
@@ -187,7 +187,7 @@ fn what_is_wrong_in_a_file_of_looks_is_refused_saying_where() {
     ] {
         assert_eq!(
             said(map(&[("pack:a", map(&[("panel", wrong)]))])),
-            "pack:a.panel: a colour is three whole numbers from 0 to 255, as [255, 200, 0]"
+            "pack:a.panel: a colour must be three whole numbers from 0 to 255, as [255, 200, 0]"
         );
     }
 }

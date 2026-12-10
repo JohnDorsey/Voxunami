@@ -162,11 +162,11 @@ fn every_problem_is_told_with_its_file_and_where_in_it() {
     .unwrap_err();
     let starts = [
         "my_pack/screens/broken.json: this is not JSON: ",
-        "my_pack/screens/given.json: a screen that a player's window shows can only use live values, whose names have a namespace: not \"coins\"",
-        "my_pack/screens/pressed.json: a screen that is always shown takes no input, so it has no button, no key and no takes_input",
-        "my_pack/screens/sometimes.json: shown: it can only say \"always\"",
-        "my_pack/screens/typo.json: children[0]: a label has no \"txt\"",
-        "my_pack/styles/colours.json: my_pack:slot.panel: a colour is three whole numbers",
+        "my_pack/screens/given.json: a screen that a player's window shows must use only live values, whose names have a namespace, not \"coins\"",
+        "my_pack/screens/pressed.json: a screen that is always shown takes no input, so it must have no button, no key and no takes_input",
+        "my_pack/screens/sometimes.json: shown: must say \"always\"",
+        "my_pack/screens/typo.json: children[0]: a label must have only these keys: type, name, text, style, if, unless (not \"txt\")",
+        "my_pack/styles/colours.json: my_pack:slot.panel: a colour must be three whole numbers",
     ];
     assert_eq!(problems.len(), starts.len(), "{problems:#?}");
     for (problem, start) in problems.iter().zip(starts) {
@@ -269,14 +269,14 @@ fn an_addition_to_what_is_not_there_is_an_error_unless_it_says_it_is_optional() 
     assert_eq!(
         said(r#"{"to": "game:hud", "childs": []}"#),
         [
-            "my_pack/screen_additions/a.json: an addition has no \"childs\" (it has to, into, children, optional)"
+            "my_pack/screen_additions/a.json: an addition must have only these keys: to, into, children, optional (not \"childs\")"
         ]
     );
     // what is added is checked as part of the screen it goes into
     let problems = said(r#"{"to": "game:hud", "children": [{"type": "lable"}]}"#);
     assert!(
         problems[0]
-            .starts_with("my_pack/screen_additions/a.json: children[1]: \"lable\" is not one of"),
+            .starts_with("my_pack/screen_additions/a.json: children[1]: a part must be one of panel, label, button, bar, swatch, space, each, not \"lable\""),
         "{problems:?}"
     );
 }
@@ -321,11 +321,13 @@ fn languages_hold_translations_by_key_and_a_later_pack_wins() {
     );
     assert_eq!(
         said("de", r#"{"hello": "Hallo"}"#),
-        ["my_pack/languages/de.json: hello: a key is an identifier like pack:name"]
+        ["my_pack/languages/de.json: hello: a key must be an identifier like pack:name"]
     );
     assert_eq!(
         said("de", r#"{"my_pack:a": 3}"#),
-        ["my_pack/languages/de.json: my_pack:a: a translation is a text of at most 80 letters"]
+        [
+            "my_pack/languages/de.json: my_pack:a: a translation must be a text of at most 80 letters"
+        ]
     );
 }
 
@@ -384,7 +386,7 @@ fn the_values_a_screen_asks_for_are_checked_as_it_loads() {
             r#"{"type": "screen", "title": {"value": "engine:position"}, "children": [{"type": "label", "text": {"value": "coins"}}]}"#
         )
         .unwrap_err(),
-        ["my_pack/screens/a.json: a file uses live values or given ones, not both: this one has engine:position and coins"]
+        ["my_pack/screens/a.json: a file must use live values or given ones, not both: this one has engine:position and coins"]
     );
     // given values are the script's to get right, when it shows the screen
     load_with_values(r#"{"type": "screen", "title": {"value": "coins"}}"#).unwrap();

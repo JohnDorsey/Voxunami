@@ -158,18 +158,18 @@ fn each_limit_says_where() {
             label(Text::plain("fine")),
             label(Text::plain(long.clone()))
         ]),
-        "children[1].text: a piece of text is longer than 80 letters"
+        "children[1].text: a piece of text must not be longer than 80 letters"
     );
     screen(vec![label(Text::plain("a".repeat(80)))])
         .check()
         .unwrap();
     assert_eq!(
         at(vec![button("a b", "x")]),
-        "children[0].action: a name is 1 to 32 letters, digits and _: not \"a b\""
+        "children[0].action: a name must be 1 to 32 letters, digits and _, not \"a b\""
     );
     assert_eq!(
         at(vec![button("go", "x"), button("go", "y")]),
-        "children[1]: two buttons ask for \"go\""
+        "children[1]: two buttons must not ask for \"go\""
     );
     let named = |name: &str| Part {
         name: Some(name.to_owned()),
@@ -177,21 +177,21 @@ fn each_limit_says_where() {
     };
     assert_eq!(
         at(vec![named("a"), named("a")]),
-        "children[1]: two parts are named \"a\""
+        "children[1]: two parts must not be named \"a\""
     );
     assert_eq!(
         at(vec![PartKind::Space(65).into()]),
-        "children[0]: a space is at most 64"
+        "children[0]: a space must be at most 64"
     );
     screen(vec![PartKind::Space(64).into()]).check().unwrap();
     assert_eq!(
         at(vec![label(keyed("x", &[("a", keyed("y", &[]))]))]),
-        "children[0].text: a thing put into a text is a text or a value, not another keyed text"
+        "children[0].text: a thing put into a text must be a text or a value, not another keyed text"
     );
     let many: Vec<Part> = (0..201).map(|_| PartKind::Space(1).into()).collect();
     assert_eq!(
         at(many),
-        "children[200]: there are too many parts: at most 200"
+        "children[200]: there must not be more than 200 parts"
     );
     let mut deep = Section::default();
     for _ in 0..6 {
@@ -267,7 +267,7 @@ fn values_are_put_where_they_are_asked_for_as_a_script_prints_them() {
     values.insert("full".to_owned(), Data::Float(1.5));
     assert_eq!(
         wrong(&values),
-        "children[1]: the value \"full\" fills a bar, so it is a number from 0 to 1"
+        "children[1]: the value \"full\" fills a bar, so it must be a number from 0 to 1"
     );
     values.insert("full".to_owned(), Data::Float(f64::NAN));
     assert!(wrong(&values).contains("from 0 to 1"));
@@ -275,7 +275,7 @@ fn values_are_put_where_they_are_asked_for_as_a_script_prints_them() {
     values.insert("who".to_owned(), Data::Text("a".repeat(81)));
     assert_eq!(
         wrong(&values),
-        "title: the value \"who\" is longer than 80 letters"
+        "title: the value \"who\" must not be longer than 80 letters"
     );
     values.remove("who");
     assert_eq!(wrong(&values), "title: there is no value \"who\"");
@@ -587,23 +587,26 @@ fn what_is_wrong_is_refused_saying_where() {
         ]))
     };
     for (data, why) in [
-        (text("screen"), "a dictionary with a \"type\", not a text"),
-        (map(&[]), "there is no \"type\""),
+        (
+            text("screen"),
+            "must be a dictionary with a \"type\", not a text",
+        ),
+        (map(&[]), "must have a \"type\""),
         (
             part("panel", &[]),
-            "the whole is of type \"screen\", not \"panel\"",
+            "the whole must be of type \"screen\", not \"panel\"",
         ),
         (
             part("screen", &[("titel", text("x"))]),
-            "a screen has no \"titel\" (it has type, name, title, children, place, direction, style, takes_input, if, unless)",
+            "a screen must have only these keys: type, name, title, children, place, direction, style, takes_input, if, unless (not \"titel\")",
         ),
         (
             part("screen", &[("place", text("left"))]),
-            "place: \"left\" is not one of center, top, bottom, start, end, top_start, top_end, bottom_start, bottom_end",
+            "place: must be one of center, top, bottom, start, end, top_start, top_end, bottom_start, bottom_end, not \"left\"",
         ),
         (
             part("screen", &[("children", text("x"))]),
-            "children: a list, not a text",
+            "children: must be a list, not a text",
         ),
     ] {
         assert_eq!(said(data), why);
@@ -611,63 +614,66 @@ fn what_is_wrong_is_refused_saying_where() {
     for (child, why) in [
         (
             part("button", &[("txt", text("x")), ("action", text("a"))]),
-            "children[1]: a button has no \"txt\" (it has type, name, text, action, if, unless)",
+            "children[1]: a button must have only these keys: type, name, text, action, if, unless (not \"txt\")",
         ),
         (
             part("button", &[("text", text("x"))]),
-            "children[1]: a button needs \"action\"",
+            "children[1]: a button must have \"action\"",
         ),
-        (part("label", &[]), "children[1]: a label needs \"text\""),
+        (
+            part("label", &[]),
+            "children[1]: a label must have \"text\"",
+        ),
         (
             part("label", &[("text", Data::Integer(3))]),
-            "children[1].text: a text, a {\"value\": ...} or a {\"key\": ...}, not a whole number",
+            "children[1].text: must be a text, a {\"value\": ...} or a {\"key\": ...}, not a whole number",
         ),
         (
             part("lable", &[]),
-            "children[1]: \"lable\" is not one of panel, label, button, bar, swatch, space, each",
+            "children[1]: a part must be one of panel, label, button, bar, swatch, space, each, not \"lable\"",
         ),
         (
             part("screen", &[]),
-            "children[1]: a screen is the whole, and not a part of one",
+            "children[1]: a screen must be the whole, and not a part of one",
         ),
         (
             part("label", &[("text", text("x")), ("style", text("red"))]),
-            "children[1].style: \"red\" is not one of default, muted, good, warning, bad",
+            "children[1].style: must be one of default, muted, good, warning, bad, or a name like pack:name, not \"red\"",
         ),
         (
             part("bar", &[("fraction", Data::Integer(2))]),
-            "children[1].fraction: a number from 0 to 1",
+            "children[1].fraction: must be a number from 0 to 1",
         ),
         (
             part("bar", &[("fraction", Data::Float(f64::NAN))]),
-            "children[1].fraction: a number from 0 to 1",
+            "children[1].fraction: must be a number from 0 to 1",
         ),
         (
             part("space", &[("size", Data::Integer(-1))]),
-            "children[1].size: -1 is out of range",
+            "children[1].size: must be 0 or more and small enough to be used here, not -1",
         ),
         (
             part("space", &[("size", Data::Integer(65))]),
-            "children[1]: a space is at most 64",
+            "children[1]: a space must be at most 64",
         ),
         (
             part("swatch", &[("block", text("stone"))]),
-            "children[1].block: \"stone\" is not an identifier like pack:name",
+            "children[1].block: must be an identifier like pack:name, not \"stone\"",
         ),
         (
             part("label", &[("text", map(&[("key", text("pack:a"))]))]),
-            "children[1].text: a keyed text needs \"fallback\"",
+            "children[1].text: a keyed text must have \"fallback\"",
         ),
         (
             part("label", &[("text", map(&[("value", text("a b"))]))]),
-            "children[1].text: a name is 1 to 32 letters, digits and _: not \"a b\"",
+            "children[1].text: a name must be 1 to 32 letters, digits and _, not \"a b\"",
         ),
         (
             part(
                 "label",
                 &[("text", map(&[("value", text("a")), ("key", text("p:a"))]))],
             ),
-            "children[1].text: a value has no \"key\" (it has value)",
+            "children[1].text: a value must have only these keys: value (not \"key\")",
         ),
     ] {
         assert_eq!(one(child), why);
@@ -682,11 +688,11 @@ fn data_that_is_too_deep_or_too_big_is_refused_before_it_is_walked() {
         deep = part("panel", &[("children", Data::List(vec![deep]))]);
     }
     let error = Screen::read(&of(vec![deep])).unwrap_err();
-    assert_eq!(error.problem, "panels are nested too deeply: at most 6");
+    assert_eq!(error.problem, "panels must not be nested more than 6 deep");
     let many = of(vec![part("space", &[("size", Data::Integer(1))]); 100_000]);
     assert_eq!(
         Screen::read(&many).unwrap_err().problem,
-        "there are too many parts: at most 200"
+        "there must not be more than 200 parts"
     );
 }
 

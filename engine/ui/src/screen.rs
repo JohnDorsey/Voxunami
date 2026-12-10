@@ -277,49 +277,49 @@ pub struct Screen {
 /// Why a screen is refused. Each is said with where, by [`ScreenError`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Fault {
-    #[error("panels are nested too deeply: at most {MAXIMUM_DEPTH}")]
+    #[error("panels must not be nested more than {MAXIMUM_DEPTH} deep")]
     TooDeep,
-    #[error("there are too many parts: at most {MAXIMUM_NODES}")]
+    #[error("there must not be more than {MAXIMUM_NODES} parts")]
     TooManyParts,
-    #[error("a piece of text is longer than {MAXIMUM_TEXT_CHARACTERS} letters")]
+    #[error("a piece of text must not be longer than {MAXIMUM_TEXT_CHARACTERS} letters")]
     TextTooLong,
-    #[error("a name is 1 to {MAXIMUM_NAME} letters, digits and _: not {0:?}")]
+    #[error("a name must be 1 to {MAXIMUM_NAME} letters, digits and _, not {0:?}")]
     BadName(String),
-    #[error("two parts are named {0:?}")]
+    #[error("two parts must not be named {0:?}")]
     NameTwice(String),
-    #[error("two buttons ask for {0:?}")]
+    #[error("two buttons must not ask for {0:?}")]
     ActionTwice(String),
-    #[error("a bar is more than full")]
+    #[error("a bar must not be more than full")]
     BarOverfull,
-    #[error("a bar is at most {MAXIMUM_BAR_CELLS} letters wide")]
+    #[error("a bar must be at most {MAXIMUM_BAR_CELLS} letters wide")]
     BarTooWide,
-    #[error("a space is at most {MAXIMUM_SPACE}")]
+    #[error("a space must be at most {MAXIMUM_SPACE}")]
     SpaceTooBig,
-    #[error("a text is given at most {MAXIMUM_PARAMETERS} things to put into it")]
+    #[error("a text must be given at most {MAXIMUM_PARAMETERS} things to put into it")]
     TooManyParameters,
-    #[error("a thing put into a text is a text or a value, not another keyed text")]
+    #[error("a thing put into a text must be a text or a value, not another keyed text")]
     KeyedInKeyed,
     #[error("there is no value {0:?}")]
     NoValue(String),
-    #[error("the value {0:?} is longer than {MAXIMUM_TEXT_CHARACTERS} letters")]
+    #[error("the value {0:?} must not be longer than {MAXIMUM_TEXT_CHARACTERS} letters")]
     ValueTooLong(String),
-    #[error("the value {0:?} fills a bar, so it is a number from 0 to 1")]
+    #[error("the value {0:?} fills a bar, so it must be a number from 0 to 1")]
     NotAFraction(String),
-    #[error("a value is a name, or a name and its fields with dots between: not {0:?}")]
+    #[error("a value must be a name, or a name and its fields with dots between, not {0:?}")]
     BadReference(String),
     #[error("a button cannot be repeated yet: a press could not say which")]
     ButtonRepeated,
     #[error("the value {0:?} has no such field")]
     NoField(String),
-    #[error("the value {0:?} is not a list")]
+    #[error("the value {0:?} must be a list")]
     NotAList(String),
-    #[error("the value {0:?} is not True or False")]
+    #[error("the value {0:?} must be True or False")]
     NotATruth(String),
-    #[error("the value {0:?} is not a block like pack:name")]
+    #[error("the value {0:?} must be a block like pack:name")]
     NotABlock(String),
-    #[error("the value {0:?} is not a count")]
+    #[error("the value {0:?} must be a count")]
     NotACount(String),
-    #[error("the value {0:?} cannot be shown as a text")]
+    #[error("the value {0:?} must be something that can be shown as a text")]
     NotShowable(String),
 }
 

@@ -366,7 +366,7 @@ fn what_cannot_be_filled_in_says_where_and_why() {
             of(vec![each("ships", "ship", vec![])]),
             &[("ships", number(3))]
         ),
-        "children[0].list: the value \"ships\" is not a list"
+        "children[0].list: the value \"ships\" must be a list"
     );
     assert_eq!(
         wrong(
@@ -376,14 +376,14 @@ fn what_cannot_be_filled_in_says_where_and_why() {
             )]),
             &[("on", number(1))]
         ),
-        "children[0].if: the value \"on\" is not True or False"
+        "children[0].if: the value \"on\" must be True or False"
     );
     assert_eq!(
         wrong(
             of(vec![part("swatch", &[("block", value("b"))])]),
             &[("b", text("stone"))]
         ),
-        "children[0].block: the value \"b\" is not a block like pack:name"
+        "children[0].block: the value \"b\" must be a block like pack:name"
     );
     assert_eq!(
         wrong(
@@ -393,11 +393,11 @@ fn what_cannot_be_filled_in_says_where_and_why() {
             )]),
             &[("n", number(-1))]
         ),
-        "children[0].count: the value \"n\" is not a count"
+        "children[0].count: the value \"n\" must be a count"
     );
     assert_eq!(
         wrong(of(vec![label("ships")]), &[("ships", names(&["Ark"]))]),
-        "children[0].text: the value \"ships\" cannot be shown as a text"
+        "children[0].text: the value \"ships\" must be something that can be shown as a text"
     );
     assert_eq!(
         wrong(of(vec![label("gone")]), &[]),
@@ -433,19 +433,19 @@ fn what_a_repeat_may_not_hold_is_refused_when_it_is_read() {
     .unwrap();
     assert_eq!(
         said(part("each", &[("as", text("x"))])),
-        "children[0]: a repeat needs \"list\""
+        "children[0]: a repeat must have \"list\""
     );
     assert_eq!(
         said(part("each", &[("list", value("x"))])),
-        "children[0]: a repeat needs \"as\""
+        "children[0]: a repeat must have \"as\""
     );
     assert_eq!(
         said(each("x", "a:b", vec![])),
-        "children[0].as: a name is 1 to 32 letters, digits and _: not \"a:b\""
+        "children[0].as: a name must be 1 to 32 letters, digits and _, not \"a:b\""
     );
     assert_eq!(
         said(part("each", &[("list", list(vec![])), ("as", text("x"))])),
-        "children[0].list: a {\"value\": ...}, not a list"
+        "children[0].list: must be a {\"value\": ...}, not a list"
     );
     assert_eq!(
         said(label("a..b")),
@@ -456,7 +456,7 @@ fn what_a_repeat_may_not_hold_is_refused_when_it_is_read() {
             "label",
             &[("text", text("x")), ("if", Data::Truth(true))]
         )),
-        "children[0].if: a {\"value\": ...}, not True or False"
+        "children[0].if: must be a {\"value\": ...}, not True or False"
     );
     // repeats count as levels of panels, so that no data makes the reading run deep
     let mut deep = label("x");
@@ -465,7 +465,7 @@ fn what_a_repeat_may_not_hold_is_refused_when_it_is_read() {
     }
     assert_eq!(
         Screen::read(&of(vec![deep])).unwrap_err().problem,
-        "panels are nested too deeply: at most 6"
+        "panels must not be nested more than 6 deep"
     );
 }
 
