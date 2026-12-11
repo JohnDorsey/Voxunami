@@ -64,6 +64,13 @@ pub struct Squish {
     pub damping: u16,
     /// The same for rocking; 0 is the same as [`damping`](Self::damping).
     pub tilt_damping: u16,
+    /// How many times slower it comes back out than it went in, in thousandths: it damps the way out that many times as hard. 0 and anything up to 1,000 are the same speed.
+    pub slow_return: u16,
+    /// The depth, in thousandths of a voxel, at which it is twice as stiff as it was at the surface (the stiffness grows with the square of the depth over this); 0 is a spring
+    /// that is as stiff at every depth.
+    pub firming: u16,
+    /// The most that one face of it pushes with, in thousandths of [`Squish::STANDARD_LOAD`]; 0 is no limit.
+    pub crumple: u16,
 }
 
 impl Squish {
@@ -73,6 +80,9 @@ impl Squish {
         sag: 0,
         damping: 0,
         tilt_damping: 0,
+        slow_return: 0,
+        firming: 0,
+        crumple: 0,
     };
     /// The deepest a voxel gives way, in thousandths of a voxel.
     pub const DEEPEST: u16 = 900;

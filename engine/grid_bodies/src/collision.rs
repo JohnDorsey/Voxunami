@@ -54,7 +54,7 @@ struct Worked {
     friction: Option<PropertyHandle<u16>>,
     restitution: Option<PropertyHandle<u16>>,
     /// Where it keeps how far a block gives way, its sag, its damping and its damping of rocking.
-    squish: [Option<PropertyHandle<u16>>; 4],
+    squish: [Option<PropertyHandle<u16>>; 7],
     has_surfaces: bool,
     /// Where the table keeps what a face of a block takes before it breaks, and the least that any block does, if any can break.
     strength: Option<PropertyHandle<u32>>,
@@ -71,6 +71,9 @@ impl Worked {
             engine::SQUISH_SAG,
             engine::SQUISH_DAMPING,
             engine::SQUISH_TILT_DAMPING,
+            engine::SQUISH_SLOW_RETURN,
+            engine::SQUISH_FIRMING,
+            engine::SQUISH_CRUMPLE,
         ]
         .map(|key| table.handle(&key).ok());
         // (A block that does not give way is no surface of its own, whatever its sag and damping say.)
@@ -174,7 +177,15 @@ impl BlockCollisions {
         let read = |handle: Option<PropertyHandle<u16>>, ordinary: u16| {
             handle.map_or(ordinary, |handle| worked.table.get_of(handle, block, state))
         };
-        let [depth, sag, damping, tilt_damping] = worked.squish;
+        let [
+            depth,
+            sag,
+            damping,
+            tilt_damping,
+            slow_return,
+            firming,
+            crumple,
+        ] = worked.squish;
         let depth = read(depth, 0);
         Surface {
             friction: read(worked.friction, Surface::ORDINARY.friction),
@@ -187,6 +198,9 @@ impl BlockCollisions {
                     sag: read(sag, engine::SQUISH_SAG.default_value()),
                     damping: read(damping, engine::SQUISH_DAMPING.default_value()),
                     tilt_damping: read(tilt_damping, engine::SQUISH_TILT_DAMPING.default_value()),
+                    slow_return: read(slow_return, engine::SQUISH_SLOW_RETURN.default_value()),
+                    firming: read(firming, engine::SQUISH_FIRMING.default_value()),
+                    crumple: read(crumple, engine::SQUISH_CRUMPLE.default_value()),
                 }
             },
         }
@@ -887,7 +901,8 @@ mod tests {
                 depth: 250,
                 sag: 130,
                 damping: 500,
-                tilt_damping: 0
+                tilt_damping: 0,
+                ..Squish::NONE
             }
         );
         assert_eq!(
@@ -897,7 +912,8 @@ mod tests {
                     depth: 500,
                     sag: 200,
                     damping: 80,
-                    tilt_damping: 50
+                    tilt_damping: 50,
+                    ..Squish::NONE
                 },
                 ..Surface::ORDINARY
             }

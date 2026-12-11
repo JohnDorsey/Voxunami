@@ -693,6 +693,7 @@ mod tests {
         sag: 130,
         damping: 500,
         tilt_damping: 50,
+        ..Squish::NONE
     };
 
     fn read(row: &[Surface]) -> BrickSurfaces {

@@ -274,6 +274,30 @@ pub mod engine {
         "how fast rocking on a squishy block dies, in thousandths of critical damping; 0 is the same as squish_damping",
     );
 
+    /// How many times slower a squishy block comes back out than it went in, in thousandths (8,000 is eight times): it damps the way out that many times as hard, as memory foam does.
+    /// 0, the default, and anything up to 1,000 are no slower.
+    pub const SQUISH_SLOW_RETURN: PropertyKey<u16> = PropertyKey::new(
+        "engine:squish_slow_return",
+        0,
+        "how many times slower a squishy block comes back out than it went in, in thousandths: 8000 is eight times; 0 is no slower",
+    );
+
+    /// How deep, in thousandths of a block, a squishy block is twice as stiff as at its surface: it firms as the square of the depth over this, so that the deeper a thing sinks the
+    /// harder it is stopped. 0, the default, is as stiff at every depth. Its sag is the sag at the surface.
+    pub const SQUISH_FIRMING: PropertyKey<u16> = PropertyKey::new(
+        "engine:squish_firming",
+        0,
+        "the depth in thousandths of a block at which a squishy block is twice as stiff as at its surface; 0 is as stiff at every depth",
+    );
+
+    /// The most one face of a squishy block pushes back with, in thousandths of the standard load of its sag (10 kilonewtons): the block crumples under more, and a hit that goes
+    /// no deeper than the block cannot be pushed back harder than this. 0, the default, is no limit.
+    pub const SQUISH_CRUMPLE: PropertyKey<u16> = PropertyKey::new(
+        "engine:squish_crumple",
+        0,
+        "the most one face of a squishy block pushes back with, in thousandths of 10 kilonewtons; 0 is no limit",
+    );
+
     /// How much force one face of a block takes before it breaks, in kilonewtons (thousands of voxel masses times voxels a second a second), a hit counting its momentum over one
     /// tick. 0, the default, is a block that force never breaks. See `physics`, `bodies/breaking.rs`.
     pub const STRENGTH: PropertyKey<u32> = PropertyKey::new(
@@ -347,6 +371,9 @@ impl PropertySchema {
             engine::SQUISH_SAG.declaration(),
             engine::SQUISH_DAMPING.declaration(),
             engine::SQUISH_TILT_DAMPING.declaration(),
+            engine::SQUISH_SLOW_RETURN.declaration(),
+            engine::SQUISH_FIRMING.declaration(),
+            engine::SQUISH_CRUMPLE.declaration(),
             engine::STRENGTH.declaration(),
             engine::DOCKING_FACE.declaration(),
             engine::JOINT_FACE.declaration(),

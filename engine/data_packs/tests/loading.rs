@@ -921,7 +921,7 @@ fn a_patch_to_a_block_that_does_not_exist_is_refused_unless_it_is_optional() {
 #[test]
 fn a_property_nobody_declared_is_refused_with_a_hint_unless_the_patch_is_optional() {
     let operations = r#"{ "op": "set", "property": "test:glo", "value": 1 }"#;
-    let declared = "\"engine:axis_face\", \"engine:density\", \"engine:docking_face\", \"engine:friction\", \"engine:front_face\", \"engine:joint_face\", \"engine:joint_line_face\", \"engine:placeable_on_moving_grids\", \"engine:restitution\", \"engine:squish_damping\", \"engine:squish_depth\", \"engine:squish_sag\", \"engine:squish_tilt_damping\", \"engine:strength\", \"test:glow\", \"test:sticky\"";
+    let declared = "\"engine:axis_face\", \"engine:density\", \"engine:docking_face\", \"engine:friction\", \"engine:front_face\", \"engine:joint_face\", \"engine:joint_line_face\", \"engine:placeable_on_moving_grids\", \"engine:restitution\", \"engine:squish_crumple\", \"engine:squish_damping\", \"engine:squish_depth\", \"engine:squish_firming\", \"engine:squish_sag\", \"engine:squish_slow_return\", \"engine:squish_tilt_damping\", \"engine:strength\", \"test:glow\", \"test:sticky\"";
     assert_eq!(
         refusal(&one_patch(
             &["base"],

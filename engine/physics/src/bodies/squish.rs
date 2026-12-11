@@ -52,6 +52,12 @@ pub(super) struct Give {
     /// The damping of bouncing and of rocking, as parts of critical.
     damping: Real,
     tilt_damping: Real,
+    /// How many times as hard it damps the way out as the way in (1 is as hard).
+    slower: Real,
+    /// How fast the stiffness grows with the depth: it is `1 + firming * depth^2` times the stiffness at the surface (0 is not at all).
+    firming: Real,
+    /// The most that one face of it pushes with, in newtons (infinite is no limit).
+    crumple: Real,
 }
 
 impl Give {
@@ -64,6 +70,18 @@ impl Give {
             tilt_damping: match squish.tilt_damping {
                 0 => damping,
                 own => Real::from(own) / 1000.0,
+            },
+            slower: (Real::from(squish.slow_return) / 1000.0).max(1.0),
+            firming: match squish.firming {
+                0 => 0.0,
+                at_double => {
+                    let at_double = Real::from(at_double) / 1000.0;
+                    1.0 / (at_double * at_double)
+                }
+            },
+            crumple: match squish.crumple {
+                0 => Real::INFINITY,
+                most => Real::from(most) / 1000.0 * Squish::STANDARD_LOAD,
             },
         })
     }
@@ -79,6 +97,10 @@ impl Give {
                     sag,
                     damping: by_sag(first.damping, second.damping),
                     tilt_damping: by_sag(first.tilt_damping, second.tilt_damping),
+                    slower: by_sag(first.slower, second.slower),
+                    firming: by_sag(first.firming, second.firming),
+                    // (The two are one spring after the other: the same push goes through both, so the weaker limit holds.)
+                    crumple: first.crumple.min(second.crumple),
                 })
             }
             (first, second) => first.or(second),
@@ -94,6 +116,12 @@ impl Give {
             sag: mean(|give| give.sag),
             damping: mean(|give| give.damping),
             tilt_damping: mean(|give| give.tilt_damping),
+            slower: mean(|give| give.slower),
+            firming: mean(|give| give.firming),
+            crumple: all
+                .iter()
+                .map(|give| give.crumple)
+                .fold(Real::INFINITY, Real::min),
         })
     }
 }
@@ -200,11 +228,16 @@ struct Footing {
     /// The damping of bouncing and of rocking, as parts of critical.
     damping: Real,
     tilt_damping: Real,
+    slower: Real,
+    firming: Real,
+    /// The most it pushes with, in newtons: the limit of a face, over the part of a face it stands for.
+    crumple: Real,
     friction: Real,
 }
 
 impl Footing {
     fn new(at: Vector, depth: Real, stiffness: Real, give: Give, friction: Real) -> Self {
+        let faces = stiffness * give.sag / Squish::STANDARD_LOAD;
         Self {
             at,
             depth,
@@ -212,6 +245,9 @@ impl Footing {
             deepest: give.depth,
             damping: give.damping,
             tilt_damping: give.tilt_damping,
+            slower: give.slower,
+            firming: give.firming,
+            crumple: give.crumple * faces,
             friction,
         }
     }
@@ -227,6 +263,9 @@ struct Gathered {
     deepest: Real,
     damping: Real,
     tilt_damping: Real,
+    slower: Real,
+    firming: Real,
+    crumple: Real,
     friction: Real,
 }
 
@@ -240,6 +279,9 @@ impl Gathered {
         self.deepest += footing.deepest * by;
         self.damping += footing.damping * by;
         self.tilt_damping += footing.tilt_damping * by;
+        self.slower += footing.slower * by;
+        self.firming += footing.firming * by;
+        self.crumple += footing.crumple;
         self.friction += footing.friction * by;
     }
 
@@ -252,6 +294,9 @@ impl Gathered {
             deepest: self.deepest / by,
             damping: self.damping / by,
             tilt_damping: self.tilt_damping / by,
+            slower: self.slower / by,
+            firming: self.firming / by,
+            crumple: self.crumple,
             friction: self.friction / by,
         })
     }
@@ -899,11 +944,6 @@ impl BodyWorld {
         if at_the_centre <= 0.0 {
             return None;
         }
-        // All of it, made no stiffer than a piece can follow; and the mass its dampers are reckoned against.
-        let made_softer =
-            (MOST_STIFFNESS / (time * time * at_the_centre * press.stiffness)).min(1.0);
-        let all = press.stiffness * made_softer;
-        let mass = 1.0 / at_the_centre;
         let substeps = press
             .bodies
             .iter()
@@ -914,6 +954,16 @@ impl BodyWorld {
             .unwrap_or(0)
             + self.parameters.num_solver_iterations;
         let ahead = (substeps as Real - 1.0) / (2.0 * substeps as Real);
+        let ahead_of = |footing: &Footing| {
+            let closing = movers.between(press.bodies, footing.at).dot(normal);
+            (footing.depth + closing * time * ahead).clamp(0.0, footing.deepest)
+        };
+        // All of it, made no stiffer than a piece can follow, as it is at the surface (a spring that firms is stiffer deeper, and was tried without a limit there too: a cube let
+        // go from 3 blocks on one that is 500 times as stiff at the bottom was stopped without a bounce above what the damper allowed); and the mass its dampers are reckoned against.
+        let made_softer =
+            (MOST_STIFFNESS / (time * time * at_the_centre * press.stiffness)).min(1.0);
+        let all = press.stiffness * made_softer;
+        let mass = 1.0 / at_the_centre;
         let new = !self.squish.touching.contains(&key.0);
         let fastest = press
             .footings
@@ -929,11 +979,14 @@ impl BodyWorld {
                 let stiffness = footing.stiffness * made_softer;
                 // (A damper of the whole, of which this one is as much as its spring is of all the springs.)
                 let damper = |ratio: Real| 2.0 * ratio * (all * mass).sqrt() * (stiffness / all);
-                let depth = (footing.depth + closing * time * ahead).clamp(0.0, footing.deepest);
-                let mut spring = stiffness * depth * time;
+                let depth = ahead_of(footing);
+                let stiffness_here = stiffness * firmed(footing, depth);
+                let cap = footing.crumple * time;
+                let mut spring = stiffness_here * depth * time;
                 if new && closing > 0.0 && depth <= closing * time * NEW_WITHIN_PIECES {
-                    spring += 0.5 * stiffness * depth * (depth / closing);
+                    spring += 0.5 * stiffness_here * depth * (depth / closing);
                 }
+                let spring = spring.min(cap);
                 SprungPoint {
                     at: footing.at,
                     inverse,
@@ -941,6 +994,8 @@ impl BodyWorld {
                     damping: 0.0,
                     damper: damper(footing.tilt_damping),
                     damper_of_all: damper(footing.damping),
+                    slower: footing.slower,
+                    cap,
                     friction: footing.friction,
                 }
             })
@@ -967,6 +1022,10 @@ struct SprungPoint {
     /// The damper against how the point closes on its own (rocking), and against how they all do (bouncing).
     damper: Real,
     damper_of_all: Real,
+    /// How many times as hard it damps while the two part.
+    slower: Real,
+    /// The most that it pushes with in this piece, spring and damper together.
+    cap: Real,
     friction: Real,
 }
 
@@ -1011,10 +1070,13 @@ impl Sprung<'_> {
         for point in &mut self.points {
             let closing = movers.between(self.bodies, point.at).dot(normal);
             let without_it = closing + point.inverse * point.damping;
+            // (Foam damps what is coming out harder than what is going in.)
+            let slower = if closing < 0.0 { point.slower } else { 1.0 };
+            let damper = point.damper * slower;
             let wanted = time
-                * (point.damper * without_it + (point.damper_of_all - point.damper) * mean)
-                / (1.0 + time * point.damper * point.inverse);
-            let wanted = wanted.max(-point.spring);
+                * (damper * without_it + (point.damper_of_all * slower - damper) * mean)
+                / (1.0 + time * damper * point.inverse);
+            let wanted = wanted.clamp(-point.spring, (point.cap - point.spring).max(0.0));
             let change = wanted - point.damping;
             point.damping = wanted;
             movers.push(self.bodies, point.at, normal * change);
@@ -1156,4 +1218,9 @@ fn cut(vector: Vector, most: Real) -> Vector {
     } else {
         vector
     }
+}
+
+/// How many times as stiff a spring is at a depth as at the surface.
+fn firmed(footing: &Footing, depth: Real) -> Real {
+    1.0 + footing.firming * depth * depth
 }

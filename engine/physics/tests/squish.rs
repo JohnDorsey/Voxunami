@@ -16,18 +16,21 @@ const SPONGE: Squish = Squish {
     sag: 130,
     damping: 1500,
     tilt_damping: 0,
+    ..Squish::NONE
 };
 const RUBBER: Squish = Squish {
     depth: 500,
     sag: 130,
     damping: 500,
     tilt_damping: 0,
+    ..Squish::NONE
 };
 const WATERBED: Squish = Squish {
     depth: 800,
     sag: 200,
     damping: 80,
     tilt_damping: 50,
+    ..Squish::NONE
 };
 
 fn giving(squish: Squish) -> Surface {
@@ -812,4 +815,174 @@ fn a_soft_scene_is_the_same_every_time_and_on_every_machine() {
     };
     assert_eq!(scene(), scene());
     assert_eq!(scene(), 15_575_872_371_473_670_866);
+}
+
+// The three kinds of phase 5: each is one more number on a block, and a block that does not say it is as it was (the pin above).
+
+/// Rubber that comes back out eight times slower than it went in.
+const FOAM: Squish = Squish {
+    slow_return: 8000,
+    ..RUBBER
+};
+/// Rubber that is twice as stiff 0.6 of a block down, and may go as deep as a block does.
+const FIRMING: Squish = Squish {
+    depth: 900,
+    firming: 600,
+    ..RUBBER
+};
+/// Rubber as deep as a block may be that pushes back with no more than one and a half times the weight of a cube of 2 (15,000 newtons a face, where 10,000 hold it up).
+const CRUMPLE: Squish = Squish {
+    depth: 900,
+    crumple: 1500,
+    ..RUBBER
+};
+const DEEP_RUBBER: Squish = Squish {
+    depth: 900,
+    ..RUBBER
+};
+
+fn foam(_: VoxelCoordinate) -> Surface {
+    giving(FOAM)
+}
+
+fn firming(_: VoxelCoordinate) -> Surface {
+    giving(FIRMING)
+}
+
+fn firming_none(_: VoxelCoordinate) -> Surface {
+    giving(DEEP_RUBBER)
+}
+
+fn crumple(_: VoxelCoordinate) -> Surface {
+    giving(CRUMPLE)
+}
+
+/// How deep a cube dropped from a voxel up goes, and how many ticks after that it takes to come back to within 0.02 of a voxel of where it rests (240, if it never does).
+fn dip_and_return(ground: Ground, rest: f64) -> (f64, usize) {
+    let mut world = on(ground, &block(2, 2), [4.0, 1.0, 8.0], [0.0; 3]);
+    let mut lowest = (0.0, 0);
+    let mut heights = Vec::new();
+    for tick in 0..240 {
+        world.step();
+        let height = world.state(SHIP).unwrap().position.in_voxels()[1];
+        heights.push(height);
+        if height < lowest.0 {
+            lowest = (height, tick);
+        }
+    }
+    let back = heights[lowest.1..]
+        .iter()
+        .position(|&height| height >= -rest - 0.02)
+        .unwrap_or(240);
+    (-lowest.0, back)
+}
+
+#[test]
+fn memory_foam_comes_back_much_slower_than_it_went_in_and_rests_where_rubber_does() {
+    let (rubber_deepest, rubber_back) = dip_and_return(rubber, 0.13);
+    let (foam_deepest, foam_back) = dip_and_return(foam, 0.13);
+    assert!(
+        rubber_back <= 25,
+        "rubber came back in {rubber_back} ticks, and the test would say nothing"
+    );
+    assert!(
+        foam_back >= 3 * rubber_back.max(1),
+        "foam {foam_back} ticks to come back, rubber {rubber_back}"
+    );
+    // Going in it is no stiffer than rubber (the damper that holds it back acts on the way out only).
+    assert!(
+        (foam_deepest - rubber_deepest).abs() < 0.04,
+        "foam went {foam_deepest:.3} deep, rubber {rubber_deepest:.3}"
+    );
+    assert_near(rests_at(foam, 2, 2), 0.13, 0.07, "foam at rest");
+}
+
+/// The depth at which the firming spring holds a load of `times` the standard: `depth * (1 + (depth / firming)^2) = times * sag`.
+fn firm_law(times: f64, sag: f64, firming: f64) -> f64 {
+    let (mut low, mut high) = (0.0_f64, 1.0_f64);
+    for _ in 0..60 {
+        let middle = (low + high) / 2.0;
+        if middle * (1.0 + (middle / firming) * (middle / firming)) < times * sag {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+#[test]
+fn a_block_that_firms_as_it_is_pressed_sinks_by_less_than_its_sag_says_under_more_weight() {
+    // Six across, so that the tallest does not topple. Under 10,000 newtons a face it is nearly rubber; under four times that it is held a good deal higher than rubber's 0.52.
+    for (high, times) in [(2, 1.0), (4, 2.0), (8, 4.0)] {
+        let wanted = firm_law(times, 0.13, 0.6);
+        assert_near(
+            rests_at(firming, 6, high),
+            wanted,
+            0.07,
+            &format!("{times} times the load"),
+        );
+    }
+    assert!(firm_law(4.0, 0.13, 0.6) < 0.4, "the test would say nothing");
+    // The same block without the firming goes in as far as the plain spring does.
+    assert_near(rests_at(firming_none, 6, 8), 0.52, 0.05, "without firming");
+}
+
+#[test]
+fn a_block_that_crumples_never_pushes_back_harder_than_it_says_and_still_holds_a_weight_at_rest() {
+    // One and a half times the weight is what a face may push with. It lands from 0.3 of a block on rubber as deep as a block may be: without the limit it pushes more than twice the weight.
+    let landing = |ground: Ground| {
+        let mut world = on(ground, &block(2, 2), [4.0, 0.3, 8.0], [0.0; 3]);
+        let mut hardest: f64 = 0.0;
+        for _ in 0..100 {
+            let before = world.state(SHIP).unwrap().linear_velocity[1];
+            world.step();
+            let after = world.state(SHIP).unwrap().linear_velocity[1];
+            hardest = hardest.max((after - before) / (0.05 * GRAVITY) + 1.0);
+        }
+        hardest
+    };
+    let unlimited = landing(firming_none);
+    assert!(
+        unlimited > 2.2,
+        "without the limit it pushed {unlimited:.2} times the weight, and the test would say nothing"
+    );
+    let limited = landing(crumple);
+    assert!(
+        limited <= 1.55,
+        "it pushed {limited:.2} times the weight, where 1.5 is the most"
+    );
+    // The weight at rest is two thirds of the most, so the limit does not touch it.
+    assert_near(rests_at(crumple, 2, 2), 0.13, 0.07, "crumple at rest");
+}
+
+#[test]
+fn the_three_kinds_together_make_a_scene_that_is_the_same_every_time_and_on_every_machine() {
+    let scene = || {
+        fn mixed(voxel: VoxelCoordinate) -> Surface {
+            match voxel.x().rem_euclid(3) {
+                0 => giving(FOAM),
+                1 => giving(Squish {
+                    crumple: 1500,
+                    ..FIRMING
+                }),
+                _ => giving(CRUMPLE),
+            }
+        }
+        let mut world = BodyWorld::new(BrickCoordinate::ORIGIN, settings());
+        make_ground(&mut world, mixed);
+        let mut spinning = resting([5.0, 1.5, 8.0], [1.0, 0.0, 0.5]);
+        spinning.angular_velocity = [0.3, 0.2, 0.1];
+        add(
+            &mut world,
+            BodyId(1),
+            &block(4, 2),
+            BodyKind::Dynamic,
+            spinning,
+        );
+        run(&mut world, 300);
+        world.state_hash()
+    };
+    assert_eq!(scene(), scene());
+    assert_eq!(scene(), 5_382_415_743_901_898_009);
 }

@@ -262,4 +262,5 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // Languages in the package (2026-12-08): the count of them is one byte more (none yet).
 /// Moved on 2026-12-10 by the declarations of the four `engine:squish_*` properties: 596 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
 // 2026-12-11: the stream's hash (not its length, nor the saved world) moved from 1_781_355_069_077_658_226 by the description of `engine:squish_depth` (at most 900, was 500), which every game's package carries. Control, run: with the old text and depth put back, the old pins passed.
-const PINNED: (u64, usize, u64) = (3_199_084_348_458_101_016, 90_438, 9_505_268_344_403_703_823);
+// 2026-12-11 (squishy blocks, phase 5): the declarations of `engine:squish_slow_return`, `squish_firming` and `squish_crumple` make the package 440 bytes longer in every game and move the stream's hash; the saved world's hash did not move. Control, run: with the three taken out, the old pins passed.
+const PINNED: (u64, usize, u64) = (8_486_672_119_773_140_666, 90_878, 9_505_268_344_403_703_823);

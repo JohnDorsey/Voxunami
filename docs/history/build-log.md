@@ -3351,3 +3351,21 @@ the weight. Measured: set down or dropped 1 to 5 blocks, a face carries 999 to 1
 voxels. It now lets the tower settle first (3,016 through a face for a weight of 3,000), and failed with that fault put in. Four such faults were put in; each is caught.
 
 Cost of breaking on a resting hull on rubber: 0.05 ms a tick for 4 by 2 by 4, 0.17 for 20 by 6 by 20. Not tried in a window or in a game with a block that has a strength.
+
+## Squishy blocks, phase 5 (2026-12-11)
+
+Three more kinds and squishy generated materials; what is built is in `specs/squishy-blocks-spec.md`.
+
+**Order:** the three properties and a field each on `Squish` came first, with nothing moving (the pinned scene of the soft ground did not change); then five tests that failed (foam, firming, crumple, and a pinned scene of the three) ; then the law.
+
+**What the law is:** foam multiplies the damper by its number while a point is opening; firming multiplies the stiffness by `1 + (depth / firming)^2` at the depth the spring has this piece; crumple limits what a point pushes
+with, spring and damper together, to the block's number for a face over the part of a face the point stands for. The probe's three kinds, as probed.
+
+**A limit that was not needed:** I added one on the stiffness at the deepest a firming spring gets, then could not find a case in which taking it out threw a cube (three tried, down to a block 500 times as stiff at the bottom), so it
+is out and the spec says so.
+
+**A mistake of mine:** a `sed` that changed a height in one new test changed it in four old ones, and one failed (a landing on sponge, 13 times the weight where 7 is the most). It was the test, not the code; restored, and the diff
+checked for lines removed.
+
+**Generated materials:** `voxunami_cave:squish` and seven draws of their own; a metal is never squishy, and 1 in 20 of all are (measured over 40,000: within 0.045 to 0.055). The kinds' odds are checked over 60,000.
+Materials that are not squishy give the server what they gave before. A planet's materials, found by trying seeds, reach the server's table with the depth the secret says and a client is sent none.

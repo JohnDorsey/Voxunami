@@ -132,6 +132,7 @@ fn the_density_is_kept_as_the_property_that_weighs_blocks() {
         friction: 733,
         restitution: 58,
         strength: 3_210,
+        squish: Squishiness::default(),
     };
     assert_eq!(
         properties.for_the_server(),
@@ -518,4 +519,167 @@ fn the_strengths_of_these_materials_are_these() {
         .map(|number| drawn(3, number).strength)
         .collect();
     assert_eq!(pinned, [1_027, 2_210, 19_924]);
+}
+
+// ---- squishiness ----
+
+/// How many of `count` materials of a secret are squishy.
+fn squishy_of(secret: u8, count: u32) -> Vec<MaterialProperties> {
+    (0..count)
+        .map(|number| drawn(secret, number))
+        .filter(|properties| properties.squish.depth > 0)
+        .collect()
+}
+
+#[test]
+fn about_one_material_in_twenty_is_squishy_and_no_metal_is() {
+    let count = 40_000;
+    let keys = WorldSecret::from_bytes([4; 32]).material_keys();
+    let mut squishy = 0;
+    for number in 0..count {
+        let draws = keys.material_draws(&material(number));
+        let properties = MaterialProperties::drawn(&draws);
+        if properties.squish.depth > 0 {
+            squishy += 1;
+            assert!(
+                !crate::materials::traits::VisibleTraits::drawn(&draws).metal,
+                "material {number} is a metal and squishy"
+            );
+        }
+    }
+    let part = f64::from(squishy) / f64::from(count);
+    assert!(
+        (0.045..0.055).contains(&part),
+        "{squishy} of {count} are squishy: {part:.4}"
+    );
+}
+
+#[test]
+fn what_is_squishy_has_its_numbers_within_the_ranges_and_the_rest_has_none() {
+    let all: Vec<MaterialProperties> = (0..4_000).map(|number| drawn(5, number)).collect();
+    let squishy: Vec<_> = all.iter().filter(|p| p.squish.depth > 0).collect();
+    assert!(squishy.len() > 100, "{} squishy", squishy.len());
+    for properties in &squishy {
+        let squish = properties.squish;
+        assert!((LOWEST_SQUISH_DEPTH..=HIGHEST_SQUISH_DEPTH).contains(&squish.depth));
+        assert!((LOWEST_SQUISH_SAG..=HIGHEST_SQUISH_SAG).contains(&squish.sag));
+        assert!((LOWEST_SQUISH_DAMPING..=HIGHEST_SQUISH_DAMPING).contains(&squish.damping));
+        assert!(squish.slow_return == 0 || squish.slow_return >= 2_000);
+        assert!(squish.crumple == 0 || squish.crumple >= 1_500);
+    }
+    for properties in all.iter().filter(|p| p.squish.depth == 0) {
+        assert_eq!(properties.squish, Squishiness::default());
+    }
+}
+
+#[test]
+fn a_squishy_material_has_the_kinds_of_squishiness_in_the_odds_they_are_given() {
+    let squishy = squishy_of(6, 60_000);
+    let count = squishy.len() as f64;
+    assert!(count > 2_000.0, "{count} squishy");
+    let part = |has: fn(&Squishiness) -> bool| {
+        squishy.iter().filter(|p| has(&p.squish)).count() as f64 / count
+    };
+    let near = |found: f64, wanted: f64| (found - wanted).abs() < 0.03;
+    assert!(near(part(|s| s.tilt_damping > 0), 0.5), "tilt damping");
+    assert!(near(part(|s| s.slow_return > 0), 0.125), "slow return");
+    assert!(near(part(|s| s.firming > 0), 0.25), "firming");
+    assert!(near(part(|s| s.crumple > 0), 0.125), "crumple");
+}
+
+#[test]
+fn a_materials_squishiness_is_its_own_property_draws_of_the_secret() {
+    let keys = WorldSecret::from_bytes([3; 32]).material_keys();
+    let draws = keys.material_draws(&material(5));
+    let traits = crate::materials::traits::VisibleTraits::drawn(&draws);
+    assert_eq!(
+        drawn(3, 5).squish,
+        squishiness_at(&|name| draws.property(&named(name)), traits.metal),
+    );
+    for name in [SQUISH, SQUISH_DEPTH, SQUISH_SAG, SQUISH_DAMPING] {
+        for other in [
+            "voxunami_cave:friction",
+            "voxunami_cave:density",
+            "voxunami_cave:restitution",
+        ] {
+            assert_ne!(draws.property(&named(name)), draws.property(&named(other)));
+        }
+    }
+}
+
+#[test]
+fn a_material_that_is_not_squishy_is_given_the_server_as_it_was_before_there_were_any() {
+    let plain = drawn(3, 0);
+    assert_eq!(plain.squish.depth, 0);
+    let names: Vec<String> = plain
+        .for_the_server()
+        .iter()
+        .map(|(id, _)| id.to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "engine:density",
+            "engine:friction",
+            "engine:restitution",
+            "engine:strength"
+        ]
+    );
+}
+
+#[test]
+fn a_squishy_material_is_given_the_server_with_the_properties_that_say_how() {
+    let squishy = squishy_of(3, 2_000);
+    let properties = squishy.first().copied().expect("some are squishy");
+    let given = properties.for_the_server();
+    let value = |name: &str| {
+        given
+            .iter()
+            .find(|(id, _)| id.to_string() == name)
+            .map(|(_, value)| *value)
+    };
+    assert_eq!(
+        value("engine:squish_depth"),
+        Some(i64::from(properties.squish.depth))
+    );
+    assert_eq!(
+        value("engine:squish_sag"),
+        Some(i64::from(properties.squish.sag))
+    );
+    assert_eq!(
+        value("engine:squish_damping"),
+        Some(i64::from(properties.squish.damping))
+    );
+    // (What is 0 is left to the default.)
+    assert_eq!(
+        value("engine:squish_crumple").is_some(),
+        properties.squish.crumple > 0
+    );
+}
+
+#[test]
+fn the_squishiness_of_these_materials_is_this() {
+    // The formula and the bytes it reads are a file format from the first release: these numbers must not move.
+    let found: Vec<(u32, Squishiness)> = (0..3_000)
+        .map(|number| (number, drawn(3, number).squish))
+        .filter(|(_, squish)| squish.depth > 0)
+        .take(3)
+        .collect();
+    let squish = |depth, sag, damping, tilt_damping, slow_return, firming, crumple| Squishiness {
+        depth,
+        sag,
+        damping,
+        tilt_damping,
+        slow_return,
+        firming,
+        crumple,
+    };
+    assert_eq!(
+        found,
+        [
+            (9, squish(363, 348, 1_107, 910, 9_920, 0, 0)),
+            (26, squish(795, 23, 1_268, 0, 0, 0, 0)),
+            (42, squish(525, 145, 366, 0, 0, 0, 2_130)),
+        ]
+    );
 }

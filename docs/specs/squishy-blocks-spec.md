@@ -1,6 +1,6 @@
 # Squishy blocks
 
-**Phases 1 to 4 are built (2026-12-11); 5 is not.** To try it: a creative world has the blocks `dev_sponge`, `dev_rubber` and `dev_waterbed`; build a pad of them,
+**Phases 1 to 5 are built (2026-12-11).** To try it: a creative world has the blocks `dev_sponge`, `dev_rubber` and `dev_waterbed`; build a pad of them,
 and put a ship on it (`/ship create` on blocks you built in the air, and it falls). The owner asked whether some blocks can be squishy (other things sink into them), for some materials only, with no cost to ships
 that have none, and in several kinds: sponge, which damps rocking; waterbed, which lets a thing rock freely; what lies between; and others. Two routes were probed with
 throwaway code, and the owner chose the one in which the springs are our own (the other, making Rapier's solver follow a spring, could only be a sponge).
@@ -21,6 +21,9 @@ Whole numbers, like friction. A block with `engine:squish_depth` 0, the default,
 | `engine:squish_sag` | How far one face sinks under one block of water resting on it on the planet (10 kN), in thousandths of a block: smaller is firmer |
 | `engine:squish_damping` | How fast bouncing dies, in thousandths of critical damping: 80 wobbles for seconds, 1,500 does not wobble |
 | `engine:squish_tilt_damping` | The same for rocking; 0 is the same as `squish_damping` |
+| `engine:squish_slow_return` | How many times slower it comes back out than it went in, in thousandths (8,000 is eight times); 0, and up to 1,000, is no slower |
+| `engine:squish_firming` | The depth at which it is twice as stiff as at its surface, in thousandths of a block (the stiffness grows as the square of the depth over this); 0 is as stiff at every depth. The sag is the sag at the surface |
+| `engine:squish_crumple` | The most one face pushes back with, in thousandths of 10 kN (the load a sag is stated for); 0 is no limit |
 
 Three blocks to start with, the dev blocks of Cave (creative only):
 
@@ -30,8 +33,10 @@ Three blocks to start with, the dev blocks of Cave (creative only):
 | rubber | 500 | 130 | 500 | the same |
 | waterbed | 800 | 200 | 80 | 50 |
 
-Phase 5 adds three more kinds, each one further number, all probed: **memory foam** (comes back several times slower than it went in), **firming** (stiffer the deeper), and
-**crumple** (never pushes harder than a set force, so a hit cannot exceed it).
+Three more kinds (phase 5), each one further number, all probed: **memory foam** (`slow_return`: comes back several times slower than it went in; the damper acts as hard on the
+way out as that many times its number, and not on the way in), **firming** (`firming`: stiffer the deeper), and **crumple** (`crumple`: a face never pushes back harder than a
+set force, so that what the block stops cannot be hit back harder than that, until the block's depth is used up and its bottom takes over). A block that says none of the three is as it was, to the bit
+(`engine/physics/tests/squish.rs`, the pin of the soft scene, which did not move).
 
 ## How it works
 
@@ -102,6 +107,15 @@ A tower of 4 by 12 by 4 that has settled on rubber puts 3,016 through a face whe
 and half on hard ground takes more than on hard (338,000 at 8.5), which is right: it lands on half the faces. Cost of breaking on a resting hull on rubber: 0.05 ms a tick more
 for 4 by 2 by 4, 0.17 for 20 by 6 by 20 (on hard ground the larger one pays 0.4 for breaking).
 
+Phase 5 (a cube of 2 dropped from a voxel up, rubber of depth 500 and sag 130 unless said): memory foam of 8,000 goes in as deep as rubber (0.352 both) and takes 34 ticks to come back to
+within 0.02 of where it rests, where rubber takes 7; at rest it sits where rubber does. A block that firms at 600 rests at 0.125, 0.227 and 0.375 of a block under one, two and four
+times the standard load, where its law says 0.125, 0.227 and 0.374 (plain: 0.13, 0.26, 0.52). A block that crumples at 1,500, under a cube that lands on it from 0.3 of a block, pushes back with
+exactly 1.5 times the weight (without the limit 2.4) and goes in 0.62 of a block. Each was checked by putting the opposite fault in: foam damping the way in, or not at all; firming left out;
+the limit on the spring and not the damper; the limit of a face used for each part of it.
+
+**Tried and not needed:** a limit on how stiff a spring may be at the depth it has, as the one at the surface is (`MOST_STIFFNESS`). A cube let go from 3 blocks on a block 500 times as
+stiff at its bottom as at its surface, and a light one on a block 80 times as stiff, stopped and settled without being thrown, so there is none (and no test for it, since the fault could not be shown).
+
 ## Known faults and limits
 
 - **A ship with a hard block under it, off its middle, rests level** where a real one would lean into what is soft beside the block (item 7 above).
@@ -117,6 +131,10 @@ for 4 by 2 by 4, 0.17 for 20 by 6 by 20 (on hard ground the larger one pays 0.4 
 - A tilted cube set down on very firm soft ground (sag 10) carried 3,900 through a face where hard ground gave 2,700: what slaps down after the edge goes in is stopped
   over a shorter time. Soft ground of Cave's dev blocks gave less than hard (1,100 to 1,800).
 - Not tried: soft blocks that are not whole cubes, thinner than they are deep.
+- **A crumpling block limits the spring, not the bottom:** a hit that goes deeper than the block's depth is stopped by the hard bottom as on any block, so a crumpling block wants a depth.
+  Where one face of a press crumples and the rest does not, the whole spring there has no limit (the uncapped part adds infinity); not tried.
+- A block that firms has its stiffness limit at its surface stiffness, and its sag is the sag at the surface.
+- The generated materials' numbers (about 1 in 20, depth 0.2 to 0.8 of a block, sag 0.02 to 0.4, the kinds' odds) are my choices; **not tried in a window**.
 
 ## Phases
 
@@ -131,7 +149,8 @@ Each ends with tests, clippy, rustfmt, a commit and a push.
 4. **Built.** Breaking. The spring's push counts toward breaking: while it carries, the solver's impulses are zero, so the old rule saw nothing, and a ship on a squishy
    block was never crushed. Tests in `engine/physics/tests/breaking.rs` (weight at rest on each kind, the soft blocks themselves, springs and bottom together, slow
    landings, a hit that firm ground stops), each checked by breaking the rule on purpose.
-5. **More kinds and materials.** Memory foam, firming and crumple; some generated materials drawn squishy.
+5. **Built.** More kinds and materials. The three properties and their law (`bodies/squish.rs`: the damper, the stiffness at the depth the spring has, a limit on what a spring and its
+   damper push with together), each by a test checked by breaking the rule on purpose; and some generated materials drawn squishy (below).
 
 Phase 2 was the large one.
 
@@ -142,7 +161,7 @@ Phase 2 was the large one.
   more slowly.
 - The spring's push counts toward breaking, so a cushion protects by spreading a hit over time and not by hiding it. **A landing slower than the safe speed counts the weight
   only**, as on hard ground (mine): the alternative, counting the spring's whole push, made a slow landing on a cushion more dangerous than on stone.
-- About 1 generated material in 20 squishy (phase 5).
+- About 1 generated material in 20 squishy (phase 5; the draw and the kinds' odds are in `games/voxunami_cave/src/materials/properties.rs`).
 
 ## The probe's code
 

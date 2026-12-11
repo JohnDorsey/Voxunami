@@ -7,6 +7,7 @@
 //! | [`FRICTION`] | 50 to 1,500 | thousandths: the coefficient of friction of its faces |
 //! | [`RESTITUTION`] | 0 to 990 | thousandths: how much of its closing speed it gives back, its rebound |
 //! | [`STRENGTH`] | 100 to 50,000 | kilonewtons: the force a face of it takes before it breaks |
+//! | [`Squishiness`] | 1 material in 20 | how far other things sink into it, and how it gives way |
 //!
 //! **Density** (the owner, 2026-12-04): a triangle over the **logarithm** of the density, from 20 (half the density of an aerogel, as chosen) to 38,600 (twice
 //! tungsten), with its peak at water, 1,000. So every doubling is an equal step: about half of materials are lighter than water, 1 in 11 is under 100 and 1 in 19 is
@@ -31,6 +32,14 @@
 //! **Strength** (the owner, 2026-12-08: blocks break under impacts and crushing weight, with game numbers; stone is 2,000): a triangle over the logarithm of the strength,
 //! from 200 to 12,500 with its peak at 1,500, drawn as density is from its own property draw. **Tied**, as real things are: moved by half as many octaves as the density is from
 //! 1,000 (at most one either way), so that dense materials tend to be strong, and a **metal** is moved an octave up. So the whole range is 100 to 50,000.
+//!
+//! **Squishiness** (the owner, 2026-12-09: *just some materials*; `docs/specs/squishy-blocks-spec.md`): **one material in 20 gives way** (I chose the number from "about 1 in 20" in
+//! the plan, the owner's to overrule). A share drawn as for the others, [`SQUISH`], decides: under a fifteenth of the range for a material that is not a metal, so that 1 in 20 of
+//! all are (a quarter are metals). **Tied** to what shows, by the one tie I am sure of: a metal never gives way. The numbers of one that does are each drawn from a property draw of
+//! their own, evenly between limits: how deep, 0.2 to 0.8 of a block; how far one face sinks under a block of water, 0.02 to 0.4 of a block; how fast bouncing dies, 50 to 1,500
+//! thousandths of critical damping. Then the kinds, each by whether a second share is under its odds and a first within its limits: damping of rocking of its own (1 in 2, 50 to
+//! 1,500), coming back slower (1 in 8, 2 to 12 times), firming (1 in 4, doubling at 0.2 to 0.6 of a block) and crumpling (1 in 8, 1.5 to 6 times the 10 kilonewtons of the standard
+//! load for a face). The draws are of the names below, which are part of the derivation as the others are.
 
 use namespaced_id::NamespacedId;
 use secret_derivation::MaterialDraws;
@@ -217,6 +226,76 @@ fn restitution_at(share: u32, roughness: u8, metal: bool) -> u16 {
     unreachable!("the share is at most the top of the table")
 }
 
+/// The names a material's squishiness is drawn by.
+pub const SQUISH: &str = "voxunami_cave:squish";
+pub const SQUISH_DEPTH: &str = "voxunami_cave:squish_depth";
+pub const SQUISH_SAG: &str = "voxunami_cave:squish_sag";
+pub const SQUISH_DAMPING: &str = "voxunami_cave:squish_damping";
+pub const SQUISH_TILT_DAMPING: &str = "voxunami_cave:squish_tilt_damping";
+pub const SQUISH_SLOW_RETURN: &str = "voxunami_cave:squish_slow_return";
+pub const SQUISH_FIRMING: &str = "voxunami_cave:squish_firming";
+pub const SQUISH_CRUMPLE: &str = "voxunami_cave:squish_crumple";
+
+/// The limits of what a squishy material is given, in thousandths of what each is of (a block, critical damping, a block, the standard load).
+pub const LOWEST_SQUISH_DEPTH: u16 = 200;
+pub const HIGHEST_SQUISH_DEPTH: u16 = 800;
+pub const LOWEST_SQUISH_SAG: u16 = 20;
+pub const HIGHEST_SQUISH_SAG: u16 = 400;
+pub const LOWEST_SQUISH_DAMPING: u16 = 50;
+pub const HIGHEST_SQUISH_DAMPING: u16 = 1_500;
+
+/// How a material gives way. All 0 is a material that does not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Squishiness {
+    /// Thousandths of a block it can be pushed in; 0 for a material that does not give way.
+    pub depth: u16,
+    pub sag: u16,
+    pub damping: u16,
+    pub tilt_damping: u16,
+    pub slow_return: u16,
+    pub firming: u16,
+    pub crumple: u16,
+}
+
+/// A share of the range, 32 bits after the point, of the range `low` to `high`, rounded down.
+fn between(share: u32, low: u16, high: u16) -> u16 {
+    low + u16::try_from((u64::from(high - low) * u64::from(share)) >> 32).expect("within the range")
+}
+
+/// What a material is given of squishiness, from its property draws (`draw` gives the 32 bytes of one by name), for one that is a metal or not.
+fn squishiness_at(draw: &dyn Fn(&str) -> [u8; 32], metal: bool) -> Squishiness {
+    let shares = |name: &str| {
+        let bytes = draw(name);
+        let share = |at: usize| {
+            u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        (share(0), share(4))
+    };
+    // A fifteenth of the range of the others: one in 20 of all, with no metal among them.
+    if metal || shares(SQUISH).0 >= u32::MAX / 15 {
+        return Squishiness::default();
+    }
+    let value = |name: &str, low: u16, high: u16| between(shares(name).0, low, high);
+    // A kind, if a second share is under its odds (in 256ths): its value from the first.
+    let kind = |name: &str, odds: u32, low: u16, high: u16| {
+        let (first, second) = shares(name);
+        (second >> 24 < odds).then(|| between(first, low, high))
+    };
+    Squishiness {
+        depth: value(SQUISH_DEPTH, LOWEST_SQUISH_DEPTH, HIGHEST_SQUISH_DEPTH),
+        sag: value(SQUISH_SAG, LOWEST_SQUISH_SAG, HIGHEST_SQUISH_SAG),
+        damping: value(
+            SQUISH_DAMPING,
+            LOWEST_SQUISH_DAMPING,
+            HIGHEST_SQUISH_DAMPING,
+        ),
+        tilt_damping: kind(SQUISH_TILT_DAMPING, 128, 50, 1_500).unwrap_or(0),
+        slow_return: kind(SQUISH_SLOW_RETURN, 32, 2_000, 12_000).unwrap_or(0),
+        firming: kind(SQUISH_FIRMING, 64, 200, 600).unwrap_or(0),
+        crumple: kind(SQUISH_CRUMPLE, 32, 1_500, 6_000).unwrap_or(0),
+    }
+}
+
 fn named(name: &str) -> NamespacedId {
     name.parse().expect("a constant identifier is valid")
 }
@@ -232,6 +311,8 @@ pub struct MaterialProperties {
     pub restitution: u16,
     /// The force a face takes before it breaks, in kilonewtons.
     pub strength: u32,
+    /// How it gives way, if it does.
+    pub squish: Squishiness,
 }
 
 impl MaterialProperties {
@@ -248,12 +329,13 @@ impl MaterialProperties {
             friction: friction_at(share(FRICTION), traits.roughness, traits.metal),
             restitution: restitution_at(share(RESTITUTION), traits.roughness, traits.metal),
             strength: strength_at(share(STRENGTH), share(DENSITY), traits.metal),
+            squish: squishiness_at(&|name| draws.property(&named(name)), traits.metal),
         }
     }
 
     /// As the server keeps them of the material's block: the block properties they are the values of, which are not sent.
     pub fn for_the_server(self) -> Vec<(NamespacedId, i64)> {
-        vec![
+        let mut properties = vec![
             (
                 named(block_models::engine::DENSITY.id()),
                 i64::from(self.density),
@@ -270,7 +352,34 @@ impl MaterialProperties {
                 named(block_models::engine::STRENGTH.id()),
                 i64::from(self.strength),
             ),
-        ]
+        ];
+        let squish = self.squish;
+        if squish.depth > 0 {
+            // (What is 0 is the property's default.)
+            let all = [
+                (&block_models::engine::SQUISH_DEPTH, squish.depth),
+                (&block_models::engine::SQUISH_SAG, squish.sag),
+                (&block_models::engine::SQUISH_DAMPING, squish.damping),
+            ];
+            let kinds = [
+                (
+                    &block_models::engine::SQUISH_TILT_DAMPING,
+                    squish.tilt_damping,
+                ),
+                (
+                    &block_models::engine::SQUISH_SLOW_RETURN,
+                    squish.slow_return,
+                ),
+                (&block_models::engine::SQUISH_FIRMING, squish.firming),
+                (&block_models::engine::SQUISH_CRUMPLE, squish.crumple),
+            ];
+            properties.extend(
+                all.into_iter()
+                    .chain(kinds.into_iter().filter(|&(_, value)| value > 0))
+                    .map(|(key, value)| (named(key.id()), i64::from(value))),
+            );
+        }
+        properties
     }
 }
 

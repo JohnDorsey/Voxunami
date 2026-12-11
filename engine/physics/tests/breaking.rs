@@ -548,6 +548,7 @@ const SOFT: [(&str, Squish); 3] = [
             sag: 130,
             damping: 1500,
             tilt_damping: 0,
+            ..Squish::NONE
         },
     ),
     (
@@ -557,6 +558,7 @@ const SOFT: [(&str, Squish); 3] = [
             sag: 130,
             damping: 500,
             tilt_damping: 0,
+            ..Squish::NONE
         },
     ),
     (
@@ -566,6 +568,7 @@ const SOFT: [(&str, Squish); 3] = [
             sag: 200,
             damping: 80,
             tilt_damping: 50,
+            ..Squish::NONE
         },
     ),
 ];
@@ -615,6 +618,7 @@ const FIRM: Squish = Squish {
     sag: 10,
     damping: 300,
     tilt_damping: 0,
+    ..Squish::NONE
 };
 
 fn ship_alone(part: Part) -> bool {
