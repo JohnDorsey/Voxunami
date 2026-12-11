@@ -125,6 +125,11 @@ impl PrivateWorld {
         self.secrets.iter().map(WorldSecret::fingerprint).collect()
     }
 
+    /// Whether `secret` is the one this world's materials were first made with.
+    pub fn started_with(&self, secret: &WorldSecret) -> bool {
+        self.secrets[0].fingerprint() == secret.fingerprint()
+    }
+
     fn current_secret(&self) -> u32 {
         u32::try_from(self.secrets.len() - 1).expect("a world has fewer than 2^32 secrets")
     }

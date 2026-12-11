@@ -81,6 +81,7 @@ pub fn play<G: GameDefinition>(options: PlayOptions) -> Result<(), String> {
                 options.world_file.as_deref(),
                 options.seed,
                 PrivateFileUse::from_flag(options.without_private_file),
+                options.material_seed.as_deref(),
             )?;
             let mut settings = HostSettings::of_the_player(view.view_radius, identity.player_key());
             if let Some(address) = &options.host {

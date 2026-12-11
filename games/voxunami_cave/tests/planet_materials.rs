@@ -121,6 +121,83 @@ fn a_saved_world_keeps_its_materials_and_its_private_file_does_not_name_untaken_
     fs::remove_dir_all(&directory).unwrap();
 }
 
+/// A world opened with a material seed, as `--material-seed` asks.
+fn open_with_material_seed(path: Option<&std::path::Path>, material_seed: &str) -> WorldData {
+    open_world_with(
+        &mut CaveContent::new(),
+        path,
+        SEED,
+        PrivateFileUse::Open,
+        Some(material_seed),
+    )
+    .unwrap()
+}
+
+/// What the planet of this world places, and what is told of each: all that makes a material look as it does.
+fn materials_and_traits(world: &WorldData) -> Vec<(NamespacedId, Vec<(NamespacedId, i64)>)> {
+    materials(world)
+        .into_iter()
+        .map(|id| {
+            let number = world
+                .described_material_number(&id)
+                .expect("a material that is described");
+            let traits = world.described_material(number).unwrap().traits.clone();
+            (id, traits)
+        })
+        .collect()
+}
+
+#[test]
+fn worlds_started_with_the_same_material_seed_have_the_same_materials() {
+    let first = open_with_material_seed(None, "quartz hunting");
+    let again = open_with_material_seed(None, "quartz hunting");
+    assert_eq!(materials_and_traits(&first), materials_and_traits(&again));
+
+    let other = open_with_material_seed(None, "quartz huntinG");
+    assert!(
+        materials(&other)
+            .iter()
+            .all(|id| !materials(&first).contains(id))
+    );
+}
+
+#[test]
+fn a_world_that_has_materials_keeps_them_and_is_not_opened_with_another_material_seed() {
+    let directory = scratch_directory();
+    let path = directory.join("cave.vox");
+    let mut content = CaveContent::new();
+    let mut world = open_world_with(
+        &mut content,
+        Some(&path),
+        SEED,
+        PrivateFileUse::Open,
+        Some("mine"),
+    )
+    .unwrap();
+    let ids = materials(&world);
+    save_world(&content, &mut world, &path).unwrap();
+
+    // The same command line a second time, and one that says nothing of it.
+    assert_eq!(
+        materials(&open_with_material_seed(Some(&path), "mine")),
+        ids
+    );
+    let unsaid = open_world(&mut CaveContent::new(), Some(&path), SEED).unwrap();
+    assert_eq!(materials(&unsaid), ids);
+
+    // Another seed is a mistake that is said, not one that is passed over.
+    let refused = open_world_with(
+        &mut CaveContent::new(),
+        Some(&path),
+        SEED,
+        PrivateFileUse::Open,
+        Some("yours"),
+    )
+    .unwrap_err();
+    assert!(refused.contains("--material-seed"), "{refused}");
+    fs::remove_dir_all(&directory).unwrap();
+}
+
 #[test]
 fn a_world_run_without_its_private_file_places_no_materials() {
     let directory = scratch_directory();
@@ -134,6 +211,7 @@ fn a_world_run_without_its_private_file_places_no_materials() {
         Some(&path),
         SEED,
         PrivateFileUse::RunWithout,
+        None,
     )
     .unwrap();
     assert!(without.planet_materials().is_empty());
@@ -711,7 +789,14 @@ fn each_planet_material_weighs_on_the_server_what_the_secret_says_through_a_relo
 
     // Without the private file there is nothing to say what they weigh: they are unknown blocks of the default.
     let mut without = CaveContent::new();
-    open_world_with(&mut without, Some(&path), SEED, PrivateFileUse::RunWithout).unwrap();
+    open_world_with(
+        &mut without,
+        Some(&path),
+        SEED,
+        PrivateFileUse::RunWithout,
+        None,
+    )
+    .unwrap();
     assert!(without.package_data().server_only.is_empty());
     fs::remove_dir_all(&directory).unwrap();
 }

@@ -68,6 +68,7 @@ A material is a block with a string id. It has **one seed: its id**.
 
 - 256 bits from the operating system. It is never described, sent or recorded in a replay; its type cannot be encoded, and a test searches everything sent for it. It is never used for gameplay randomness.
 - A copy of a world given to a player does not hold it.
+- **For experimenting** (owner, 2026-12-11: trying the same material in two runs), `--material-seed TEXT` makes a new world's secret from the text instead, so the same text always gives the same materials. Such a secret is only as secret as the text. It is chosen when the world gets its first materials: a world that has others is refused.
 
 ### Recovering from a leaked secret
 

@@ -14,6 +14,8 @@ pub fn play_usage<G: GameDefinition>() -> String {
 
 Usage: voxunami {command} [options]
   --seed NUMBER                   terrain seed of a new world (default {seed})
+  --material-seed TEXT            make a new world's materials from this, the same every time (default: new
+                                  ones for every new world); anyone who knows it can work them all out
   --world FILE                    load this world if it exists, and save to it on exit
   --without-private-file          run --world without the private file beside it (FILE.private, the secrets
                                   of its materials), which is otherwise required of a world with materials
@@ -134,6 +136,8 @@ pub fn serve_usage<G: GameDefinition>() -> String {
 Usage: voxunami serve {command} [options]
   --listen ADDRESS                where to accept players (default 0.0.0.0:{port})
   --seed NUMBER                   terrain seed of a new world (default {seed})
+  --material-seed TEXT            make a new world's materials from this, the same every time (default: new
+                                  ones for every new world); anyone who knows it can work them all out
   --world FILE                    load this world if it exists, and save to it
   --without-private-file          run --world without the private file beside it (FILE.private, the secrets
                                   of its materials), which is otherwise required of a world with materials
@@ -305,6 +309,8 @@ impl Default for MapStart {
 pub struct PlayOptions {
     pub view: ViewOptions,
     pub seed: u64,
+    /// What a new world's materials are made from (`--material-seed`): `None` for the system's randomness.
+    pub material_seed: Option<String>,
     pub world_file: Option<PathBuf>,
     /// Run the world without the private file beside it (`--without-private-file`).
     pub without_private_file: bool,
@@ -338,6 +344,7 @@ impl PlayOptions {
         Self {
             view: ViewOptions::default(),
             seed: G::default_seed(),
+            material_seed: None,
             world_file: None,
             without_private_file: false,
             record: None,
@@ -501,6 +508,7 @@ pub fn parse_play<G: GameDefinition>(
         };
         match flag.as_str() {
             "--seed" => options.seed = parse_number(&flag, &value(&flag)?)?,
+            "--material-seed" => options.material_seed = Some(value(&flag)?),
             "--world" => options.world_file = Some(PathBuf::from(value(&flag)?)),
             "--without-private-file" => options.without_private_file = true,
             "--record" => options.record = Some(PathBuf::from(value(&flag)?)),
@@ -532,10 +540,15 @@ pub fn parse_play<G: GameDefinition>(
         && (options.host.is_some()
             || options.world_file.is_some()
             || options.packs.is_some()
-            || options.autosave_seconds.is_some())
+            || options.autosave_seconds.is_some()
+            || options.material_seed.is_some())
     {
-        return Err("--join plays on someone else's server: it cannot be combined with --host, --world, --packs or --autosave".to_owned());
+        return Err("--join plays on someone else's server: it cannot be combined with --host, --world, --packs, --autosave or --material-seed".to_owned());
     }
+    refuse_a_material_seed_without_materials(
+        options.material_seed.as_deref(),
+        options.without_private_file,
+    )?;
     if options.autosave_seconds.is_some() && options.world_file.is_none() {
         return Err("--autosave needs --world to say where to save".to_owned());
     }
@@ -551,11 +564,24 @@ pub fn parse_play<G: GameDefinition>(
     Ok(Parsed::Run(options))
 }
 
+/// A world run without its private file makes no materials, so there is nothing for a seed of them to say.
+fn refuse_a_material_seed_without_materials(
+    material_seed: Option<&str>,
+    without_private_file: bool,
+) -> Result<(), String> {
+    if material_seed.is_some() && without_private_file {
+        return Err("--material-seed cannot be combined with --without-private-file, which runs the world without materials".to_owned());
+    }
+    Ok(())
+}
+
 /// What a dedicated server was asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServeOptions {
     pub listen: String,
     pub seed: u64,
+    /// What a new world's materials are made from (`--material-seed`): `None` for the system's randomness.
+    pub material_seed: Option<String>,
     pub world_file: Option<PathBuf>,
     /// Run the world without the private file beside it (`--without-private-file`).
     pub without_private_file: bool,
@@ -583,6 +609,7 @@ pub fn parse_serve<G: GameDefinition>(
     let mut options = ServeOptions {
         listen: format!("0.0.0.0:{}", crate::host::DEFAULT_PORT),
         seed: G::default_seed(),
+        material_seed: None,
         world_file: None,
         without_private_file: false,
         packs: None,
@@ -606,6 +633,7 @@ pub fn parse_serve<G: GameDefinition>(
             "--help" | "-h" => return Ok(Parsed::ShowHelp),
             "--listen" => options.listen = complete_address(&value(&flag)?, "0.0.0.0"),
             "--seed" => options.seed = parse_number(&flag, &value(&flag)?)?,
+            "--material-seed" => options.material_seed = Some(value(&flag)?),
             "--world" => options.world_file = Some(PathBuf::from(value(&flag)?)),
             "--without-private-file" => options.without_private_file = true,
             "--packs" => options.packs = Some(PathBuf::from(value(&flag)?)),
@@ -654,6 +682,10 @@ pub fn parse_serve<G: GameDefinition>(
     if options.without_private_file && options.world_file.is_none() {
         return Err("--without-private-file needs --world: it is that world's file".to_owned());
     }
+    refuse_a_material_seed_without_materials(
+        options.material_seed.as_deref(),
+        options.without_private_file,
+    )?;
     // The two distances are a pair: one that does not agree with the other (or with the one it was not given) is refused.
     server::ShipSettings::new(
         options.ships.simulation_distance,
@@ -822,6 +854,7 @@ mod tests {
                 seed: 7,
                 world_file: Some(PathBuf::from("w.voxunami")),
                 without_private_file: false,
+                material_seed: None,
                 record: Some(PathBuf::from("r.voxreplay")),
                 host: Some("0.0.0.0:4000".to_owned()),
                 join: None,
@@ -1050,6 +1083,27 @@ mod tests {
     }
 
     #[test]
+    fn a_material_seed_is_read_by_a_game_and_a_server_and_refused_where_it_could_say_nothing() {
+        assert_eq!(play("").material_seed, None);
+        assert_eq!(
+            play("--material-seed quartz").material_seed.as_deref(),
+            Some("quartz")
+        );
+        let serve = |text: &str| parse_serve::<ExampleGame>(arguments(text));
+        let Parsed::Run(options) = serve("--material-seed quartz").unwrap() else {
+            panic!("expected options")
+        };
+        assert_eq!(options.material_seed.as_deref(), Some("quartz"));
+
+        let error = |text: &str| parse_play::<ExampleGame>(arguments(text)).unwrap_err();
+        assert!(error("--join a --material-seed q").contains("--material-seed"));
+        let without = "--world w --without-private-file --material-seed q";
+        assert!(error(without).contains("--material-seed"));
+        assert!(serve(without).unwrap_err().contains("--material-seed"));
+        assert!(error("--material-seed").contains("needs a value"));
+    }
+
+    #[test]
     fn running_a_world_without_its_private_file_is_asked_for_and_needs_the_world() {
         assert!(!play("--world w").without_private_file);
         assert!(play("--world w --without-private-file").without_private_file);
@@ -1118,6 +1172,7 @@ mod tests {
                 seed: 5,
                 world_file: Some(PathBuf::from("w.voxunami")),
                 without_private_file: false,
+                material_seed: None,
                 packs: Some(PathBuf::from("mods")),
                 watch: false,
                 autosave_seconds: 10.0,

@@ -63,6 +63,7 @@ pub fn serve_with_console<G: GameDefinition>(
         options.world_file.as_deref(),
         options.seed,
         PrivateFileUse::from_flag(options.without_private_file),
+        options.material_seed.as_deref(),
     )?;
     let mut settings = HostSettings::local(options.view_radius);
     settings.ships = options.ships;
@@ -122,6 +123,7 @@ mod tests {
             seed: 1,
             world_file: Some(world_file.clone()),
             without_private_file: false,
+            material_seed: None,
             packs: None,
             watch: false,
             autosave_seconds: 3600.0,

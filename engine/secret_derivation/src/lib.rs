@@ -8,6 +8,7 @@
 //! id key          = derive_key("voxunami 2026-11-29 materials: id key", secret)
 //! property key    = derive_key("voxunami 2026-11-29 materials: property key", secret)
 //! fingerprint     = derive_key("voxunami 2026-11-29 materials: fingerprint", secret)    (kept in the world file)
+//! chosen secret   = derive_key("voxunami 2026-12-11 materials: secret from a chosen seed", seed)    (only where one was asked for)
 //! material id     = PACK:m + hex(first 16 bytes of keyed_hash(id key, generator, planet, slot))
 //! derived value   = keyed_hash(property key, material id)                   (never handed out)
 //! one draw        = keyed_hash(derived value, kind, name)                   (kind 1 a property, 2 a visible trait)
@@ -35,6 +36,7 @@ pub const SECRET_LENGTH: usize = 32;
 const ID_KEY_PURPOSE: &str = "voxunami 2026-11-29 materials: id key";
 const PROPERTY_KEY_PURPOSE: &str = "voxunami 2026-11-29 materials: property key";
 const FINGERPRINT_PURPOSE: &str = "voxunami 2026-11-29 materials: fingerprint";
+const CHOSEN_SECRET_PURPOSE: &str = "voxunami 2026-12-11 materials: secret from a chosen seed";
 
 /// How many bytes of the hash are in a material's id: 128 bits, so that two materials do not share one.
 const ID_BYTES: usize = 16;
@@ -48,6 +50,13 @@ impl WorldSecret {
         let mut bytes = [0; SECRET_LENGTH];
         OsRng.fill_bytes(&mut bytes);
         Self(bytes)
+    }
+
+    /// The secret that a seed somebody chose stands for, the same every time: for trying the same materials again
+    /// (`--material-seed`). It is as secret as the seed is, so a world whose materials are to be found out by playing it must not be
+    /// made with one. Like the rest of the derivation it must not change, or a seed would stand for other materials.
+    pub fn from_chosen_seed(seed: &str) -> Self {
+        Self(blake3::derive_key(CHOSEN_SECRET_PURPOSE, seed.as_bytes()))
     }
 
     /// The secret read from where it is kept.

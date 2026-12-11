@@ -81,7 +81,13 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn open(path: &Path, private_file: PrivateFileUse) -> Result<WorldData, String> {
-    open_world_with(&mut CaveContent::new(), Some(path), SEED, private_file)
+    open_world_with(
+        &mut CaveContent::new(),
+        Some(path),
+        SEED,
+        private_file,
+        None,
+    )
 }
 
 #[test]
@@ -164,6 +170,7 @@ fn a_dedicated_server_does_not_start_a_world_without_its_private_file() {
         seed: SEED,
         world_file: Some(path.clone()),
         without_private_file: false,
+        material_seed: None,
         packs: None,
         watch: false,
         autosave_seconds: 3600.0,

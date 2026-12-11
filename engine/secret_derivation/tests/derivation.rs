@@ -54,6 +54,20 @@ fn the_same_secret_planet_and_slot_give_the_same_material() {
 }
 
 #[test]
+fn a_chosen_seed_stands_for_the_same_secret_in_every_version_of_the_program() {
+    let secret = WorldSecret::from_chosen_seed("quartz");
+    // Pinned: if this moves, every seed anybody wrote down stands for other materials.
+    assert_eq!(
+        hexadecimal(&secret.fingerprint()),
+        "85f9596b33f0a52c9080cd39128efd991f48a03d132c97e879ff221effec1878"
+    );
+    assert_ne!(
+        WorldSecret::from_chosen_seed("Quartz").fingerprint(),
+        secret.fingerprint()
+    );
+}
+
+#[test]
 fn every_input_changes_the_material() {
     let digits = |keys: u8, generator: &str, planet: &str, slot: u32| {
         keys_of(keys)

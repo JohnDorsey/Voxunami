@@ -6,6 +6,7 @@ use std::path::Path;
 
 use namespaced_id::NamespacedId;
 use replay::RecordingConnection;
+use secret_derivation::WorldSecret;
 use transport::Connection;
 use world_storage::{DirectoryShipFiles, ParsedWorld, WorldData, private_file_beside};
 
@@ -38,10 +39,12 @@ pub fn open_world<Content: GameContent>(
     path: Option<&Path>,
     seed: u64,
 ) -> Result<WorldData, String> {
-    open_world_with(content, path, seed, PrivateFileUse::Open)
+    open_world_with(content, path, seed, PrivateFileUse::Open, None)
 }
 
-/// As [`open_world`], told what to do about the private file.
+/// As [`open_world`], told what to do about the private file, and what the materials of a world that has none yet are to be made from
+/// (`--material-seed`; without one, from the system's randomness). A world whose materials were made otherwise is refused.
+///
 ///
 /// A world opened this way is opened to be run, so its planets' materials are made and placed (see [`crate::place_planet_materials`]), which starts the world's
 /// secret if it has none.
@@ -50,13 +53,44 @@ pub fn open_world_with<Content: GameContent>(
     path: Option<&Path>,
     seed: u64,
     private_file: PrivateFileUse,
+    material_seed: Option<&str>,
 ) -> Result<WorldData, String> {
     let mut world = read_world(content, path, seed)?;
     if let Some(path) = path {
         open_private_file(&mut world, path, private_file)?;
     }
+    if let Some(material_seed) = material_seed {
+        use_material_seed(content, &mut world, material_seed)?;
+    }
     crate::place_planet_materials(content, &mut world)?;
     Ok(world)
+}
+
+/// Starts the secret of a world that is to have materials and has none yet from `material_seed`, and refuses a world that has another.
+fn use_material_seed<Content: GameContent>(
+    content: &mut Content,
+    world: &mut WorldData,
+    material_seed: &str,
+) -> Result<(), String> {
+    // (A game without materials, or a world with no planet to have them, is given no secret and no private file.)
+    if content.material_generator().is_none()
+        || (world.private_world().is_none() && world.planets_with_material_slots().is_empty())
+    {
+        return Ok(());
+    }
+    let chosen = || WorldSecret::from_chosen_seed(material_seed);
+    let Ok(private) = world.private_world_or_start(chosen) else {
+        return Ok(());
+    };
+    if private.started_with(&chosen()) {
+        Ok(())
+    } else {
+        Err(
+            "this world already has materials, and they were not made with this --material-seed: \
+             leave the option out to open the world as it is"
+                .to_owned(),
+        )
+    }
 }
 
 /// Opens (or leaves alone, if told to) the private file beside the world file at `path`.

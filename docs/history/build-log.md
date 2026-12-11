@@ -3331,3 +3331,7 @@ Sleep and the cases that had not been tried; what is built is in `specs/squishy-
 **The contact ghost** holds its own memory as long as it lives, and what is not copied into a new one is not worth copying: it does not know of a contact until it has stepped, and made again every 20 ticks the depth moves by 0.01.
 
 The whole suite on Windows with the graphics tests: 6,007 passed, 10 failed: 9 pins of the games' packages and streams, moved by the property's description and the waterbed (control: with both put back the old pins passed; saved worlds did not move), and the known planet-shadow flake. Linux: all 379 physics tests and the pins. Not tried in a window.
+
+## A seed for materials (2026-12-11)
+
+The owner saw other materials at every launch: a world not kept in a file is new each time, and a new world takes a new secret. `--material-seed TEXT` (a game and `serve`) makes the secret from the text. Checked with the program: two new worlds with one seed wrote private files that are the same byte for byte, another seed and none wrote others, and opening the first with the other seed is refused. No format changed.

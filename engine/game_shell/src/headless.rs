@@ -46,6 +46,7 @@ pub fn play<G: GameDefinition>(options: &PlayOptions) -> Result<(), String> {
                 options.world_file.as_deref(),
                 options.seed,
                 PrivateFileUse::from_flag(options.without_private_file),
+                options.material_seed.as_deref(),
             )?;
             let ship_files: Box<dyn ShipFiles> = match &options.world_file {
                 Some(path) => Box::new(DirectoryShipFiles::beside(path)),
