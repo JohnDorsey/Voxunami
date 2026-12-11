@@ -101,7 +101,9 @@ Phase 2 is the large one. Phase 3 is where surprises are likeliest.
 
 ## Choices made here that the owner may overrule
 
-- A block states **how far it sags** and **how fast wobbles die**, not a raw stiffness and damping coefficient: it then wobbles the same way under a small ship and a big one.
+- A block states **how far it sags under a standard weight** (10 kN on a face) and **how fast wobbles die**, not a raw stiffness and damping coefficient. More weight must sink
+  further, in proportion, until the block reaches its depth. A light thing and a heavy one wobble about as many times before they settle; the heavy one sinks deeper and bobs
+  more slowly.
 - The spring's push counts toward breaking, so a cushion protects by spreading a hit over time and not by hiding it.
 - About 1 generated material in 20 squishy (phase 5).
 
