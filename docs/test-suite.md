@@ -23,6 +23,11 @@ because devices used at once have hung this machine twice (`GPU_TURN`). A progra
 source, run in the lane, and reported, so the list cannot go stale quietly. Arguments after `--` go to cargo (`-- --exclude renderer`).
 Do not read a time from it as a test's own: the tests of a program run beside the others of the pool.
 
+**While Vintage Story (or its dedicated server) is running, the gate leaves it one of the six cores** (`tools/spare_core.py`, asked for by the
+owner 2026-12-10): the build, the tests and what they start may use 10 of the 12 logical processors. The gate looks every ten seconds, so the
+game may be started or closed in the middle of a run; seen to take effect within half a minute with the machine fully busy. It is only the gate:
+a plain `cargo` command uses every core. What it costs in time was not measured. Its own tests are `python tools/spare_core_test.py`.
+
 ## Where the time was
 
 Measured with a runner that timed every test program (wall time, CPU time of the program and what it started, peak memory) and every test.

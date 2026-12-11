@@ -13,6 +13,8 @@ programs once (`cargo test --workspace --no-run`), then runs them from a pool, l
 It runs what `cargo test --workspace --no-fail-fast` runs, and the doc tests after it, and ends with what failed and the failing programs' output.
 The times of the last run are kept in `target/test-gate-times.json`, to start the longest programs first the next time.
 
+While Vintage Story is running on the machine, the build and the tests leave it one processor core (`spare_core.py`).
+
     python tools/test_gate.py                      the whole workspace
     python tools/test_gate.py -- --exclude renderer   arguments after -- go to cargo (to the build and to the doc tests)
     python tools/test_gate.py --workers 6 --skip-gpu
@@ -29,6 +31,8 @@ import sys
 import tempfile
 import threading
 import time
+
+import spare_core
 
 # Test programs that open a graphics device, as paths from the workspace root. Never two of these at once.
 GPU_PROGRAMS = (
@@ -125,6 +129,8 @@ def main():
     options = parser.parse_args()
 
     workspace = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # Before anything is started: only what is started after this is limited with the gate.
+    spare_core.follow_the_game(lambda text: print(f"[gate] {text}", flush=True))
     began = time.time()
     programs = test_programs(workspace, options.cargo_arguments)
     built = time.time()
