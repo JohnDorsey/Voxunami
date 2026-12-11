@@ -8,15 +8,16 @@ mod surface_bodies;
 use std::collections::BTreeSet;
 
 use physics::{
-    BodyId, BodyKind, BodySettings, BodyWorld, Breaker, Collision, CollisionSource, Part, Surface,
+    BodyId, BodyKind, BodySettings, BodyWorld, Breaker, Collision, CollisionSource, Part, Squish,
+    Surface,
 };
 use surface_bodies::{Hull, SHIP, add, make_ground, plain, resting, settings};
 use voxel_space::{BrickCoordinate, Orientation, VoxelCoordinate, WorldPosition};
 
 const WALL: BodyId = BodyId(2);
 
-/// Level ground below y = 0 but for what broke of it.
-struct Dug<'a>(&'a BTreeSet<Part>);
+/// Level ground below y = 0 but for what broke of it, with the surface a place on it has.
+struct Dug<'a>(&'a BTreeSet<Part>, fn(VoxelCoordinate) -> Surface);
 
 impl CollisionSource for Dug<'_> {
     fn collision_at(&mut self, voxel: VoxelCoordinate) -> Collision {
@@ -26,12 +27,22 @@ impl CollisionSource for Dug<'_> {
             Collision::Empty
         }
     }
+
+    fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
+        (self.1)(voxel)
+    }
+
+    fn has_surfaces(&self) -> bool {
+        true
+    }
 }
 
 /// Voxels that take what `takes` says, and the ones that broke.
 struct Strengths {
     takes: fn(Part) -> Option<f64>,
     broken: BTreeSet<Part>,
+    /// The surfaces of the ground, for when a brick of it is made again.
+    ground: fn(VoxelCoordinate) -> Surface,
 }
 
 impl Strengths {
@@ -39,6 +50,7 @@ impl Strengths {
         Self {
             takes,
             broken: BTreeSet::new(),
+            ground: plain,
         }
     }
 
@@ -64,7 +76,7 @@ impl Breaker for Strengths {
     }
 
     fn remake_terrain(&mut self, bodies: &mut BodyWorld, brick: BrickCoordinate) {
-        bodies.set_terrain_brick(brick, &mut Dug(&self.broken));
+        bodies.set_terrain_brick(brick, &mut Dug(&self.broken, self.ground));
     }
 }
 
@@ -525,4 +537,184 @@ fn an_edge_that_comes_down_shares_its_hit_among_the_voxels_along_it() {
     );
     // (And it is a hit: what takes less than its share breaks.)
     assert!(breaks(|part| matches!(part, Part::Body(..)).then_some(10_000.0)) >= 8);
+}
+
+/// The dev sponge, rubber and waterbed of Cave.
+const SOFT: [(&str, Squish); 3] = [
+    (
+        "sponge",
+        Squish {
+            depth: 500,
+            sag: 130,
+            damping: 1500,
+            tilt_damping: 0,
+        },
+    ),
+    (
+        "rubber",
+        Squish {
+            depth: 500,
+            sag: 130,
+            damping: 500,
+            tilt_damping: 0,
+        },
+    ),
+    (
+        "waterbed",
+        Squish {
+            depth: 800,
+            sag: 200,
+            damping: 80,
+            tilt_damping: 50,
+        },
+    ),
+];
+
+/// A hull on ground that is soft all over, `height` above it and still, with what each voxel takes.
+fn on_soft_ground(
+    squish: Squish,
+    hull: &Hull,
+    height: f64,
+    speed: f64,
+    takes: fn(Part) -> Option<f64>,
+    ticks: usize,
+) -> Strengths {
+    // (A function pointer cannot hold the squish, so the three there are and the firm one each have their own.)
+    let ground: fn(VoxelCoordinate) -> Surface = match (squish.sag, squish.damping) {
+        (130, 1500) => |_| giving(SOFT[0].1),
+        (130, 500) => |_| giving(SOFT[1].1),
+        (200, 80) => |_| giving(SOFT[2].1),
+        (10, _) => |_| giving(FIRM),
+        _ => panic!("no ground of {squish:?}"),
+    };
+    let mut world = BodyWorld::new(BrickCoordinate::ORIGIN, settings());
+    make_ground(&mut world, ground);
+    add(
+        &mut world,
+        SHIP,
+        hull,
+        BodyKind::Dynamic,
+        resting([3.0, height, 3.0], [0.0, -speed, 0.0]),
+    );
+    let mut breaker = Strengths::new(takes);
+    breaker.ground = ground;
+    run(&mut world, &mut breaker, ticks);
+    breaker
+}
+
+fn giving(squish: Squish) -> Surface {
+    Surface {
+        squish,
+        ..Surface::ORDINARY
+    }
+}
+
+/// So firm that a hit on it is over in a few ticks, and as deep as a block may be.
+const FIRM: Squish = Squish {
+    depth: 900,
+    sag: 10,
+    damping: 300,
+    tilt_damping: 0,
+};
+
+fn ship_alone(part: Part) -> bool {
+    matches!(part, Part::Body(..))
+}
+
+#[test]
+fn a_weight_that_rests_on_soft_blocks_crushes_what_takes_less_than_it_and_not_what_takes_more() {
+    // 4 high: 1,000 through each face every tick, all of it carried by the springs.
+    let cube = box_of([4, 4, 4]);
+    for (name, squish) in SOFT {
+        let strong = on_soft_ground(squish, &cube, 0.0, 0.0, |_| Some(1_300.0), 400);
+        assert!(strong.broken.is_empty(), "{name}: {:?}", strong.broken);
+
+        let weak = on_soft_ground(
+            squish,
+            &cube,
+            0.0,
+            0.0,
+            |part| ship_alone(part).then_some(700.0),
+            400,
+        );
+        assert!(
+            weak.of_body(SHIP) >= 16,
+            "{name}: the bottom of it is crushed: {:?}",
+            weak.broken
+        );
+    }
+}
+
+#[test]
+fn the_soft_blocks_themselves_are_crushed_under_too_much() {
+    let weak = on_soft_ground(
+        SOFT[1].1,
+        &box_of([4, 4, 4]),
+        0.0,
+        0.0,
+        |part| (!ship_alone(part)).then_some(700.0),
+        200,
+    );
+    assert!(weak.broken.len() >= 16, "{:?}", weak.broken);
+    assert!(weak.broken.iter().all(|&part| !ship_alone(part)));
+}
+
+#[test]
+fn what_the_springs_and_the_bottom_carry_between_them_is_counted_together() {
+    // 12 high: 3,000 through each face every tick, of which rubber's springs hold no more than 1,900 before it is solid. Let settle first, so that it is the weight that
+    // breaks or does not and not the bump of reaching the bottom.
+    let settled = |takes: fn(Part) -> Option<f64>| {
+        let ground: fn(VoxelCoordinate) -> Surface = |_| giving(SOFT[1].1);
+        let mut world = BodyWorld::new(BrickCoordinate::ORIGIN, settings());
+        make_ground(&mut world, ground);
+        let tower = box_of([4, 12, 4]);
+        add(
+            &mut world,
+            SHIP,
+            &tower,
+            BodyKind::Dynamic,
+            resting([3.0, 0.0, 3.0], [0.0; 3]),
+        );
+        world.set_can_sleep(SHIP, false).unwrap();
+        for _ in 0..200 {
+            world.step();
+        }
+        let mut breaker = Strengths::new(takes);
+        breaker.ground = ground;
+        run(&mut world, &mut breaker, 20);
+        breaker
+    };
+    // The springs alone would put 1,900 through a face, and the bottom alone 1,100.
+    let weak = settled(|part| ship_alone(part).then_some(2_700.0));
+    assert!(weak.of_body(SHIP) >= 16, "{:?}", weak.broken);
+    let strong = settled(|part| ship_alone(part).then_some(3_300.0));
+    assert!(strong.broken.is_empty(), "{:?}", strong.broken);
+}
+
+#[test]
+fn a_slow_landing_on_soft_blocks_breaks_nothing_that_the_weight_alone_would_not() {
+    // (On hard ground only the weight counts below the safe speed, so a cushion must not make such a landing more dangerous, though its spring pushes several times the
+    // weight while it stops what lands.) Dropped 1 and 5 voxels, which is 3 and 7 voxels a second.
+    let cube = box_of([4, 4, 4]);
+    for (name, squish) in SOFT {
+        for height in [0.0, 1.0, 5.0] {
+            let broken = on_soft_ground(squish, &cube, height, 0.0, |_| Some(1_300.0), 400).broken;
+            assert!(broken.is_empty(), "{name} from {height}: {broken:?}");
+        }
+    }
+}
+
+#[test]
+fn a_hit_on_soft_blocks_counts_what_they_push_with_while_they_stop_it() {
+    // 4 high at 12, on ground that stops it within its depth over a few ticks: on hard ground 48,000 would go through each face at once.
+    let cube = box_of([4, 4, 4]);
+    let hit = |takes: fn(Part) -> Option<f64>| on_soft_ground(FIRM, &cube, 0.1, 12.0, takes, 40);
+    let weak = hit(|part| ship_alone(part).then_some(10_000.0));
+    assert!(weak.of_body(SHIP) >= 16, "{:?}", weak.broken);
+    // And the cushion spreads it: what a hard landing would break is left whole.
+    let strong = hit(|part| ship_alone(part).then_some(44_000.0));
+    assert!(strong.broken.is_empty(), "{:?}", strong.broken);
+    let mut hard = Strengths::new(|part| ship_alone(part).then_some(44_000.0));
+    run(&mut over_the_ground(&cube, 0.1, 12.0), &mut hard, 40);
+    assert!(hard.of_body(SHIP) >= 16, "{:?}", hard.broken);
 }

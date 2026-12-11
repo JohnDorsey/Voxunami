@@ -1,6 +1,6 @@
 # Squishy blocks
 
-**Phases 1 to 3 are built (2026-12-11); 4 and 5 are not.** To try it: a creative world has the blocks `dev_sponge`, `dev_rubber` and `dev_waterbed`; build a pad of them,
+**Phases 1 to 4 are built (2026-12-11); 5 is not.** To try it: a creative world has the blocks `dev_sponge`, `dev_rubber` and `dev_waterbed`; build a pad of them,
 and put a ship on it (`/ship create` on blocks you built in the air, and it falls). The owner asked whether some blocks can be squishy (other things sink into them), for some materials only, with no cost to ships
 that have none, and in several kinds: sponge, which damps rocking; waterbed, which lets a thing rock freely; what lies between; and others. Two routes were probed with
 throwaway code, and the owner chose the one in which the springs are our own (the other, making Rapier's solver follow a spring, could only be a sponge).
@@ -64,6 +64,12 @@ Phase 5 adds three more kinds, each one further number, all probed: **memory foa
    through the block, since the solver has points only at the corners. Two ways to let such a ship lean into the sponge were built and left, because a ship that tipped on
    the block rocked for ever: moving the solver's points onto the block, and holding it with springs as stiff as a step can follow.
 
+8. **What the springs push with counts toward breaking** (`bodies/breaking.rs`). The solver feels none of it, so it is added to the press of the same two things the same way,
+   over the voxel faces that the springs lie on (the same places they are spread over), and with what the solver carried at the bottom. **A hit is counted over the time the
+   springs take to stop it, which is how a cushion protects.** What counts goes by how the two came together: if ever faster than the safe speed (8 voxels a second) since they
+   last parted, all of it; else what went into slowing them is left out (twice over, as for a hard contact), so that what is left is the weight. Without that a cushion
+   made a slow landing worse than hard ground, since a spring pushes several times the weight while it stops what lands (a drop of one block: 4 to 6 times).
+
 **A world with no squishy block moves bit for bit as it did before there were any** (`engine/physics/tests/pinned_surfaces.rs`), and the pass is not made.
 
 ## What the build measures
@@ -83,6 +89,19 @@ Tests in `engine/physics/tests/squish.rs`; the same bits on Windows and Linux. A
 | Cost, an awake ship of 4 by 2 by 4 resting | 0.12 ms a tick (hard ground 0.015; hard blocks that grip differently 0.05) |
 | Cost, a hull of 20 by 6 by 20 | 0.63 ms a tick (hard 0.015; grippy 0.42: most of it is that contacts the hook is asked about are not reused) |
 
+Breaking (phase 4; a cube of 4, which weighs 1,000 through each face a tick; the most any face of it carries, found by bisection over what a voxel takes):
+
+| | Hard | Sponge | Rubber | Waterbed |
+|---|---|---|---|---|
+| Set down, or dropped 1, 3 or 5 blocks | 1,005 | 999 | 1,005 | 1,005 |
+| At 8.5 voxels a second (just over the safe speed) | 140,588 | 10,770 | 4,027 | 33,906 |
+| At 12 | 196,985 | 46,713 | 48,861 | 49,692 |
+| At 20 (all three go to the bottom) | 324,877 | 81,039 | 81,039 | 81,039 |
+
+A tower of 4 by 12 by 4 that has settled on rubber puts 3,016 through a face where it weighs 3,000, the springs' and the bottom's shares together. A cube that lands half on soft
+and half on hard ground takes more than on hard (338,000 at 8.5), which is right: it lands on half the faces. Cost of breaking on a resting hull on rubber: 0.05 ms a tick more
+for 4 by 2 by 4, 0.17 for 20 by 6 by 20 (on hard ground the larger one pays 0.4 for breaking).
+
 ## Known faults and limits
 
 - **A ship with a hard block under it, off its middle, rests level** where a real one would lean into what is soft beside the block (item 7 above).
@@ -94,7 +113,9 @@ Tests in `engine/physics/tests/squish.rs`; the same bits on Windows and Linux. A
   0.009 is right). It stays still; it is only deeper.
 - The damping of rubber read about a quarter under what was asked for in the probe (0.37 for 0.5); not tuned.
 - Tall, thin things fall over on soft blocks. That is what they would do.
-- A block that breaks under weight does not yet break through a spring (phase 4).
+- The dev blocks have no strength, so they do not break themselves; what stands on them can. A block with a strength and a depth breaks as any does.
+- A tilted cube set down on very firm soft ground (sag 10) carried 3,900 through a face where hard ground gave 2,700: what slaps down after the edge goes in is stopped
+  over a shorter time. Soft ground of Cave's dev blocks gave less than hard (1,100 to 1,800).
 - Not tried: soft blocks that are not whole cubes, thinner than they are deep.
 
 ## Phases
@@ -107,8 +128,9 @@ Each ends with tests, clippy, rustfmt, a commit and a push.
    bounds, the energy one among them, and a pinned scene that Windows and Linux must agree on. **Ends with sponge, rubber and waterbed blocks to try in a window.**
 3. **Built.** Sleep and edges. A body must not sleep while it still creeps on a spring. Contact ghosts, moving ground, joints, hard and soft under one face, thin walls and
    depths over half a block, each with a test.
-4. **Breaking.** The spring's push must count toward breaking: while it carries, the solver's impulses are zero, so today's rule would see nothing, and a ship on a squishy
-   block would never be crushed.
+4. **Built.** Breaking. The spring's push counts toward breaking: while it carries, the solver's impulses are zero, so the old rule saw nothing, and a ship on a squishy
+   block was never crushed. Tests in `engine/physics/tests/breaking.rs` (weight at rest on each kind, the soft blocks themselves, springs and bottom together, slow
+   landings, a hit that firm ground stops), each checked by breaking the rule on purpose.
 5. **More kinds and materials.** Memory foam, firming and crumple; some generated materials drawn squishy.
 
 Phase 2 was the large one.
@@ -118,7 +140,8 @@ Phase 2 was the large one.
 - A block states **how far it sags under a standard weight** (10 kN on a face) and **how fast wobbles die**, not a raw stiffness and damping coefficient. More weight must sink
   further, in proportion, until the block reaches its depth. A light thing and a heavy one wobble about as many times before they settle; the heavy one sinks deeper and bobs
   more slowly.
-- The spring's push counts toward breaking, so a cushion protects by spreading a hit over time and not by hiding it.
+- The spring's push counts toward breaking, so a cushion protects by spreading a hit over time and not by hiding it. **A landing slower than the safe speed counts the weight
+  only**, as on hard ground (mine): the alternative, counting the spring's whole push, made a slow landing on a cushion more dangerous than on stone.
 - About 1 generated material in 20 squishy (phase 5).
 
 ## The probe's code

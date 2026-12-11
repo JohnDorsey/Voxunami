@@ -15,6 +15,7 @@
 //!   damping gains energy.
 //! - A contact that is new is given the push it missed, since it is found a piece after it began.
 //! - A spring is made no stiffer than a piece can follow ([`MOST_STIFFNESS`]): without this very stiff pads threw things about.
+//! - What the springs push with counts toward breaking (`breaking.rs`), since the solver feels none of it: [`SpringLoad`].
 //! - Friction takes the form of Rapier's (a force at the centre of pressure and a twist about it) and what it holds builds up by [`BUILD_UP`] of each correction: at a quarter
 //!   a waterbed chattered.
 
@@ -22,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rapier3d::prelude::*;
 
+use super::breaking::SAFE_SPEED;
 use super::buried_faces::LevelTerrain;
 use super::surfaces::{ContactHooks, INSIDE, Side};
 use super::{BodyId, BodyWorld};
@@ -108,6 +110,8 @@ pub(super) struct SquishMemory {
     friction: BTreeMap<PressKey, (Vector, Real)>,
     /// The pairs of things that touched where something gives way: one that is not among them is new.
     touching: BTreeSet<Things>,
+    /// Those of them that have come at each other faster than breaking calls safe since they last parted: what their springs push with is a hit, and counts whole.
+    struck: BTreeSet<Things>,
 }
 
 impl SquishMemory {
@@ -146,6 +150,41 @@ struct Press {
     footings: Vec<Footing>,
     /// The stiffness of all it covers that gives way, in or not.
     stiffness: Real,
+    /// Where it is in, for breaking: empty where nothing is to break.
+    places: Vec<Place>,
+}
+
+/// A part of what a press covers that is in, in the frame.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    /// Just inside the first thing's face, and just inside the other's.
+    pub(super) inside: [Vector; 2],
+    pub(super) other: ColliderHandle,
+    /// In voxel faces; nothing for a point of an edge or a corner.
+    pub(super) area: Real,
+}
+
+/// What the springs of a press push with in a piece, for what that breaks.
+pub(super) struct SpringLoad {
+    /// The first thing and the other (`None` for terrain), and their bodies.
+    pub(super) things: (BodyId, Option<BodyId>),
+    pub(super) bodies: [Option<RigidBodyHandle>; 2],
+    pub(super) first: ColliderHandle,
+    /// Out of the first toward the other.
+    pub(super) normal: Vector,
+    /// The centre of pressure.
+    pub(super) at: Vector,
+    pub(super) impulse: Real,
+    /// Whether the two came together as a hit does.
+    pub(super) struck: bool,
+    pub(super) places: Vec<Place>,
+}
+
+/// What the springs gave for a piece: the forces the bodies had before, to be put back, and what each press pushed with.
+#[derive(Default)]
+pub(super) struct Springs {
+    forces_before: Vec<(RigidBodyHandle, Vector, Vector)>,
+    pub(super) loads: Vec<SpringLoad>,
 }
 
 /// A part of what a press covers that gives way and is in: a spring is put there.
@@ -411,32 +450,52 @@ impl BodyWorld {
     }
 
     /// Gives the bodies, as forces for the piece that is about to be solved, what the voxels that give way push them with. Returns what their forces were, for
-    /// [`BodyWorld::take_springs_back`]. A world with no such voxel is not touched.
-    pub(super) fn push_with_springs(
-        &mut self,
-        time: Real,
-    ) -> Vec<(RigidBodyHandle, Vector, Vector)> {
+    /// [`BodyWorld::take_springs_back`], and if `counting` (something may break) what each press pushes with. A world with no such voxel is not touched.
+    pub(super) fn push_with_springs(&mut self, time: Real, counting: bool) -> Springs {
         if !self.has_squishy_voxels() {
             self.squish = SquishMemory::default();
-            return Vec::new();
+            return Springs::default();
         }
-        let (presses, idle) = self.squishy_presses();
-        let (pushes, memory) = self.spring_pushes(&presses, &idle, time);
+        let (mut presses, idle) = self.squishy_presses(counting);
+        let (pushes, memory, pushed) = self.spring_pushes(&presses, &idle, time);
         self.squish = memory;
-        let mut before = Vec::with_capacity(pushes.len());
+        let loads = if counting {
+            pushed
+                .into_iter()
+                .filter_map(|(key, impulse, at)| {
+                    let press = presses.remove(&key)?;
+                    Some(SpringLoad {
+                        things: key.0,
+                        bodies: press.bodies,
+                        first: press.first,
+                        normal: press.normal,
+                        at,
+                        impulse,
+                        struck: self.squish.struck.contains(&key.0),
+                        places: press.places,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut forces_before = Vec::with_capacity(pushes.len());
         for mover in pushes {
             if let Some(body) = self.bodies.get_mut(mover.handle) {
-                before.push((mover.handle, body.user_force(), body.user_torque()));
+                forces_before.push((mover.handle, body.user_force(), body.user_torque()));
                 body.add_force(mover.along / time, false);
                 body.add_torque(mover.around / time, false);
             }
         }
-        before
+        Springs {
+            forces_before,
+            loads,
+        }
     }
 
     /// Takes the springs' forces off again, leaving those that were there.
-    pub(super) fn take_springs_back(&mut self, before: Vec<(RigidBodyHandle, Vector, Vector)>) {
-        for (handle, force, torque) in before {
+    pub(super) fn take_springs_back(&mut self, springs: &Springs) {
+        for &(handle, force, torque) in &springs.forces_before {
             if let Some(body) = self.bodies.get_mut(handle) {
                 body.reset_forces(false);
                 body.reset_torques(false);
@@ -447,7 +506,7 @@ impl BodyWorld {
     }
 
     /// The presses on voxels that give way, as the contacts of the last piece are with the bodies where they are now; and the pairs of things that are asleep.
-    fn squishy_presses(&self) -> (BTreeMap<PressKey, Press>, BTreeSet<Things>) {
+    fn squishy_presses(&self, counting: bool) -> (BTreeMap<PressKey, Press>, BTreeSet<Things>) {
         let level = LevelTerrain {
             bricks: &self.terrain,
             origin: self.origin,
@@ -522,6 +581,7 @@ impl BodyWorld {
                         others: Vec::new(),
                         footings: Vec::new(),
                         stiffness: 0.0,
+                        places: Vec::new(),
                     });
                     press.normal += outward;
                     if !press.others.contains(&handles[there]) {
@@ -547,8 +607,10 @@ impl BodyWorld {
         for (key, press) in &mut presses {
             press.normal = press.normal.normalize_or_zero();
             if press.points.iter().any(|point| point.give.is_some()) {
+                let mut places = counting.then(Vec::new);
                 (press.footings, press.stiffness) =
-                    self.footings_of(&hooks, press, usize::from(key.1 / 2));
+                    self.footings_of(&hooks, press, usize::from(key.1 / 2), places.as_mut());
+                press.places = places.unwrap_or_default();
             }
         }
         (presses, idle)
@@ -561,6 +623,7 @@ impl BodyWorld {
         hooks: &ContactHooks<'_>,
         press: &Press,
         axis: usize,
+        mut places: Option<&mut Vec<Place>>,
     ) -> (Vec<Footing>, Real) {
         let first = hooks.side(&self.bodies, &self.colliders, press.first);
         let others: Vec<Side<'_>> = press
@@ -615,11 +678,12 @@ impl BodyWorld {
                 };
                 let to_the_other = (nearest.on_other - place).dot(press.normal);
                 let inside_other = place + press.normal * (to_the_other + INSIDE);
-                let Some(give) = others.iter().find_map(|other| {
+                let Some((number, give)) = others.iter().enumerate().find_map(|(number, other)| {
                     other
                         .is_solid_at(inside_other)
                         .then(|| hooks.give_of_places(&first, other, inside_first, inside_other))
                         .flatten()
+                        .map(|give| (number, give))
                 }) else {
                     continue;
                 };
@@ -634,11 +698,35 @@ impl BodyWorld {
                 stiffness += footing.stiffness;
                 if footing.depth > 0.0 {
                     in_it.push(([along_u, along_v], footing));
+                    if let Some(places) = places.as_deref_mut() {
+                        places.push(Place {
+                            inside: [inside_first, inside_other],
+                            other: press.others[number],
+                            area: length_u * length_v,
+                        });
+                    }
                 }
             }
         }
         if area >= 1.0 - INSIDE {
             return (gather(&in_it), stiffness);
+        }
+        if let Some(places) = places {
+            // (Less than a face: an edge or a corner, whose voxels are those at its points.)
+            places.clear();
+            for point in press.points.iter().filter(|point| point.depth > 0.0) {
+                let on_first = first.pose * point.on_face;
+                for &other in &press.others {
+                    places.push(Place {
+                        inside: [
+                            on_first - press.normal * INSIDE,
+                            point.on_other + press.normal * INSIDE,
+                        ],
+                        other,
+                        area: 0.0,
+                    });
+                }
+            }
         }
         let soft = press
             .points
@@ -730,13 +818,13 @@ impl BodyWorld {
         (u, v)
     }
 
-    /// What each body is to be given in this piece, and what to remember of it.
+    /// What each body is to be given in this piece, what to remember of it, and for each press that pushes: what with, and where.
     fn spring_pushes(
         &self,
         presses: &BTreeMap<PressKey, Press>,
         idle: &BTreeSet<Things>,
         time: Real,
-    ) -> (Vec<Mover>, SquishMemory) {
+    ) -> (Vec<Mover>, SquishMemory, Vec<(PressKey, Real, Vector)>) {
         let mut movers = Movers {
             bodies: &self.bodies,
             movers: BTreeMap::new(),
@@ -751,6 +839,7 @@ impl BodyWorld {
                 .map(|(key, held)| (*key, *held))
                 .collect(),
             touching: self.squish.touching.intersection(idle).copied().collect(),
+            struck: self.squish.struck.intersection(idle).copied().collect(),
         };
         let mut springs: Vec<Sprung<'_>> = presses
             .iter()
@@ -759,6 +848,14 @@ impl BodyWorld {
         memory
             .touching
             .extend(springs.iter().map(|sprung| sprung.key.0));
+        memory.struck.extend(
+            springs
+                .iter()
+                .filter(|sprung| {
+                    sprung.closing > SAFE_SPEED || self.squish.struck.contains(&sprung.key.0)
+                })
+                .map(|sprung| sprung.key.0),
+        );
         // The damping and the friction, against the speeds as they would be, each by turns until they agree.
         for _ in 0..PASSES {
             for sprung in &mut springs {
@@ -771,7 +868,15 @@ impl BodyWorld {
                 memory.friction.insert(*sprung.key, (held, twist));
             }
         }
-        (movers.movers.into_values().collect(), memory)
+        let pushed = springs
+            .iter()
+            .filter_map(|sprung| {
+                let rubbing = sprung.rubbing()?;
+                let impulse = sprung.points.iter().map(SprungPoint::load).sum();
+                Some((*sprung.key, impulse, rubbing.centre))
+            })
+            .collect();
+        (movers.movers.into_values().collect(), memory, pushed)
     }
 
     /// The springs of a press, if any of it is in something that gives way.
@@ -810,6 +915,11 @@ impl BodyWorld {
             + self.parameters.num_solver_iterations;
         let ahead = (substeps as Real - 1.0) / (2.0 * substeps as Real);
         let new = !self.squish.touching.contains(&key.0);
+        let fastest = press
+            .footings
+            .iter()
+            .map(|footing| movers.between(press.bodies, footing.at).dot(normal))
+            .fold(0.0, Real::max);
         let points = press
             .footings
             .iter()
@@ -840,6 +950,7 @@ impl BodyWorld {
             bodies: press.bodies,
             normal,
             points,
+            closing: fastest,
             along: Vector::ZERO,
             twist: 0.0,
         })
@@ -871,6 +982,8 @@ struct Sprung<'a> {
     bodies: [Option<RigidBodyHandle>; 2],
     normal: Vector,
     points: Vec<SprungPoint>,
+    /// The fastest that the two were coming at each other at one of its springs, before the piece.
+    closing: Real,
     /// What friction has taken so far in this piece, besides what it held: along the faces, and about the normal.
     along: Vector,
     twist: Real,

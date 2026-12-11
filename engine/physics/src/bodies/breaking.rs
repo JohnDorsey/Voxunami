@@ -23,6 +23,12 @@
 //! The solver's friction, and the catches that Parry makes at the rim of a hole of just the size of what goes through it (an edge or a corner that carries all its momentum, or a
 //! contact with where the collider has nothing), are given back with the rest: tried without, a ship stopped dead in the hole it made.
 //!
+//! **What gives way counts too** (`squish.rs`): the springs push with forces that the solver knows nothing of, so what they push with in a piece is added to the press of the
+//! same two things the same way, on the voxels where they are in, and counted with what the solver carried at the bottom. A hit is spread over the time the spring takes to stop
+//! it, which is how a cushion protects. **What counts of a spring's push goes by how the two came together:** if ever faster than the safe speed since they last parted, all of
+//! it; else what stopping them takes is left out, as for a hard contact, so that a slow landing counts the weight and not the several times that which a spring pushes while it
+//! stops what lands.
+//!
 //! A contact is looked at only where a body that can move is awake. What joints carry, and what ships of other frames press on each other through a contact ghost, are not contacts
 //! of this world and break nothing.
 
@@ -32,6 +38,7 @@ use rapier3d::prelude::*;
 use voxel_space::{BrickCoordinate, VoxelCoordinate};
 
 use super::bounce::Speeds;
+use super::squish::SpringLoad;
 use super::{BodyId, BodyWorld, EDGE};
 use crate::real::vector;
 use crate::terrain::bricks_whose_colliders_read;
@@ -49,7 +56,7 @@ const EDGE_ONLY: Real = 0.01;
 const PRESSES_ON_A_FACE: Real = 8.0;
 /// A hit counts toward breaking only if the two approach faster than this, in voxels a second (what a fall of six voxels gives at a gravity of 5, and of three at 10). A patch closing faster is a
 /// blow, which breaks a ring round what it lies on too.
-const SAFE_SPEED: Real = 8.0;
+pub(super) const SAFE_SPEED: Real = 8.0;
 /// How many times what stopping a slow approach takes is left out of what is counted.
 const SLOW_ALLOWANCE: Real = 2.0;
 /// How far round a patch of a blow, in voxels, voxels are broken as well: what a blow punches is a little wider than what struck, so that it does not catch on the rim.
@@ -142,6 +149,21 @@ impl Press {
         };
         self.area.max(fewer as Real).max(1.0)
     }
+}
+
+/// What the springs of one or more flat contacts push two things apart with, one way, and where.
+pub(super) struct SpringPress {
+    key: PressKey,
+    /// The bodies, and the way the second is pushed, the lower owner first.
+    bodies: [Option<RigidBodyHandle>; 2],
+    normal: Vector,
+    at: Vector,
+    impulse: Real,
+    struck: bool,
+    area: Real,
+    faces: BTreeSet<Face>,
+    touched: BTreeSet<Face>,
+    pairs: Vec<(ColliderHandle, ColliderHandle)>,
 }
 
 /// What presses two things together one way: the patches of the contacts between them whose normals are mostly along the same axis, the same way.
@@ -244,17 +266,18 @@ fn cells_along(least: Real, most: Real) -> impl Iterator<Item = (Real, Real)> + 
 type PressKey = (Option<BodyId>, Option<BodyId>, u8);
 
 impl BodyWorld {
-    /// What of a press counts toward breaking: all of it, but of a slow approach only what is left over what stopping it takes, which is the weight.
-    fn counted(&self, press: &Press, before: &Speeds) -> Real {
-        if press.impulse <= 0.0 {
-            return 0.0;
-        }
-        let point = press.point / press.impulse;
-        let normal = press.normal.normalize_or_zero();
+    /// How fast the two bodies of a press were coming at each other at a place before the piece, and the speed that one unit of impulse along the normal there changes that
+    /// by.
+    fn approach_at(
+        &self,
+        bodies: [Option<RigidBodyHandle>; 2],
+        point: Vector,
+        normal: Vector,
+        before: &Speeds,
+    ) -> (Real, Real) {
         let mut approach = 0.0;
-        // The speed that one unit of impulse along the normal there changes the approach by.
         let mut per_impulse = 0.0;
-        for (body, way) in press.bodies.iter().zip([1.0, -1.0]) {
+        for (body, way) in bodies.iter().zip([1.0, -1.0]) {
             let Some(handle) = *body else { continue };
             if let Some((linear, angular, centre)) = before.get(&handle) {
                 approach += way * (*linear + angular.cross(point - *centre)).dot(normal);
@@ -267,6 +290,104 @@ impl BodyWorld {
                     + lever.dot(properties.effective_world_inv_inertia.mul_vec(lever));
             }
         }
+        (approach, per_impulse)
+    }
+
+    /// What of a spring's push counts: all of it where the two came together as a hit does; else what is left over what went into slowing them, which is the weight.
+    fn counted_of_spring(&self, spring: &SpringPress, before: &Speeds) -> Real {
+        if spring.struck {
+            return spring.impulse;
+        }
+        let (was, per_impulse) = self.approach_at(spring.bodies, spring.at, spring.normal, before);
+        let mut is = 0.0;
+        for (body, way) in spring.bodies.iter().zip([1.0, -1.0]) {
+            let Some(handle) = *body else { continue };
+            let body = &self.bodies[handle];
+            let centre = body.mass_properties().world_com;
+            is +=
+                way * (body.linvel() + body.angvel().cross(spring.at - centre)).dot(spring.normal);
+        }
+        if was > is && per_impulse > 0.0 {
+            (spring.impulse - SLOW_ALLOWANCE * (was - is) / per_impulse).max(0.0)
+        } else {
+            spring.impulse
+        }
+    }
+
+    /// The voxel faces that each of the springs' loads is on, with the bodies where they are now.
+    pub(super) fn spring_presses(&self, loads: &[SpringLoad]) -> Vec<SpringPress> {
+        let side = |handle: ColliderHandle| {
+            let collider = &self.colliders[handle];
+            Side {
+                collider,
+                pose: collider
+                    .parent()
+                    .map_or(Pose::IDENTITY, |body| *self.bodies[body].position()),
+                owner: collider
+                    .user_data
+                    .checked_sub(1)
+                    .map(|id| BodyId(id as u64)),
+            }
+        };
+        loads
+            .iter()
+            .map(|load| {
+                let (first, second) = (Some(load.things.0), load.things.1);
+                let lower_first = first <= second;
+                let normal = if lower_first {
+                    load.normal
+                } else {
+                    -load.normal
+                };
+                let (pushed, positive) = mostly(normal);
+                let mut press = SpringPress {
+                    key: (
+                        first.min(second),
+                        first.max(second),
+                        (pushed * 2 + usize::from(positive)) as u8,
+                    ),
+                    bodies: if lower_first {
+                        load.bodies
+                    } else {
+                        [load.bodies[1], load.bodies[0]]
+                    },
+                    normal,
+                    at: load.at,
+                    impulse: load.impulse,
+                    struck: load.struck,
+                    area: 0.0,
+                    faces: BTreeSet::new(),
+                    touched: BTreeSet::new(),
+                    pairs: Vec::new(),
+                };
+                for place in &load.places {
+                    let mine = side(load.first).part_at(self.origin, place.inside[0], load.normal);
+                    let theirs =
+                        side(place.other).part_at(self.origin, place.inside[1], -load.normal);
+                    press.area += place.area;
+                    let found = [mine, theirs].into_iter().flatten();
+                    if place.area > EDGE_ONLY {
+                        press.faces.extend(found);
+                    } else {
+                        press.touched.extend(found);
+                    }
+                    if !press.pairs.contains(&(load.first, place.other)) {
+                        press.pairs.push((load.first, place.other));
+                    }
+                }
+                press
+            })
+            .collect()
+    }
+
+    /// What of a press counts toward breaking: all of it, but of a slow approach only what is left over what stopping it takes, which is the weight.
+    fn counted(&self, press: &Press, before: &Speeds) -> Real {
+        if press.impulse <= 0.0 {
+            return 0.0;
+        }
+        let point = press.point / press.impulse;
+        let normal = press.normal.normalize_or_zero();
+        let (approach, per_impulse) = self.approach_at(press.bodies, point, normal, before);
         if approach > 0.0 && approach <= SAFE_SPEED && per_impulse > 0.0 {
             (press.impulse - SLOW_ALLOWANCE * approach / per_impulse).max(0.0)
         } else {
@@ -466,7 +587,39 @@ impl BodyWorld {
         presses
     }
 
-    /// Adds what the contacts of the piece just solved (`time` seconds long, begun with the bodies going as `before` says) carried to what each voxel has carried in this tick,
+    /// Adds what the springs pushed with to the presses of the solver's contacts, and what of it counts.
+    fn add_springs(
+        &self,
+        presses: &mut BTreeMap<PressKey, Press>,
+        counted: &mut BTreeMap<PressKey, Real>,
+        springs: Vec<SpringPress>,
+        before: &Speeds,
+    ) {
+        // (The springs and the solver lie on the same ground, so their areas are not added to each other; two flat contacts of springs, at two heights, are.)
+        let mut areas: BTreeMap<PressKey, Real> = BTreeMap::new();
+        for spring in springs {
+            if spring.impulse <= 0.0 {
+                continue;
+            }
+            *counted.entry(spring.key).or_default() += self.counted_of_spring(&spring, before);
+            *areas.entry(spring.key).or_default() += spring.area;
+            let press = presses.entry(spring.key).or_default();
+            press.impulse += spring.impulse;
+            press.point += spring.at * spring.impulse;
+            press.normal += spring.normal * spring.impulse;
+            press.bodies = spring.bodies;
+            press.faces.extend(spring.faces);
+            press.touched.extend(spring.touched);
+            press.pairs.extend(spring.pairs);
+        }
+        for (key, area) in areas {
+            if let Some(press) = presses.get_mut(&key) {
+                press.area = press.area.max(area);
+            }
+        }
+    }
+
+    /// Adds what the contacts of the piece just solved (`time` seconds long, begun with the bodies going as `before` says) and the springs of it carried to what each voxel has carried in this tick,
     /// breaks those that have had more than they take, and makes again what the solver did to the bodies that pressed on them. The pairs of colliders in which something broke are
     /// returned.
     pub(super) fn carry_and_break(
@@ -474,16 +627,19 @@ impl BodyWorld {
         breaking: &mut Breaking<'_>,
         time: Real,
         before: &Speeds,
+        springs: Vec<SpringPress>,
     ) -> HashSet<(ColliderHandle, ColliderHandle)> {
         // (A pair that carries less than this in this piece, and no more in any other, cannot add up to what the weakest voxel takes in a tick.)
         let floor =
             breaking.breaker.weakest() * time / (self.settings.time_step * PRESSES_ON_A_FACE);
-        let presses = self.presses(floor, before);
+        let mut presses = self.presses(floor, before);
         // What of each press counts: all of it, unless the two approach slowly.
-        let counted: Vec<Real> = presses
-            .values()
-            .map(|press| self.counted(press, before))
+        let mut counted_of: BTreeMap<PressKey, Real> = presses
+            .iter()
+            .map(|(&key, press)| (key, self.counted(press, before)))
             .collect();
+        self.add_springs(&mut presses, &mut counted_of, springs, before);
+        let counted: Vec<Real> = presses.keys().map(|key| counted_of[key]).collect();
         let mut added: BTreeMap<Face, Real> = BTreeMap::new();
         for (press, &counted) in presses.values().zip(&counted) {
             let pressure = counted / press.spread();

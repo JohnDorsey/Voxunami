@@ -1153,7 +1153,9 @@ impl BodyWorld {
             });
         }
         self.ask_about_terrain_near_what_moves(time);
-        let springs = self.push_with_springs(time);
+        let springs = self.push_with_springs(time, breaking.is_some());
+        // (Found now, while the bodies are where the springs found them.)
+        let pressed_by_springs = self.spring_presses(&springs.loads);
         // (Asked only of the pairs with a brick of terrain that something moves near, and those in which a collider has a voxel with a surface of its own.)
         let level = LevelTerrain {
             bricks: &self.terrain,
@@ -1178,10 +1180,12 @@ impl BodyWorld {
             &hooks,
             &(),
         );
-        self.take_springs_back(springs);
+        self.take_springs_back(&springs);
         // (What breaks does not bounce as well: it is taken out of what it touched.)
         let broke = match (breaking, &before) {
-            (Some(breaking), Some(before)) => self.carry_and_break(breaking, time, before),
+            (Some(breaking), Some(before)) => {
+                self.carry_and_break(breaking, time, before, pressed_by_springs)
+            }
             _ => HashSet::new(),
         };
         if let Some(before) = before {

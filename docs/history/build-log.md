@@ -3335,3 +3335,19 @@ The whole suite on Windows with the graphics tests: 6,007 passed, 10 failed: 9 p
 ## A seed for materials (2026-12-11)
 
 The owner saw other materials at every launch: a world not kept in a file is new each time, and a new world takes a new secret. `--material-seed TEXT` (a game and `serve`) makes the secret from the text. Checked with the program: two new worlds with one seed wrote private files that are the same byte for byte, another seed and none wrote others, and opening the first with the other seed is refused. No format changed.
+
+## Squishy blocks, phase 4 (2026-12-11)
+
+Breaking sees what the springs push with; what is built is in `specs/squishy-blocks-spec.md`, item 8.
+
+**The fault it mends:** while a spring carries a weight the solver's impulse is zero, so a ship resting on a squishy block was never crushed, and one that bottomed out was counted
+for what the bottom carried and not the springs' share. Four tests failed first (weight at rest on each kind, the soft blocks, springs and bottom together, a hit that firm ground stops).
+
+**A choice that was needed and is mine:** counting the springs' push whole made a slow landing worse on a cushion than on stone (a spring pushes 4 to 6 times the weight while it stops a drop of one block, and hard ground forgives
+a landing under 8 voxels a second). So a push counts whole only if the two have come together faster than that since they last parted; otherwise what went into slowing them is left out, as the hard rule does, and what is left is
+the weight. Measured: set down or dropped 1 to 5 blocks, a face carries 999 to 1,005 on every kind, as on hard ground (1,005); at 12 voxels a second 47,000 to 50,000 against 197,000.
+
+**A test that passed when it should not have:** the first test of springs and bottom together passed with the two areas added (which halves the pressure), because the bump of reaching the bottom was enough to break the
+voxels. It now lets the tower settle first (3,016 through a face for a weight of 3,000), and failed with that fault put in. Four such faults were put in; each is caught.
+
+Cost of breaking on a resting hull on rubber: 0.05 ms a tick for 4 by 2 by 4, 0.17 for 20 by 6 by 20. Not tried in a window or in a game with a block that has a strength.
