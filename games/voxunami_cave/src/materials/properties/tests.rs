@@ -532,26 +532,59 @@ fn squishy_of(secret: u8, count: u32) -> Vec<MaterialProperties> {
 }
 
 #[test]
-fn about_one_material_in_twenty_is_squishy_and_no_metal_is() {
-    let count = 40_000;
+fn one_material_in_fifteen_that_is_no_metal_is_squishy_and_one_metal_in_eighty() {
+    let count = 100_000;
     let keys = WorldSecret::from_bytes([4; 32]).material_keys();
-    let mut squishy = 0;
+    // (how many there are, how many of them are squishy) of the metals and of the rest.
+    let (mut metals, mut others) = ((0_u32, 0_u32), (0_u32, 0_u32));
     for number in 0..count {
         let draws = keys.material_draws(&material(number));
-        let properties = MaterialProperties::drawn(&draws);
-        if properties.squish.depth > 0 {
-            squishy += 1;
-            assert!(
-                !crate::materials::traits::VisibleTraits::drawn(&draws).metal,
-                "material {number} is a metal and squishy"
-            );
+        let squishy = MaterialProperties::drawn(&draws).squish.depth > 0;
+        let group = if crate::materials::traits::VisibleTraits::drawn(&draws).metal {
+            &mut metals
+        } else {
+            &mut others
+        };
+        group.0 += 1;
+        group.1 += u32::from(squishy);
+    }
+    let part = |(all, squishy): (u32, u32)| f64::from(squishy) / f64::from(all);
+    // Four standard deviations of a count either way, or more.
+    assert!(
+        (0.0617..0.0717).contains(&part(others)),
+        "{} of {} that are no metal are squishy: {:.4}",
+        others.1,
+        others.0,
+        part(others)
+    );
+    assert!(
+        (0.0095..0.0155).contains(&part(metals)),
+        "{} of {} metals are squishy: {:.4}",
+        metals.1,
+        metals.0,
+        part(metals)
+    );
+    // So that of all of them about 1 in 19 (0.0531), a quarter of them being metals.
+    let all = part((metals.0 + others.0, metals.1 + others.1));
+    assert!((0.049..0.057).contains(&all), "{all:.4} of all are squishy");
+}
+
+#[test]
+fn a_metal_that_is_squishy_is_given_what_it_would_have_been_if_it_were_not_a_metal() {
+    // The same draw decides both, at an eightieth of the range for a metal and a fifteenth for the rest: so no metal is squishy that would not be as a stone, and the numbers agree.
+    let keys = WorldSecret::from_bytes([7; 32]).material_keys();
+    let mut squishy_metals = 0;
+    for number in 0..60_000 {
+        let draws = keys.material_draws(&material(number));
+        let draw = |name: &str| draws.property(&named(name));
+        let as_metal = squishiness_at(&draw, true);
+        if as_metal.depth > 0 {
+            squishy_metals += 1;
+            assert_eq!(as_metal, squishiness_at(&draw, false), "material {number}");
         }
     }
-    let part = f64::from(squishy) / f64::from(count);
-    assert!(
-        (0.045..0.055).contains(&part),
-        "{squishy} of {count} are squishy: {part:.4}"
-    );
+    // (60,000 draws of 1 in 80 are 750, more than 600 by a long way.)
+    assert!(squishy_metals > 600, "{squishy_metals} squishy as metals");
 }
 
 #[test]
@@ -654,6 +687,36 @@ fn a_squishy_material_is_given_the_server_with_the_properties_that_say_how() {
     assert_eq!(
         value("engine:squish_crumple").is_some(),
         properties.squish.crumple > 0
+    );
+}
+
+#[test]
+fn the_squishiness_of_these_metals_is_this() {
+    // The first metals of a secret that give way: the draw and the eightieth it is read against are a file format from the first release.
+    let keys = WorldSecret::from_bytes([3; 32]).material_keys();
+    let found: Vec<(u32, Squishiness)> = (0..20_000)
+        .filter_map(|number| {
+            let draws = keys.material_draws(&material(number));
+            let metal = crate::materials::traits::VisibleTraits::drawn(&draws).metal;
+            let squish = MaterialProperties::drawn(&draws).squish;
+            (metal && squish.depth > 0).then_some((number, squish))
+        })
+        .take(2)
+        .collect();
+    let squish = |depth, sag, damping, tilt_damping, firming| Squishiness {
+        depth,
+        sag,
+        damping,
+        tilt_damping,
+        firming,
+        ..Squishiness::default()
+    };
+    assert_eq!(
+        found,
+        [
+            (432, squish(773, 212, 708, 484, 495)),
+            (674, squish(415, 137, 551, 0, 0)),
+        ]
     );
 }
 

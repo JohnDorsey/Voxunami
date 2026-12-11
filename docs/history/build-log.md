@@ -3369,3 +3369,9 @@ checked for lines removed.
 
 **Generated materials:** `voxunami_cave:squish` and seven draws of their own; a metal is never squishy, and 1 in 20 of all are (measured over 40,000: within 0.045 to 0.055). The kinds' odds are checked over 60,000.
 Materials that are not squishy give the server what they gave before. A planet's materials, found by trying seeds, reach the server's table with the depth the secret says and a client is sent none.
+
+## Rare squishy metals (2026-12-11)
+
+The owner asked for rare squishy metals, about 1 in 80. `materials/properties.rs` reads the same draw (`voxunami_cave:squish`) against a fifteenth of the range for a material that is no metal and an eightieth for a metal, so a squishy metal is one that would have been squishy if it were not a metal and is given the same numbers. Over all materials that is about 1 in 19 (0.0531; it was 1 in 20) because a quarter are metals.
+
+**Checked:** over 100,000 materials the non-metals are squishy within 0.0617 to 0.0717 and the metals within 0.0095 to 0.0155 (four standard deviations of a count either way); a squishy metal has what it would as a stone, over 60,000 draws; the first two squishy metals of a secret are pinned (materials 432 and 674 of `[3; 32]`). Deliberately set to none, to the rate of the others and to twice the rate, the tests failed (3, 2 and 1 of them). The three older pins of squishy materials did not move. Nothing the client is sent changed.

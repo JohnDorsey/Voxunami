@@ -134,7 +134,7 @@ stiff at its bottom as at its surface, and a light one on a block 80 times as st
 - **A crumpling block limits the spring, not the bottom:** a hit that goes deeper than the block's depth is stopped by the hard bottom as on any block, so a crumpling block wants a depth.
   Where one face of a press crumples and the rest does not, the whole spring there has no limit (the uncapped part adds infinity); not tried.
 - A block that firms has its stiffness limit at its surface stiffness, and its sag is the sag at the surface.
-- The generated materials' numbers (about 1 in 20, depth 0.2 to 0.8 of a block, sag 0.02 to 0.4, the kinds' odds) are my choices; **not tried in a window**.
+- The generated materials' numbers (about 1 in 15 that are no metal and, the owner's choice of 2026-12-11, 1 in 80 metals: about 1 in 19 of all; depth 0.2 to 0.8 of a block, sag 0.02 to 0.4, the kinds' odds) are my choices; **not tried in a window**.
 
 ## Phases
 

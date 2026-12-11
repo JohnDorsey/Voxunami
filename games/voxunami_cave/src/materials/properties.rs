@@ -33,9 +33,10 @@
 //! from 200 to 12,500 with its peak at 1,500, drawn as density is from its own property draw. **Tied**, as real things are: moved by half as many octaves as the density is from
 //! 1,000 (at most one either way), so that dense materials tend to be strong, and a **metal** is moved an octave up. So the whole range is 100 to 50,000.
 //!
-//! **Squishiness** (the owner, 2026-12-09: *just some materials*; `docs/specs/squishy-blocks-spec.md`): **one material in 20 gives way** (I chose the number from "about 1 in 20" in
-//! the plan, the owner's to overrule). A share drawn as for the others, [`SQUISH`], decides: under a fifteenth of the range for a material that is not a metal, so that 1 in 20 of
-//! all are (a quarter are metals). **Tied** to what shows, by the one tie I am sure of: a metal never gives way. The numbers of one that does are each drawn from a property draw of
+//! **Squishiness** (the owner, 2026-12-09: *just some materials*; `docs/specs/squishy-blocks-spec.md`): **one material in 20 that is not a metal gives way** (I chose the number from "about 1 in 20" in
+//! the plan, the owner's to overrule). A share drawn as for the others, [`SQUISH`], decides: under a fifteenth of the range for a material that is not a metal (a quarter of all are
+//! metals, so that is 1 in 20 of all but a few). **Tied** to what shows, by the one tie I am sure of: a metal rarely gives way (the owner, 2026-12-11: *about 1 in 80 metals*, an
+//! eightieth of the range, the same draw, so that it is among those that would have been squishy). The numbers of one that does are each drawn from a property draw of
 //! their own, evenly between limits: how deep, 0.2 to 0.8 of a block; how far one face sinks under a block of water, 0.02 to 0.4 of a block; how fast bouncing dies, 50 to 1,500
 //! thousandths of critical damping. Then the kinds, each by whether a second share is under its odds and a first within its limits: damping of rocking of its own (1 in 2, 50 to
 //! 1,500), coming back slower (1 in 8, 2 to 12 times), firming (1 in 4, doubling at 0.2 to 0.6 of a block) and crumpling (1 in 8, 1.5 to 6 times the 10 kilonewtons of the standard
@@ -236,6 +237,11 @@ pub const SQUISH_SLOW_RETURN: &str = "voxunami_cave:squish_slow_return";
 pub const SQUISH_FIRMING: &str = "voxunami_cave:squish_firming";
 pub const SQUISH_CRUMPLE: &str = "voxunami_cave:squish_crumple";
 
+/// The share of the range under which a material is squishy: a fifteenth for one that is not a metal (so that 1 in 20 of all are, with a quarter of all metals), and an eightieth for a
+/// metal (the owner, 2026-12-11: *rare squishy metals, about 1 in 80*). Both read the same draw, so the metals that are squishy are some of those that would be if they were not metals.
+const SQUISHY_OTHERS_SHARE: u32 = u32::MAX / 15;
+const SQUISHY_METALS_SHARE: u32 = u32::MAX / 80;
+
 /// The limits of what a squishy material is given, in thousandths of what each is of (a block, critical damping, a block, the standard load).
 pub const LOWEST_SQUISH_DEPTH: u16 = 200;
 pub const HIGHEST_SQUISH_DEPTH: u16 = 800;
@@ -271,8 +277,13 @@ fn squishiness_at(draw: &dyn Fn(&str) -> [u8; 32], metal: bool) -> Squishiness {
         };
         (share(0), share(4))
     };
-    // A fifteenth of the range of the others: one in 20 of all, with no metal among them.
-    if metal || shares(SQUISH).0 >= u32::MAX / 15 {
+    // A fifteenth of the range for what is not a metal and an eightieth for a metal: a metal that gives way is one of those that would if it were not a metal.
+    let range = if metal {
+        SQUISHY_METALS_SHARE
+    } else {
+        SQUISHY_OTHERS_SHARE
+    };
+    if shares(SQUISH).0 >= range {
         return Squishiness::default();
     }
     let value = |name: &str, low: u16, high: u16| between(shares(name).0, low, high);
