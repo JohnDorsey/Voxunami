@@ -18,6 +18,7 @@ mod couplings;
 mod first_touch;
 mod ghost_support;
 mod sleeping;
+mod squish;
 mod surfaces;
 mod voxel_cast;
 mod voxel_chunks;
@@ -29,6 +30,7 @@ use couplings::Coupling;
 pub use couplings::{CouplingError, CouplingId, CouplingOptions, PivotPair, SolverDials};
 use ghost_support::Piece;
 pub use ghost_support::{Correction, StepPlan};
+use squish::SquishMemory;
 use surfaces::{BrickSurfaces, ContactHooks};
 use voxel_chunks::set_brick_voxels;
 
@@ -270,6 +272,8 @@ pub struct BodyWorld {
     terrain: HashMap<BrickCoordinate, ColliderHandle>,
     /// The surfaces of the bricks of terrain that have a voxel with a surface of its own.
     terrain_surfaces: HashMap<BrickCoordinate, BrickSurfaces>,
+    /// What the contacts with voxels that give way keep from piece to piece (`squish.rs`).
+    squish: SquishMemory,
     /// The pairs of things between which something broke lately, and for how many ticks more they are remembered (`breaking.rs`).
     holed: BTreeMap<(Option<BodyId>, Option<BodyId>), u8>,
     /// The bricks of terrain that ask about their contacts because something moves near them (`buried_faces.rs`).
@@ -335,6 +339,7 @@ impl BodyWorld {
             terrain_surfaces: HashMap::new(),
             asked_bricks: BTreeSet::new(),
             holed: BTreeMap::new(),
+            squish: SquishMemory::default(),
             couplings: BTreeMap::new(),
             cuts: 0,
             hit_time_left: 0.0,
@@ -1148,6 +1153,7 @@ impl BodyWorld {
             });
         }
         self.ask_about_terrain_near_what_moves(time);
+        let springs = self.push_with_springs(time);
         // (Asked only of the pairs with a brick of terrain that something moves near, and those in which a collider has a voxel with a surface of its own.)
         let level = LevelTerrain {
             bricks: &self.terrain,
@@ -1172,6 +1178,7 @@ impl BodyWorld {
             &hooks,
             &(),
         );
+        self.take_springs_back(springs);
         // (What breaks does not bounce as well: it is taken out of what it touched.)
         let broke = match (breaking, &before) {
             (Some(breaking), Some(before)) => self.carry_and_break(breaking, time, before),

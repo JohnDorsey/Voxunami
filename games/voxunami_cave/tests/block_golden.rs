@@ -38,6 +38,9 @@ fn cave_numbers_its_blocks_as_it_always_did() {
             "voxunami_cave:dev_ball_joint",
             "voxunami_cave:dev_hinge_joint",
             "voxunami_cave:dev_axle_joint",
+            "voxunami_cave:dev_sponge",
+            "voxunami_cave:dev_rubber",
+            "voxunami_cave:dev_waterbed",
         ]
     );
 }
@@ -126,7 +129,9 @@ fn what_the_block_table_says_of_each_cave_block_is_pinned() {
 /// Screen files in the package (2026-12-08): Cave's two screens and its looks are 1,103 bytes, predicted from the files before the run: the package is 25,232 to 26,335. The saved world's hash did not move.
 /// Languages in the package (2026-12-08): the count of them is one byte more (none yet).
 /// Squishy blocks (2026-12-10): the engine declares the four `engine:squish_*` properties, so the package is 596 bytes longer, 26,713 to 27,309, and so is the stream of `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declarations alone taken out, every pin of the three games was the old one again.
-const PINNED_PACKAGE: (usize, u64) = (27309, 11_363_330_855_151_297_386);
+/// The squishy dev blocks (2026-12-10): three blocks after the others, so three lines more in the table and its palette's digest, 587 bytes more in the package (27,309 to 27,896), and
+/// the saved world's hash of `golden_session.rs` moved too (it lists the blocks). No old block's line moved. Control: with the three not registered, every pin was the old one again.
+const PINNED_PACKAGE: (usize, u64) = (27896, 7_354_249_206_388_568_209);
 
 /// What moved on 2026-11-09 (the dev ball joint, `docs/decisions/joints-and-cars.md`, step 2), and what did not. Every line has `joint none` or `joint PositiveY` after the docking face (the
 /// word `joint` is new, so every line is longer), and the new block is line 13. **Behaviour digests and face numbers moved for the old blocks, and the control says why:** with the new block
@@ -156,5 +161,8 @@ const PINNED_TABLE: &[&str] = &[
     "13 voxunami_cave:dev_ball_joint: colour #2b3638, 1 states, state 0 faces [13 13 13 4424 13 13], front none, axis PositiveY, docking none, joint PositiveY, placement AlongPlacedFace(PositiveY), behaviour 3efd07314ddee494",
     "14 voxunami_cave:dev_hinge_joint: colour #363026, 1 states, state 0 faces [4425 4425 14 4426 14 14], front PositiveX, axis PositiveY, docking none, joint PositiveY, line PositiveX, placement AlongPlacedFaceFacingPlayer { axis: PositiveY, front: PositiveX }, behaviour d393ea4dd6479f6c",
     "15 voxunami_cave:dev_axle_joint: colour #262e3d, 1 states, state 0 faces [15 15 15 4427 15 15], front none, axis PositiveY, docking none, joint PositiveY, line PositiveY, placement AlongPlacedFace(PositiveY), behaviour 51a5ece32abf6cf8",
-    "palette: 4428 colours, digest 170cd56186ccf3a6, pictures 312 on it, digest bdc04800b4735545",
+    "16 voxunami_cave:dev_sponge: colour #d4b338, 1 states, state 0 faces [16 16 16 16 16 16], front none, axis none, docking none, joint none, placement Fixed, behaviour 8c05900953eb5cf1",
+    "17 voxunami_cave:dev_rubber: colour #8c1f1a, 1 states, state 0 faces [17 17 17 17 17 17], front none, axis none, docking none, joint none, placement Fixed, behaviour 1763672d45deed2c",
+    "18 voxunami_cave:dev_waterbed: colour #1a59bf, 1 states, state 0 faces [18 18 18 18 18 18], front none, axis none, docking none, joint none, placement Fixed, behaviour b170340233cb5843",
+    "palette: 4428 colours, digest ac64db358c26157d, pictures 312 on it, digest bdc04800b4735545",
 ];

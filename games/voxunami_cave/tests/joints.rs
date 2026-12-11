@@ -59,27 +59,23 @@ fn the_dev_hinge_joint_is_block_14_of_cave_placeable_and_creative_only() {
 }
 
 #[test]
-fn the_dev_axle_joint_is_the_last_block_of_cave_placeable_and_creative_only() {
+fn the_dev_axle_joint_is_block_15_of_cave_placeable_and_creative_only() {
     let content = CaveContent::new();
     let package = content.package_data();
     let id = dev_axle_joint_id();
-    // (Last: the numbers of the blocks that were there before it do not move.)
-    assert_eq!(
-        package.blocks.last().map(|(identifier, _)| identifier),
-        Some(&id)
-    );
+    // (Where it was made: the numbers of the blocks that were there before it do not move, and the squishy blocks come after it.)
+    assert_eq!(package.blocks[15].0, id);
     assert!(placeable_blocks(&package).contains(&id));
-    assert_eq!(
-        creative_only_blocks(&package),
-        [
-            dev_docking_port_id(),
-            dev_command_seat_id(),
-            dev_rocket_engine_id(),
-            dev_ball_joint_id(),
-            dev_hinge_joint_id(),
-            id
-        ]
-    );
+    let mut creative = vec![
+        dev_docking_port_id(),
+        dev_command_seat_id(),
+        dev_rocket_engine_id(),
+        dev_ball_joint_id(),
+        dev_hinge_joint_id(),
+        id,
+    ];
+    creative.extend(voxunami_cave::content::squishy_dev_block_ids());
+    assert_eq!(creative_only_blocks(&package), creative);
 }
 
 #[test]

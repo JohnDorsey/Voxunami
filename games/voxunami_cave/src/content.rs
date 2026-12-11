@@ -250,6 +250,20 @@ pub fn dev_axle_joint() -> BlockDefinition {
     definition
 }
 
+/// The names, after `voxunami_cave:`, of the dev blocks that give way when something presses on them, in the order they are registered in: a sponge (soft, and it does not
+/// wobble), rubber (as soft, and it wobbles a little) and a waterbed (softer, and it wobbles and rocks for seconds). Creative only. Each is data: `data/blocks/<name>.json`, in a
+/// flat colour. What they do is `docs/specs/squishy-blocks-spec.md`.
+pub const SQUISHY_DEV_BLOCKS: [&str; 3] = ["dev_sponge", "dev_rubber", "dev_waterbed"];
+
+/// The identifiers of the [`SQUISHY_DEV_BLOCKS`], in their order.
+pub fn squishy_dev_block_ids() -> [NamespacedId; 3] {
+    SQUISHY_DEV_BLOCKS.map(|name| {
+        format!("voxunami_cave:{name}")
+            .parse()
+            .expect("constant identifier is valid")
+    })
+}
+
 /// The identifier of the dev command seat.
 pub fn dev_command_seat_id() -> NamespacedId {
     "voxunami_cave:dev_command_seat"
@@ -385,6 +399,12 @@ impl CaveContent {
         blocks
             .register(dev_axle_joint_id(), dev_axle_joint())
             .expect("the name of the dev axle joint is not another block's");
+        for name in SQUISHY_DEV_BLOCKS {
+            let (identifier, definition) = block_from_data(name);
+            blocks
+                .register(identifier, definition)
+                .expect("the name of a squishy block is not another block's");
+        }
         let spec = PackageSpec {
             textures: base_blocks::textures(),
             level: overworld_id(),
@@ -623,7 +643,10 @@ mod tests {
                 "dev_axle_joint",
                 "dev_ball_joint",
                 "dev_docking_port",
-                "dev_hinge_joint"
+                "dev_hinge_joint",
+                "dev_rubber",
+                "dev_sponge",
+                "dev_waterbed"
             ]
         );
         let bodies: Vec<&str> = pack.bodies.iter().map(|file| file.name.as_str()).collect();
@@ -645,6 +668,9 @@ mod tests {
                 "blocks/dev_ball_joint.json",
                 "blocks/dev_docking_port.json",
                 "blocks/dev_hinge_joint.json",
+                "blocks/dev_rubber.json",
+                "blocks/dev_sponge.json",
+                "blocks/dev_waterbed.json",
                 "bodies/planet.json",
                 "pack.json",
                 "screens/hotbar.json",

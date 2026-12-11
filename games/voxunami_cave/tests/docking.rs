@@ -60,18 +60,17 @@ fn the_dev_docking_port_has_pictures_and_one_yellow_face_that_docks_and_exists_o
     let package = content.package_data();
     let id = dev_docking_port_id();
     assert!(placeable_blocks(&package).contains(&id));
-    // (The dev command seat, the dev rocket engine and the dev ball and hinge joints are creative-only too, and come after it.)
-    assert_eq!(
-        creative_only_blocks(&package),
-        [
-            id.clone(),
-            dev_command_seat_id(),
-            dev_rocket_engine_id(),
-            dev_ball_joint_id(),
-            dev_hinge_joint_id(),
-            dev_axle_joint_id()
-        ]
-    );
+    // (The dev command seat, the dev rocket engine, the dev joints and the squishy blocks are creative-only too, and come after it.)
+    let mut creative = vec![
+        id.clone(),
+        dev_command_seat_id(),
+        dev_rocket_engine_id(),
+        dev_ball_joint_id(),
+        dev_hinge_joint_id(),
+        dev_axle_joint_id(),
+    ];
+    creative.extend(voxunami_cave::content::squishy_dev_block_ids());
+    assert_eq!(creative_only_blocks(&package), creative);
     let table = content.block_table();
     let block = port_block();
     // One state, and the yellow face is the one that docks, wherever the port is turned to: all 24 turns.

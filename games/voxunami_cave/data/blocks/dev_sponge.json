@@ -1,0 +1,4 @@
+{
+  "color": [0.83, 0.7, 0.22],
+  "properties": { "engine:squish_depth": 500, "engine:squish_sag": 130, "engine:squish_damping": 1500 }
+}

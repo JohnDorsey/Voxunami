@@ -74,7 +74,7 @@ Phase 1 is the walking skeleton. Each step ends with passing tests, clippy, rust
 The physics spike is done (`docs/history/physics-spike.md`); the adapter for rigid structures belongs with the structures work.
 
 ## Proposed
-- Squishy blocks, in five phases, from sponge to waterbed (2026-12-10; probed, nothing built): `specs/squishy-blocks-spec.md`.
+- Squishy blocks, from sponge to waterbed (2026-12-10): phases 1 and 2 are built; next are sleep and edges (3), breaking (4) and more kinds (5): `specs/squishy-blocks-spec.md`.
 - Order of features, to let real uses shape the engine and the plugin API before either is frozen (proposed 2026-10-16;
   the guide is: do first what is expensive to change later, what is most uncertain, and what gives a second user to a
   shared piece). 1. Levels: a level id through the protocol, save format and server, with one level existing; then a text

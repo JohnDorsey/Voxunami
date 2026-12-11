@@ -142,9 +142,9 @@ fn a_server_with_a_pack_has_its_blocks_after_the_games_own_and_its_patches_appli
         6,
         "the games blocks keep their numbers"
     );
-    // In the order of the file names: glow_stone before marble, after the games own blocks (the base blocks, and then the dev docking port, command seat, rocket engine, and ball, hinge and axle joints).
-    assert_eq!(raw_in(&content, "my_pack:glow_stone"), 16);
-    assert_eq!(raw_in(&content, "my_pack:marble"), 17);
+    // In the order of the file names: glow_stone before marble, after the games own blocks (the base blocks, and then the dev docking port, command seat, rocket engine, ball, hinge and axle joints, and the three squishy blocks).
+    assert_eq!(raw_in(&content, "my_pack:glow_stone"), 19);
+    assert_eq!(raw_in(&content, "my_pack:marble"), 20);
     let table = content.block_table();
     let emission = table.handle(&EMISSION).unwrap();
     assert_eq!(
@@ -153,11 +153,11 @@ fn a_server_with_a_pack_has_its_blocks_after_the_games_own_and_its_patches_appli
         "patched"
     );
     assert_eq!(
-        table.get_of(emission, 16, 0),
+        table.get_of(emission, 19, 0),
         10,
         "a block of the pack that glows"
     );
-    assert_eq!(table.get_of(emission, 17, 0), 0);
+    assert_eq!(table.get_of(emission, 20, 0), 0);
 }
 
 #[test]
@@ -359,16 +359,16 @@ fn a_block_of_a_pack_that_can_be_placed_has_a_number_key_an_item_and_is_used_up_
     ticks(&mut rig, &mut player, 2);
     let ruby = raw_in(&rig.content, "my_pack:ruby");
 
-    // The first key is stone, as it was; the seventh is leaves, the eighth glass, the ninth the dev docking port, then come the command seat, the rocket engine, the ball joint
-    // the hinge joint and the axle joint and, last, the pack's block, which has no number key: the right square bracket reaches it from the ninth (by the seat, the engine and the joints), and goes on
-    // round to the first block.
+    // The first key is stone, as it was; the seventh is leaves, the eighth glass, the ninth the dev docking port, then come the command seat, the rocket engine, the ball joint,
+    // the hinge joint, the axle joint, the sponge, the rubber and the waterbed and, last, the pack's block, which has no number key: the right square bracket reaches it from the
+    // ninth (by all of those), and goes on round to the first block.
     assert!(
         player.hud_text().contains("placing stone (whole)"),
         "{}",
         player.hud_text()
     );
     player.key_pressed(KeyCode::Digit9);
-    for _ in 0..6 {
+    for _ in 0..9 {
         player.key_pressed(KeyCode::BracketRight);
     }
     assert!(
@@ -464,11 +464,11 @@ fn the_hotbar_of_a_player_who_has_never_heard_of_a_pack_has_a_swatch_for_its_pla
         .collect();
     assert_eq!(
         swatches.len(),
-        15,
-        "the fourteen of the game (the dev docking port, command seat, rocket engine, and ball, hinge and axle joints are the last six) and the pack's ruby"
+        18,
+        "the seventeen of the game (the last nine are dev blocks: docking port, command seat, rocket engine, three joints and three squishy blocks) and the pack's ruby"
     );
     assert_eq!(
-        swatches[14],
+        swatches[17],
         ui::Color([204, 26, 51]),
         "ruby is [0.8, 0.1, 0.2]"
     );

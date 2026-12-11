@@ -76,7 +76,7 @@ fn the_hotbar_is_a_swatch_for_each_block_that_can_be_placed_in_its_colour_with_t
     assert!(!hotbar.modal);
     assert_eq!(hotbar.root.direction, Direction::Row);
     let shown = swatches(&hotbar.root);
-    // Stone, dirt, grass, lamp, wood, fire, and the dev docking port, command seat, rocket engine, ball joint, hinge joint and axle joint: in the colours the blocks are drawn in (the table of the game says
+    // Stone, dirt, grass, lamp, wood, fire, leaves, glass, and the dev docking port, command seat, rocket engine, ball joint, hinge joint, axle joint, sponge, rubber and waterbed: in the colours the blocks are drawn in (the table of the game says
     // which: for a block with pictures it is their average), the first chosen, no counts in creative.
     let content = voxunami_cave::content::CaveContent::new();
     let table = content.block_table();
@@ -95,6 +95,8 @@ fn the_hotbar_is_a_swatch_for_each_block_that_can_be_placed_in_its_colour_with_t
     let joint = position_of(voxunami_cave::content::dev_ball_joint_id());
     let hinge = position_of(voxunami_cave::content::dev_hinge_joint_id());
     let axle = position_of(voxunami_cave::content::dev_axle_joint_id());
+    let [sponge, rubber, waterbed] =
+        voxunami_cave::content::squishy_dev_block_ids().map(position_of);
     let expected_colors = [
         table.color(ids.stone),
         table.color(ids.dirt),
@@ -110,6 +112,9 @@ fn the_hotbar_is_a_swatch_for_each_block_that_can_be_placed_in_its_colour_with_t
         table.color(joint),
         table.color(hinge),
         table.color(axle),
+        table.color(sponge),
+        table.color(rubber),
+        table.color(waterbed),
     ];
     // (The two that have no pictures are what their files say.)
     assert_eq!(expected_colors[3], [1.0, 0.92, 0.65]);
@@ -121,7 +126,11 @@ fn the_hotbar_is_a_swatch_for_each_block_that_can_be_placed_in_its_colour_with_t
     // (The hinge is a bronze gray of its own, and the axle a blue gray.)
     assert_eq!(expected_colors[12], [0.21, 0.19, 0.15]);
     assert_eq!(expected_colors[13], [0.15, 0.18, 0.24]);
-    assert_eq!(shown.len(), 14);
+    // (The sponge is yellow, the rubber red and the waterbed blue.)
+    assert_eq!(expected_colors[14], [0.83, 0.7, 0.22]);
+    assert_eq!(expected_colors[15], [0.55, 0.12, 0.1]);
+    assert_eq!(expected_colors[16], [0.1, 0.35, 0.75]);
+    assert_eq!(shown.len(), 17);
     for (index, ((color, count, selected), expected)) in
         shown.iter().zip(expected_colors).enumerate()
     {
@@ -137,14 +146,9 @@ fn the_hotbar_is_a_swatch_for_each_block_that_can_be_placed_in_its_colour_with_t
         .iter()
         .map(|(_, _, selected)| *selected)
         .collect();
-    assert_eq!(
-        chosen,
-        [
-            false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false
-        ]
-    );
-    // The ninth key chooses the ninth block, the dev docking port; the right square bracket goes on to the seat, the engine, and the ball, hinge and axle joints and then round to the first,
+    let only_the_fourth: Vec<bool> = (0..17).map(|index| index == 3).collect();
+    assert_eq!(chosen, only_the_fourth);
+    // The ninth key chooses the ninth block, the dev docking port; the right square bracket goes on through the dev blocks after it and then round to the first,
     // and the left one back to the last.
     let chosen_index = |player: &mut Player| -> usize {
         let panels = overlays(player);
@@ -161,22 +165,16 @@ fn the_hotbar_is_a_swatch_for_each_block_that_can_be_placed_in_its_colour_with_t
     };
     player.key_pressed(KeyCode::Digit9);
     assert_eq!(chosen_index(&mut player), 8);
-    player.key_pressed(KeyCode::BracketRight);
-    assert_eq!(chosen_index(&mut player), 9);
-    player.key_pressed(KeyCode::BracketRight);
-    assert_eq!(chosen_index(&mut player), 10);
-    player.key_pressed(KeyCode::BracketRight);
-    assert_eq!(chosen_index(&mut player), 11);
-    player.key_pressed(KeyCode::BracketRight);
-    assert_eq!(chosen_index(&mut player), 12);
-    player.key_pressed(KeyCode::BracketRight);
-    assert_eq!(chosen_index(&mut player), 13);
+    for expected in 9..17 {
+        player.key_pressed(KeyCode::BracketRight);
+        assert_eq!(chosen_index(&mut player), expected);
+    }
     player.key_pressed(KeyCode::BracketRight);
     assert_eq!(chosen_index(&mut player), 0);
     player.key_pressed(KeyCode::BracketLeft);
-    assert_eq!(chosen_index(&mut player), 13);
+    assert_eq!(chosen_index(&mut player), 16);
     player.key_pressed(KeyCode::BracketLeft);
-    assert_eq!(chosen_index(&mut player), 12);
+    assert_eq!(chosen_index(&mut player), 15);
 }
 
 /// Which swatch of the hotbar is chosen (one always is).
@@ -202,8 +200,8 @@ fn the_wheel_chooses_the_next_block_turned_down_and_the_one_before_turned_up_rou
     tick(&mut rig, &mut player, 2);
     assert_eq!(chosen_swatch(&mut player), 0);
 
-    // Down is on to the next, a notch at a time, past the ninth (where the number keys stop) to the last of the fourteen and round to the first.
-    for expected in 1..14 {
+    // Down is on to the next, a notch at a time, past the ninth (where the number keys stop) to the last of the seventeen and round to the first.
+    for expected in 1..17 {
         player.mouse_pressed(MouseButton::WheelDown);
         assert_eq!(chosen_swatch(&mut player), expected);
     }
@@ -212,9 +210,9 @@ fn the_wheel_chooses_the_next_block_turned_down_and_the_one_before_turned_up_rou
 
     // Up is back: from the first round to the last, and on to the one before.
     player.mouse_pressed(MouseButton::WheelUp);
-    assert_eq!(chosen_swatch(&mut player), 13, "round to the last");
+    assert_eq!(chosen_swatch(&mut player), 16, "round to the last");
     player.mouse_pressed(MouseButton::WheelUp);
-    assert_eq!(chosen_swatch(&mut player), 12);
+    assert_eq!(chosen_swatch(&mut player), 15);
 
     // It goes on from where a number key left it, and the block the HUD says is placed is the chosen one.
     player.key_pressed(KeyCode::Digit4);

@@ -52,7 +52,7 @@ pub const CREATIVE_ONLY: PropertyKey<bool> = PropertyKey::new(
 );
 
 /// The blocks Cave itself says a player can place: it sets [`PLACEABLE`] on these when it makes its content.
-pub const PLACEABLE_BY_DEFAULT: [&str; 14] = [
+pub const PLACEABLE_BY_DEFAULT: [&str; 17] = [
     "base_blocks:stone",
     "base_blocks:dirt",
     "base_blocks:grass",
@@ -67,16 +67,22 @@ pub const PLACEABLE_BY_DEFAULT: [&str; 14] = [
     "voxunami_cave:dev_ball_joint",
     "voxunami_cave:dev_hinge_joint",
     "voxunami_cave:dev_axle_joint",
+    "voxunami_cave:dev_sponge",
+    "voxunami_cave:dev_rubber",
+    "voxunami_cave:dev_waterbed",
 ];
 
 /// The blocks Cave itself says exist only in creative: it sets [`CREATIVE_ONLY`] on these when it makes its content.
-pub const CREATIVE_ONLY_BY_DEFAULT: [&str; 6] = [
+pub const CREATIVE_ONLY_BY_DEFAULT: [&str; 9] = [
     "voxunami_cave:dev_docking_port",
     "voxunami_cave:dev_command_seat",
     "voxunami_cave:dev_rocket_engine",
     "voxunami_cave:dev_ball_joint",
     "voxunami_cave:dev_hinge_joint",
     "voxunami_cave:dev_axle_joint",
+    "voxunami_cave:dev_sponge",
+    "voxunami_cave:dev_rubber",
+    "voxunami_cave:dev_waterbed",
 ];
 
 /// The blocks a player can place, in the order of the blocks, which is the order the number keys choose them in. Read

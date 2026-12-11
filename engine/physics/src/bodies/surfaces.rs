@@ -20,13 +20,16 @@ use rapier3d::prelude::*;
 use voxel_space::{BrickCoordinate, VoxelCoordinate};
 
 use super::buried_faces::LevelTerrain;
+use super::squish::{Give, mostly_along};
 use super::{Body, BodyId, BodyWorld, EDGE};
 use crate::terrain::{BrickHint, Collision, CollisionSource, Squish, Surface};
 
 /// The most places gone over along each of the two directions of a contact patch: a longer one is gone over in this many, spread evenly.
 const MOST_ALONG: i64 = 16;
 /// How far, in voxels, inside a surface it is looked: less than the thinnest part of a block (an eighth).
-const INSIDE: Real = 0.01;
+pub(super) const INSIDE: Real = 0.01;
+/// How far, in voxels, to each side of a contact point it is looked to find what gives way there.
+const AROUND: Real = 0.05;
 
 /// The surfaces of the voxels of one brick that has a voxel with a surface of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,18 +233,28 @@ impl<'a> ContactHooks<'a> {
 }
 
 /// One of the two colliders of a contact.
-struct Side<'a> {
+pub(super) struct Side<'a> {
     collider: &'a Collider,
     /// Where the coordinates of its voxels are: the body's, or for terrain the frame's.
-    pose: Pose,
+    pub(super) pose: Pose,
     /// The body whose it is, or `None` for terrain.
-    body: Option<&'a Body>,
+    pub(super) body: Option<&'a Body>,
 }
 
 impl Side<'_> {
+    /// The least and the most that the side's collider reaches along each axis, in the coordinates of its voxels.
+    pub(super) fn local_bounds(&self) -> (Vector, Vector) {
+        let bounds = self.collider.shape().compute_local_aabb();
+        let within = self
+            .collider
+            .position_wrt_parent()
+            .map_or(Vector::ZERO, |pose| pose.translation);
+        (bounds.mins + within, bounds.maxs + within)
+    }
+
     /// Whether a place in the frame is inside what the collider is made of. (A voxel collider is asked for the voxel the place is in: Parry's question of whether a
     /// point is in one goes over every voxel of a chunk, which was nine tenths of the cost of a patch.)
-    fn is_solid_at(&self, place: Vector) -> bool {
+    pub(super) fn is_solid_at(&self, place: Vector) -> bool {
         let shape = self.collider.shape();
         match shape.as_voxels() {
             Some(voxels) => {
@@ -256,7 +269,7 @@ impl Side<'_> {
 }
 
 impl ContactHooks<'_> {
-    fn side<'b>(
+    pub(super) fn side<'b>(
         &'b self,
         bodies: &'b RigidBodySet,
         colliders: &'b ColliderSet,
@@ -277,19 +290,71 @@ impl ContactHooks<'_> {
         }
     }
 
-    /// Whether the brick of the level's terrain that a collider is has a voxel with a surface of its own.
-    fn has_surfaces_of_level(&self, collider: &Collider) -> bool {
+    /// The surfaces of the brick of the level's terrain that a collider is, if it has a voxel with a surface of its own.
+    fn surfaces_of_level(&self, collider: &Collider) -> Option<&BrickSurfaces> {
         if self.terrain.is_empty() {
-            return false;
+            return None;
         }
         // (Its collider is placed at the corner of its brick.)
         let corner = collider.position().translation / EDGE as Real;
         let origin = self.level.origin;
-        self.terrain.contains_key(&BrickCoordinate::new(
+        self.terrain.get(&BrickCoordinate::new(
             origin.x() + corner.x.round() as i128,
             origin.y() + corner.y.round() as i128,
             origin.z() + corner.z.round() as i128,
         ))
+    }
+
+    /// Whether what a side is of has a voxel that gives way: its body, or for terrain the collider's brick.
+    pub(super) fn may_give_way(&self, side: &Side<'_>) -> bool {
+        match side.body {
+            Some(body) => body.surfaces.values().any(|brick| brick.squishy),
+            None => self
+                .surfaces_of_level(side.collider)
+                .is_some_and(|brick| brick.squishy),
+        }
+    }
+
+    /// How the voxels of two sides give way together, at a place just inside each.
+    pub(super) fn give_of_places(
+        &self,
+        here: &Side<'_>,
+        there: &Side<'_>,
+        inside_here: Vector,
+        inside_there: Vector,
+    ) -> Option<Give> {
+        let squish = |side, place| {
+            self.own_surface(side, place)
+                .map_or(Squish::NONE, |surface| surface.squish)
+        };
+        Give::between(squish(here, inside_here), squish(there, inside_there))
+    }
+
+    /// How what touches at a contact point gives way: `point` is on the face of `here`, `outward` goes from it to `there`, whose surface is `apart` along it. The point is
+    /// often a corner, so it is looked a little to each of four sides of it; of those where both are solid, one that does not give way makes the point hard.
+    pub(super) fn give_around(
+        &self,
+        here: &Side<'_>,
+        there: &Side<'_>,
+        point: Vector,
+        outward: Vector,
+        apart: Real,
+    ) -> Option<Give> {
+        let local = here.pose.inverse_transform_point(point);
+        let axis = mostly_along(here.pose.rotation.inverse() * outward);
+        let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+        let mut found = Vec::with_capacity(4);
+        for (along_u, along_v) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+            let mut beside = local;
+            beside[u] += along_u * AROUND;
+            beside[v] += along_v * AROUND;
+            let place = here.pose * beside;
+            let inside = [place - outward * INSIDE, place + outward * (apart + INSIDE)];
+            if here.is_solid_at(inside[0]) && there.is_solid_at(inside[1]) {
+                found.push(self.give_of_places(here, there, inside[0], inside[1])?);
+            }
+        }
+        Give::mean(&found)
     }
 
     /// The surface of the voxel of a side at a place in the frame, if it has one of its own.
@@ -444,7 +509,7 @@ impl PhysicsHooks for ContactHooks<'_> {
             // Nothing more for a patch in which neither side has a voxel with a surface of its own: the terrain asks about every patch, the other side only for such a voxel.
             let level = &colliders[handles[of_level]];
             if colliders[handles[1 - of_level]].active_hooks().is_empty()
-                && !self.has_surfaces_of_level(level)
+                && self.surfaces_of_level(level).is_none()
             {
                 return;
             }
@@ -525,6 +590,21 @@ impl PhysicsHooks for ContactHooks<'_> {
             *patch.friction = friction;
         }
         *patch.user_data = tally.restitution();
+        // What gives way moves the solver's stop back by its depth, so that the solver holds only the hard bottom; the springs are `squish.rs`'s.
+        if self.may_give_way(here) || self.may_give_way(there) {
+            for contact in patch.solver_contacts.iter_mut() {
+                let point = if flipped {
+                    contact.anchor2
+                } else {
+                    contact.anchor1
+                };
+                if let Some(give) = self.give_around(here, there, point, outward, contact.dist) {
+                    contact.dist += give.depth;
+                    // (And it does not bounce as well.)
+                    *patch.user_data = 0;
+                }
+            }
+        }
     }
 }
 
