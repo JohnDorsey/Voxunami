@@ -110,6 +110,16 @@ pub(super) struct SquishMemory {
     touching: BTreeSet<Things>,
 }
 
+impl SquishMemory {
+    /// The bodies that a spring pushed in the last piece, or when they fell asleep. One may come more than once.
+    pub(super) fn bodies_on_springs(&self) -> impl Iterator<Item = BodyId> + '_ {
+        self.touching
+            .iter()
+            .flat_map(|&(first, other)| [Some(first), other])
+            .flatten()
+    }
+}
+
 /// A contact point of a press.
 struct Point {
     /// Where it is, half way between the two surfaces.
@@ -168,10 +178,11 @@ impl Footing {
     }
 }
 
-/// The places that go to one spring, summed by their stiffness.
+/// The places that go to one spring, summed by their stiffness; where they are, by what each pushes, so that the spring turns what it pushes as they would.
 #[derive(Clone, Copy, Default)]
 struct Gathered {
     stiffness: Real,
+    push: Real,
     at: Vector,
     depth: Real,
     deepest: Real,
@@ -184,7 +195,8 @@ impl Gathered {
     fn add(&mut self, footing: Footing) {
         let by = footing.stiffness;
         self.stiffness += by;
-        self.at += footing.at * by;
+        self.push += by * footing.depth;
+        self.at += footing.at * (by * footing.depth);
         self.depth += footing.depth * by;
         self.deepest += footing.deepest * by;
         self.damping += footing.damping * by;
@@ -194,8 +206,8 @@ impl Gathered {
 
     fn footing(self) -> Option<Footing> {
         let by = self.stiffness;
-        (by > 0.0).then(|| Footing {
-            at: self.at / by,
+        (by > 0.0 && self.push > 0.0).then(|| Footing {
+            at: self.at / self.push,
             depth: self.depth / by,
             stiffness: by,
             deepest: self.deepest / by,
@@ -329,19 +341,51 @@ impl Movers<'_> {
     }
 }
 
-/// The places along one direction of a press that reaches from `least` to `most`: about two a voxel, evenly spread, and which of the springs along it each goes to. With the
-/// length of the press that each stands for.
-fn places_along(least: Real, most: Real) -> impl Iterator<Item = (Real, usize, Real)> + Clone {
-    let length = most - least;
-    let count = ((length * 2.0 - INSIDE).ceil().max(0.0) as usize).clamp(2, MOST_SAMPLES);
-    let each = length / count as Real;
+/// The places along one direction of a press that reaches from `least` to `most`: the middle of each cell it covers of a grid of half voxels (of whole ones, or wider,
+/// where that is more than [`MOST_SAMPLES`]). With the length of the press that each stands for.
+///
+/// **The grid is the voxels', not the press's:** how far a press reaches changes as what presses tilts, and cells that were shares of it moved across the edges of the
+/// voxels, so that a cube was covered by more or less than it is, and more at one side. A cube dropped on a waterbed came to rest two degrees off level, 3% too deep.
+fn places_along(least: Real, most: Real) -> impl Iterator<Item = (Real, Real)> + Clone {
+    let mut each = 0.5;
+    let cells = |each: Real| {
+        let first = ((least + INSIDE) / each).floor() as i64;
+        let last = (((most - INSIDE) / each).floor() as i64).max(first);
+        (first, (last - first + 1) as usize)
+    };
+    while cells(each).1 > MOST_SAMPLES {
+        each *= 2.0;
+    }
+    let (first, count) = cells(each);
     (0..count).map(move |number| {
-        (
-            least + (number as Real + 0.5) * each,
-            number * SPRINGS_ALONG.min(count) / count,
-            each,
-        )
+        let from = (first + number as i64) as Real * each;
+        let (low, high) = (from.max(least), (from + each).min(most));
+        ((low + high) / 2.0, (high - low).max(0.0))
     })
+}
+
+/// The springs of the places of a press that are in, each with where it is along the two directions of the face: gathered into at most [`SPRINGS_ALONG`] each way, by
+/// where they lie among those that are in. **Not among all that was looked over,** which can be far more than there is of what presses: a cube that was looked over eight
+/// voxels wide had all its springs gathered into one, at its middle, which holds nothing level.
+fn gather(places: &[([Real; 2], Footing)]) -> Vec<Footing> {
+    let bounds = [0, 1].map(|direction| {
+        places
+            .iter()
+            .fold((Real::MAX, Real::MIN), |(least, most), (along, _)| {
+                (least.min(along[direction]), most.max(along[direction]))
+            })
+    });
+    let mut gathered = [Gathered::default(); SPRINGS_ALONG * SPRINGS_ALONG];
+    for (along, footing) in places {
+        let [u, v] = [0, 1].map(|direction| {
+            let (least, most) = bounds[direction];
+            // (Places half a voxel apart that are no more than there are springs get one each.)
+            let width = ((most - least + 0.5) / SPRINGS_ALONG as Real).max(0.5);
+            (((along[direction] - least) / width) as usize).min(SPRINGS_ALONG - 1)
+        });
+        gathered[u * SPRINGS_ALONG + v].add(*footing);
+    }
+    gathered.into_iter().filter_map(Gathered::footing).collect()
 }
 
 /// The axis a direction is most along.
@@ -544,10 +588,10 @@ impl BodyWorld {
             / press.points.len() as Real;
         let ((least_u, most_u), (least_v, most_v)) =
             self.as_far_as_it_is_in(press, &first, [u, v], [reach(u), reach(v)], axis, height);
-        let mut gathered = [Gathered::default(); SPRINGS_ALONG * SPRINGS_ALONG];
+        let mut in_it = Vec::new();
         let (mut area, mut stiffness) = (0.0, 0.0);
-        for (along_u, spring_u, length_u) in places_along(least_u, most_u) {
-            for (along_v, spring_v, length_v) in places_along(least_v, most_v) {
+        for (along_u, length_u) in places_along(least_u, most_u) {
+            for (along_v, length_v) in places_along(least_v, most_v) {
                 let mut local = Vector::ZERO;
                 local[axis] = height;
                 local[u] = along_u;
@@ -589,13 +633,12 @@ impl BodyWorld {
                 area += length_u * length_v;
                 stiffness += footing.stiffness;
                 if footing.depth > 0.0 {
-                    gathered[spring_u * SPRINGS_ALONG + spring_v].add(footing);
+                    in_it.push(([along_u, along_v], footing));
                 }
             }
         }
         if area >= 1.0 - INSIDE {
-            let footings = gathered.into_iter().filter_map(Gathered::footing).collect();
-            return (footings, stiffness);
+            return (gather(&in_it), stiffness);
         }
         let soft = press
             .points

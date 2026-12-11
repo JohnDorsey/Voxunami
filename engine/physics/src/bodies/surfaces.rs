@@ -9,6 +9,11 @@
 //! The same places give a patch its **restitution**: the greater of the two sides' at each place (0 for a voxel with none), averaged, which the hook leaves in the patch's
 //! `user_data` in thousandths for the pass that makes the bounce (`bounce.rs`; Rapier's own restitution is left at zero).
 //!
+//! **What gives way** (`squish.rs`) moves the solver's stop back at a point by the depth the voxels there give. A patch can be hard between points that all give way (a hard
+//! block under the middle of a ship whose corners are over sponge), where the solver would not know of it: such a patch is left as hard as it is. The ship then rests level
+//! on its corners, where a real one with the block off its middle would lean. (Two ways to let it lean were tried and left, 2026-12-11: moving the points onto the block,
+//! and holding it with springs of our own. A ship that tipped on one rocked for ever either way.)
+//!
 //! A pair of bodies with no such voxel is not asked about and is what it was, to the bit (a pair with the terrain of a level is always asked about, for its buried faces). One that is asked about does not reuse its patches from step to step (Rapier does not for pairs
 //! with hooks), and looking over a patch costs by its size: what that and the seams between bricks of terrain do is in `docs/decisions/players-and-ships.md`, "blocks that grip
 //! differently".
@@ -591,18 +596,64 @@ impl PhysicsHooks for ContactHooks<'_> {
         }
         *patch.user_data = tally.restitution();
         // What gives way moves the solver's stop back by its depth, so that the solver holds only the hard bottom; the springs are `squish.rs`'s.
-        if self.may_give_way(here) || self.may_give_way(there) {
-            for contact in patch.solver_contacts.iter_mut() {
+        if !(self.may_give_way(here) || self.may_give_way(there)) {
+            return;
+        }
+        let gives: Vec<Option<Give>> = patch
+            .solver_contacts
+            .iter()
+            .map(|contact| {
                 let point = if flipped {
                     contact.anchor2
                 } else {
                     contact.anchor1
                 };
-                if let Some(give) = self.give_around(here, there, point, outward, contact.dist) {
-                    contact.dist += give.depth;
-                    // (And it does not bounce as well.)
-                    *patch.user_data = 0;
-                }
+                self.give_around(here, there, point, outward, contact.dist)
+            })
+            .collect();
+        if gives.iter().all(Option::is_some) {
+            // A point on the other side's face, which is square to the normal.
+            let on_other = patch
+                .solver_contacts
+                .iter()
+                .fold(Vector::ZERO, |sum, contact| {
+                    sum + if flipped {
+                        contact.anchor1
+                    } else {
+                        contact.anchor2
+                    }
+                })
+                / count as Real;
+            // Whether both sides are solid at a place on the face of this one, and neither gives way. (On the face, and measured from there to the other's: a ship that
+            // is tilted by a hair parts from the other's face by more than [`INSIDE`] within a few voxels.)
+            let is_hard = |along_u: Real, along_v: Real| {
+                let mut local = middle;
+                local[u] = along_u;
+                local[v] = along_v;
+                let place = here.pose * local;
+                let to_the_other = (on_other - place).dot(outward);
+                let inside = [
+                    place - outward * INSIDE,
+                    place + outward * (to_the_other + INSIDE),
+                ];
+                here.is_solid_at(inside[0])
+                    && there.is_solid_at(inside[1])
+                    && self
+                        .give_of_places(here, there, inside[0], inside[1])
+                        .is_none()
+            };
+            let hard_between = places_along(least_u, most_u).any(|along_u| {
+                places_along(least_v, most_v).any(|along_v| is_hard(along_u, along_v))
+            });
+            if hard_between {
+                return;
+            }
+        }
+        for (contact, give) in patch.solver_contacts.iter_mut().zip(gives) {
+            if let Some(give) = give {
+                contact.dist += give.depth;
+                // (And it does not bounce as well.)
+                *patch.user_data = 0;
             }
         }
     }

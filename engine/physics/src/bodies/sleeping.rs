@@ -8,12 +8,19 @@
 //!
 //! What "touches" means is Rapier's own: a contact pair with a contact the solver works on, as found in the last step. A body just made has had no step, so it touches nothing
 //! until its first one has been made; a body that rests on the ground sleeps one tick later than Rapier's rule alone would have it.
+//!
+//! **A body on a spring** (`squish.rs`) must be stiller than that to sleep ([`SPEED_TO_SLEEP_ON_A_SPRING`]): it comes the last of the way to rest slowly, and Rapier's own
+//! speed let it sleep up to a quarter of the way short.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use rapier3d::prelude::*;
 
 use super::{BodyError, BodyId, BodyKind, BodyWorld};
+
+/// How slow, in voxels a second, a body that rests on a spring must be to sleep: a tenth of Rapier's own. (Bodies that were never let sleep came to rest within a
+/// billionth of a voxel a second, so they get there.)
+const SPEED_TO_SLEEP_ON_A_SPRING: Real = 0.005;
 
 impl BodyWorld {
     /// Whether a body may go to sleep when it is still, apart from the rule that it never does while it touches nothing. A body that may not is awake for good (one that is
@@ -51,12 +58,28 @@ impl BodyWorld {
     /// Before a step: a dynamic body sleeps only while it touches something and has not been kept awake by [`BodyWorld::set_can_sleep`].
     pub(super) fn apply_sleep_rule(&mut self) {
         let touching = self.touching_bodies();
-        for body in self.by_id.values_mut() {
+        let on_springs: BTreeSet<BodyId> = self.squish.bodies_on_springs().collect();
+        for (id, body) in &mut self.by_id {
             if body.kind != BodyKind::Dynamic {
                 continue;
             }
             let wanted = !body.kept_awake && touching.contains(&body.handle);
             Self::allow_sleep(&mut self.bodies, body, wanted);
+            if wanted {
+                let speed = if on_springs.contains(id) {
+                    SPEED_TO_SLEEP_ON_A_SPRING
+                } else {
+                    RigidBodyActivation::default_normalized_linear_threshold()
+                };
+                Self::set_speed_to_sleep(&mut self.bodies, body.handle, speed);
+            }
+        }
+    }
+
+    /// Says how slow a body must be to sleep, touching it only if that is not what it has (and not starting the count of how long it has been still again).
+    fn set_speed_to_sleep(bodies: &mut RigidBodySet, handle: RigidBodyHandle, speed: Real) {
+        if bodies[handle].activation().normalized_linear_threshold != speed {
+            bodies[handle].activation_mut().normalized_linear_threshold = speed;
         }
     }
 

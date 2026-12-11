@@ -75,7 +75,7 @@ impl Squish {
         tilt_damping: 0,
     };
     /// The deepest a voxel gives way, in thousandths of a voxel.
-    pub const DEEPEST: u16 = 500;
+    pub const DEEPEST: u16 = 900;
     /// The load that [`sag`](Self::sag) is measured under, in newtons (voxel masses of a kilogram times voxels a second a second): a voxel of water at 10.
     pub const STANDARD_LOAD: Real = 10_000.0;
 

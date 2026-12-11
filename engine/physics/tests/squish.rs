@@ -4,7 +4,10 @@
 
 mod surface_bodies;
 
-use physics::{BodyId, BodyKind, BodySettings, BodyWorld, Squish, Surface};
+use physics::{
+    BodyId, BodyKind, BodySettings, BodyWorld, ContactGhost, CouplingId, CouplingOptions,
+    PivotPair, Side, Squish, Surface,
+};
 use surface_bodies::{GRAVITY, Hull, SHIP, add, make_ground, plain, resting, run, settings};
 use voxel_space::{BrickCoordinate, VoxelCoordinate};
 
@@ -21,7 +24,7 @@ const RUBBER: Squish = Squish {
     tilt_damping: 0,
 };
 const WATERBED: Squish = Squish {
-    depth: 500,
+    depth: 800,
     sag: 200,
     damping: 80,
     tilt_damping: 50,
@@ -136,6 +139,18 @@ fn a_cube_sinks_by_the_sag_of_what_it_rests_on() {
         (waterbed as Ground, 0.20, "waterbed"),
     ] {
         assert_near(rests_at(ground, 2, 2), sag, 0.07, name);
+    }
+}
+
+#[test]
+fn a_cube_dropped_on_a_waterbed_comes_to_rest_level_at_its_sag() {
+    // From a voxel up it goes to the bottom and tips a little on the way back. It came to rest two degrees off level: once it leaned, all its springs were gathered
+    // into one at its middle (`bodies/squish.rs`, `gather`).
+    let mut world = on(waterbed, &block(2, 2), [4.0, 1.0, 8.0], [0.0; 3]);
+    run(&mut world, 1200);
+    for corner in [[0.0, 0.0], [2.0, 0.0], [0.0, 2.0], [2.0, 2.0]] {
+        let depth = -place(&world, SHIP, [corner[0], 0.0, corner[1]])[1];
+        assert_near(depth, 0.20, 0.02, &format!("the corner at {corner:?}"));
     }
 }
 
@@ -271,14 +286,16 @@ fn hardest_push(ground: Ground) -> f64 {
 
 #[test]
 fn a_landing_on_sponge_or_rubber_is_softer_than_on_hard_ground() {
-    // Hard ground stops it within a tick. Sponge pushes hardest as it is struck, by its damping; rubber less. (A waterbed is not asked: from this high a cube goes to
-    // the bottom of its half voxel, and lands there.)
+    // Hard ground stops it within a tick. Sponge pushes hardest as it is struck, by its damping; rubber less, and a waterbed, which is deep enough not to be struck
+    // at its bottom from this high.
     let hard = hardest_push(plain);
     assert!(hard > 12.0, "hard ground: {hard:.2} times the weight");
     let sponge = hardest_push(sponge);
     assert!(sponge < 7.0, "sponge: {sponge:.2} times the weight");
     let rubber = hardest_push(rubber);
     assert!(rubber < 4.5, "rubber: {rubber:.2} times the weight");
+    let waterbed = hardest_push(waterbed);
+    assert!(waterbed < 4.5, "a waterbed: {waterbed:.2} times the weight");
 }
 
 /// How many times a slab that is set rocking changes the way it turns, in ten seconds.
@@ -364,6 +381,112 @@ fn a_ship_with_one_end_on_soft_ground_and_one_on_hard_leans_into_the_soft_and_se
     assert!(fastest(&world, SHIP) < 0.01, "still moving");
 }
 
+/// Rubber but for the 2 by 2 under the middle of a box 6 across at (4, 8).
+fn hard_in_the_middle(voxel: VoxelCoordinate) -> Surface {
+    if (6..8).contains(&voxel.x()) && (10..12).contains(&voxel.z()) {
+        Surface::ORDINARY
+    } else {
+        giving(RUBBER)
+    }
+}
+
+/// Rubber but for one voxel under the middle.
+fn one_hard_voxel(voxel: VoxelCoordinate) -> Surface {
+    if voxel.x() == 6 && voxel.z() == 10 {
+        Surface::ORDINARY
+    } else {
+        giving(RUBBER)
+    }
+}
+
+/// Rubber but for a strip a voxel wide that goes under the middle, along z.
+fn hard_strip(voxel: VoxelCoordinate) -> Surface {
+    if voxel.x() == 6 {
+        Surface::ORDINARY
+    } else {
+        giving(RUBBER)
+    }
+}
+
+#[test]
+fn a_hard_block_under_the_middle_of_a_ship_holds_it_up_out_of_soft_ground() {
+    // The corners of the ship, where the solver puts its contact points, are all over rubber.
+    for (ground, what) in [
+        (hard_in_the_middle as Ground, "2 by 2 in the middle"),
+        (one_hard_voxel, "one voxel"),
+        (hard_strip, "a strip across"),
+    ] {
+        for from in [0.0, 1.0] {
+            let mut world = on(ground, &block(6, 4), [4.0, from, 8.0], [0.0; 3]);
+            run(&mut world, 600);
+            let middle = -place(&world, SHIP, [2.5, 0.0, 2.5])[1];
+            assert!(
+                middle < 0.02,
+                "{what}, from {from}: {middle:.4} into the hard block"
+            );
+            assert!(
+                fastest(&world, SHIP) < 0.01,
+                "{what}, from {from}: still moving"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_ship_that_is_heavier_to_one_side_of_a_hard_block_rests_level_and_still() {
+    // A tray 6 across with a wall 6 high along its west edge, whose middle is west of the hard 2 by 2. A real one would lean into the rubber on that side; this one is
+    // held as on hard ground (`surfaces.rs`), which is wrong but quiet. What was tried to make it lean rocked for ever.
+    let tray = Hull::default()
+        .with([0, 0, 0], [6, 1, 6], Surface::ORDINARY)
+        .with([0, 1, 0], [1, 7, 6], Surface::ORDINARY);
+    let mut world = on(hard_in_the_middle, &tray, [4.0, 0.0, 8.0], [0.0; 3]);
+    run(&mut world, 600);
+    for x in [0.0, 2.0, 6.0] {
+        let depth = -place(&world, SHIP, [x, 0.0, 3.0])[1];
+        assert!(depth.abs() < 0.02, "at {x}: {depth:.4}");
+    }
+    assert!(fastest(&world, SHIP) < 0.01, "still moving");
+}
+
+#[test]
+fn a_ship_that_slides_off_soft_ground_over_a_hard_block_is_not_thrown() {
+    // It is a quarter of a voxel into the rubber when the block comes under it, and is lifted out onto it.
+    fn hard_further_on(voxel: VoxelCoordinate) -> Surface {
+        if (12..14).contains(&voxel.x()) && (10..12).contains(&voxel.z()) {
+            Surface::ORDINARY
+        } else {
+            giving(RUBBER)
+        }
+    }
+    let mut world = on(
+        hard_further_on,
+        &block(6, 4),
+        [2.0, -0.26, 8.0],
+        [5.0, 0.0, 0.0],
+    );
+    let (mut highest, mut fastest_up): (f64, f64) = (f64::MIN, 0.0);
+    for _ in 0..200 {
+        world.step();
+        highest = highest.max(place(&world, SHIP, [3.0, 0.0, 3.0])[1]);
+        fastest_up = fastest_up.max(world.state(SHIP).unwrap().linear_velocity[1]);
+    }
+    assert!(highest < 0.3, "it rose to {highest:.3}");
+    assert!(fastest_up < 2.0, "it went up at {fastest_up:.2}");
+    assert!(fastest(&world, SHIP) < 0.01, "still moving");
+}
+
+#[test]
+fn a_soft_ship_rests_on_the_hard_blocks_under_its_middle() {
+    // The same the other way about: the ground is hard and the ship's bottom is rubber but for the 2 by 2 in its middle.
+    let ship = Hull::default()
+        .with([0, 0, 0], [6, 4, 6], giving(RUBBER))
+        .with([2, 0, 2], [4, 1, 4], Surface::ORDINARY);
+    let mut world = on(plain, &ship, [4.0, 0.0, 8.0], [0.0; 3]);
+    run(&mut world, 600);
+    let middle = -place(&world, SHIP, [3.0, 0.0, 3.0])[1];
+    assert!(middle < 0.02, "{middle:.4} into the ground");
+}
+
 /// How deep the two edges of a tray 4 by 4 end up that has a wall `high` along one of them: the edge under the wall, and the other.
 fn tray_rests(high: i128) -> (f64, f64) {
     let tray = Hull::default()
@@ -422,6 +545,224 @@ fn a_ship_that_lies_across_the_seams_of_the_ground_rests_level() {
     }
 }
 
+/// How deep the middle of the bottom of a box is when it falls asleep, set down on the ground: it must do so within two minutes.
+fn sleeps_at(ground: Ground, wide: i128, high: i128) -> f64 {
+    let mut world = on(ground, &block(wide, high), [4.0, 0.0, 8.0], [0.0; 3]);
+    for _ in 0..2400 {
+        world.step();
+        if world.is_asleep(SHIP) {
+            let half = wide as f64 / 2.0;
+            return -place(&world, SHIP, [half, 0.0, half])[1];
+        }
+    }
+    panic!("not asleep after two minutes");
+}
+
+#[test]
+fn a_ship_does_not_fall_asleep_while_it_still_creeps_on_a_spring() {
+    // So damped that it takes seconds to come the last of the way, slowly enough for Rapier's own rule to call it still when a quarter of it is left.
+    fn treacle(_: VoxelCoordinate) -> Surface {
+        giving(Squish {
+            sag: 300,
+            damping: 4000,
+            ..SPONGE
+        })
+    }
+    assert_near(
+        sleeps_at(treacle, 2, 2),
+        0.30,
+        0.04,
+        "on a very damped block",
+    );
+    assert_near(sleeps_at(sponge, 6, 4), 0.26, 0.02, "a hull on sponge");
+    assert_near(
+        sleeps_at(waterbed, 6, 4),
+        0.40,
+        0.02,
+        "a hull on a waterbed",
+    );
+}
+
+/// How deep a cube is in a sheet of rubber that is in another world, the two meeting through a contact ghost that is made again every `remade` ticks (0: never): the least
+/// and the most of the last two and a half seconds of ten.
+fn in_the_rubber_of_another_world(remade: usize) -> (f64, f64) {
+    const SHEET: BodyId = BodyId(2);
+    let sheet = Hull::default().with([0, 0, 0], [8, 2, 8], giving(RUBBER));
+    let mut below = BodyWorld::new(BrickCoordinate::ORIGIN, settings());
+    make_ground(&mut below, plain);
+    add(
+        &mut below,
+        SHEET,
+        &sheet,
+        BodyKind::Dynamic,
+        resting([2.0, 0.0, 4.0], [0.0; 3]),
+    );
+    let mut above = BodyWorld::new(BrickCoordinate::ORIGIN, settings());
+    add(
+        &mut above,
+        SHIP,
+        &block(2, 2),
+        BodyKind::Dynamic,
+        resting([4.0, 2.0, 7.0], [0.0; 3]),
+    );
+    let make = |below: &BodyWorld, above: &BodyWorld| {
+        let mut ghost = ContactGhost::new(BrickCoordinate::ORIGIN, settings());
+        ghost
+            .add_body_from(Side(0), below, SHEET, below.state(SHEET).unwrap())
+            .unwrap();
+        ghost
+            .add_body_from(Side(1), above, SHIP, above.state(SHIP).unwrap())
+            .unwrap();
+        ghost
+    };
+    let mut ghost = make(&below, &above);
+    let (mut least, mut most) = (f64::MAX, f64::MIN);
+    for tick in 0..200 {
+        if remade > 0 && tick % remade == 0 {
+            ghost = make(&below, &above);
+        }
+        ghost
+            .refresh(SHEET, &below, below.state(SHEET).unwrap())
+            .unwrap();
+        ghost
+            .refresh(SHIP, &above, above.state(SHIP).unwrap())
+            .unwrap();
+        ghost.step(below.steps_this_tick());
+        below.step();
+        above.step();
+        if let Some(correction) = ghost.correction(SHEET) {
+            below.apply_correction(SHEET, &correction).unwrap();
+        }
+        if let Some(correction) = ghost.correction(SHIP) {
+            above.apply_correction(SHIP, &correction).unwrap();
+        }
+        if tick >= 150 {
+            let sunk =
+                place(&below, SHEET, [3.0, 2.0, 4.0])[1] - place(&above, SHIP, [1.0, 0.0, 1.0])[1];
+            least = least.min(sunk);
+            most = most.max(sunk);
+        }
+    }
+    (least, most)
+}
+
+#[test]
+fn a_ship_rests_on_the_soft_blocks_of_a_ship_in_another_world() {
+    // 0.127 in one world. Through a ghost it rests somewhat deeper: the ghost has no ground in it, so what is damped there is not what is damped where the sheet is held up.
+    for remade in [0, 20] {
+        let (least, most) = in_the_rubber_of_another_world(remade);
+        assert!(
+            least > 0.12 && most < 0.17,
+            "ghost remade every {remade} ticks: between {least:.4} and {most:.4} in"
+        );
+    }
+}
+
+#[test]
+fn a_ship_on_soft_ground_that_moves_is_carried_along() {
+    // The ground of a planet in a frame that it moves through is a body that is moved by its speed alone.
+    const SLAB: BodyId = BodyId(2);
+    for velocity in [[3.0, 0.0, 0.0], [40.0, 0.0, 10.0], [0.0, 2.0, 0.0]] {
+        let mut world = BodyWorld::new(BrickCoordinate::ORIGIN, settings());
+        let slab = Hull::default().with([0, 0, 0], [20, 2, 20], giving(RUBBER));
+        add(
+            &mut world,
+            SLAB,
+            &slab,
+            BodyKind::Kinematic,
+            resting([0.0, -2.0, 0.0], velocity),
+        );
+        add(
+            &mut world,
+            SHIP,
+            &block(2, 2),
+            BodyKind::Dynamic,
+            resting([9.0, 0.0, 9.0], velocity),
+        );
+        run(&mut world, 400);
+        let ground = world.state(SLAB).unwrap().position.in_voxels();
+        let ship = world.state(SHIP).unwrap().position.in_voxels();
+        assert_near(ground[1] + 2.0 - ship[1], 0.13, 0.02, "how far in");
+        assert!(
+            (ship[0] - ground[0] - 9.0).abs() < 0.01 && (ship[2] - ground[2] - 9.0).abs() < 0.01,
+            "at {velocity:?} it slipped to {ship:?}, the ground at {ground:?}"
+        );
+    }
+}
+
+#[test]
+fn ships_that_are_joined_rest_level_across_on_soft_ground() {
+    // A cube and a column twice its weight, held rigidly side by side along x: the pair leans toward the column, and not to either side. (With the two left to pass
+    // through each other it leaned sideways, which the way the springs were gathered did: `bodies/squish.rs`, `gather`.)
+    const COLUMN: BodyId = BodyId(2);
+    let pivot = |y: f64, z: f64| PivotPair {
+        first: [2.0, y, z],
+        second: [0.0, y, z],
+    };
+    for contacts_between_bodies in [false, true] {
+        let mut world = on(rubber, &block(2, 2), [4.0, 0.0, 8.0], [0.0; 3]);
+        let column = Hull::default().with([0, 0, 0], [2, 4, 2], Surface::ORDINARY);
+        add(
+            &mut world,
+            COLUMN,
+            &column,
+            BodyKind::Dynamic,
+            resting([6.0, 0.0, 8.0], [0.0; 3]),
+        );
+        world
+            .couple(
+                CouplingId(1),
+                SHIP,
+                COLUMN,
+                &[pivot(0.0, 0.0), pivot(2.0, 0.0), pivot(0.0, 2.0)],
+                CouplingOptions {
+                    contacts_between_bodies,
+                },
+            )
+            .unwrap();
+        run(&mut world, 600);
+        for (id, x) in [(SHIP, 0.0), (COLUMN, 0.0), (COLUMN, 2.0)] {
+            let [near, far] = [0.0, 2.0].map(|z| -place(&world, id, [x, 0.0, z])[1]);
+            assert!(
+                (near - far).abs() < 0.01,
+                "meeting {contacts_between_bodies}: {near:.4} on one side and {far:.4} on the other"
+            );
+        }
+        // 24 t on 8 faces is one and a half times the standard weight on each, under the middle of the pair.
+        let middle = -place(&world, COLUMN, [0.0, 0.0, 1.0])[1];
+        assert_near(middle, 0.195, 0.05, "the middle of the pair");
+    }
+}
+
+#[test]
+fn nothing_goes_through_a_wall_that_is_soft_as_deep_as_a_block_may_be() {
+    // A plate one voxel thick that gives 0.9 of it, and a cube let fall on it from twelve up.
+    const PLATE: BodyId = BodyId(2);
+    let deep = Squish {
+        depth: Squish::DEEPEST,
+        ..RUBBER
+    };
+    let mut world = BodyWorld::new(BrickCoordinate::ORIGIN, settings());
+    let plate = Hull::default().with([0, 0, 0], [10, 1, 10], giving(deep));
+    add(
+        &mut world,
+        PLATE,
+        &plate,
+        BodyKind::Fixed,
+        resting([0.0, -1.0, 0.0], [0.0; 3]),
+    );
+    add(
+        &mut world,
+        SHIP,
+        &block(2, 2),
+        BodyKind::Dynamic,
+        resting([4.0, 12.0, 4.0], [0.0; 3]),
+    );
+    run(&mut world, 600);
+    let depth = -world.state(SHIP).unwrap().position.in_voxels()[1];
+    assert_near(depth, 0.13, 0.03, "on top of the plate");
+}
+
 #[test]
 fn a_block_that_gives_way_does_not_bounce_as_well() {
     fn bouncy_rubber(_: VoxelCoordinate) -> Surface {
@@ -470,5 +811,5 @@ fn a_soft_scene_is_the_same_every_time_and_on_every_machine() {
         world.state_hash()
     };
     assert_eq!(scene(), scene());
-    assert_eq!(scene(), 13_795_743_012_071_966_553);
+    assert_eq!(scene(), 15_575_872_371_473_670_866);
 }

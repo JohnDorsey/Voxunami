@@ -244,12 +244,12 @@ pub mod engine {
         "restitution of the block's faces in thousandths: the part of the speed of a hit that a body leaves with; 0 is none, 1000 is all",
     );
 
-    /// How far a block can be pushed in before it is solid, in thousandths of a block, and more than 500 is taken as 500. 0, the default, is a block that does not give way.
+    /// How far a block can be pushed in before it is solid, in thousandths of a block, and more than 900 is taken as 900. 0, the default, is a block that does not give way.
     /// The three that follow say how it gives way. See `Squish` in the `physics` crate.
     pub const SQUISH_DEPTH: PropertyKey<u16> = PropertyKey::new(
         "engine:squish_depth",
         0,
-        "how far the block can be pushed in before it is solid, in thousandths of a block, at most 500; 0 is a block that does not give way",
+        "how far the block can be pushed in before it is solid, in thousandths of a block, at most 900; 0 is a block that does not give way",
     );
 
     /// How far one face of a squishy block sinks under a load of 10,000 newtons (a block of water resting on it where things fall at 10), in thousandths of a block: smaller is

@@ -346,8 +346,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // Screen files in the package (2026-12-08): a game with no screens says so in 2 bytes, predicted from the files before the run: the stream is 59,477 to 59,479. The saved world's hash did not move.
 // Languages in the package (2026-12-08): the count of them is one byte more (none yet).
 /// Moved on 2026-12-10 by the declarations of the four `engine:squish_*` properties: 596 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
+// 2026-12-11: the stream's hash (not its length, nor the saved world) moved from 2_776_733_469_053_007_262 by the description of `engine:squish_depth` (at most 900, was 500), which every game's package carries. Control, run: with the old text and depth put back, the old pins passed.
 const PINNED: (u64, usize, u64) = (
-    2_776_733_469_053_007_262,
+    3_488_678_073_474_286_457,
     60_253,
     15_563_235_043_056_448_435,
 );

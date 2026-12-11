@@ -131,7 +131,8 @@ fn what_the_block_table_says_of_each_cave_block_is_pinned() {
 /// Squishy blocks (2026-12-10): the engine declares the four `engine:squish_*` properties, so the package is 596 bytes longer, 26,713 to 27,309, and so is the stream of `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declarations alone taken out, every pin of the three games was the old one again.
 /// The squishy dev blocks (2026-12-10): three blocks after the others, so three lines more in the table and its palette's digest, 587 bytes more in the package (27,309 to 27,896), and
 /// the saved world's hash of `golden_session.rs` moved too (it lists the blocks). No old block's line moved. Control: with the three not registered, every pin was the old one again.
-const PINNED_PACKAGE: (usize, u64) = (27896, 7_354_249_206_388_568_209);
+// 2026-12-11: the package moved from 7_354_249_206_388_568_209 by the description of `engine:squish_depth` (at most 900, was 500), which every game's package carries, and by the dev waterbed being 800 deep. Control, run: with the old text and depth put back, the old pins passed.
+const PINNED_PACKAGE: (usize, u64) = (27896, 13_127_493_826_510_384_060);
 
 /// What moved on 2026-11-09 (the dev ball joint, `docs/decisions/joints-and-cars.md`, step 2), and what did not. Every line has `joint none` or `joint PositiveY` after the docking face (the
 /// word `joint` is new, so every line is longer), and the new block is line 13. **Behaviour digests and face numbers moved for the old blocks, and the control says why:** with the new block
