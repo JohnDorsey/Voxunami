@@ -244,6 +244,36 @@ pub mod engine {
         "restitution of the block's faces in thousandths: the part of the speed of a hit that a body leaves with; 0 is none, 1000 is all",
     );
 
+    /// How far a block can be pushed in before it is solid, in thousandths of a block, and more than 500 is taken as 500. 0, the default, is a block that does not give way.
+    /// The three that follow say how it gives way. See `Squish` in the `physics` crate.
+    pub const SQUISH_DEPTH: PropertyKey<u16> = PropertyKey::new(
+        "engine:squish_depth",
+        0,
+        "how far the block can be pushed in before it is solid, in thousandths of a block, at most 500; 0 is a block that does not give way",
+    );
+
+    /// How far one face of a squishy block sinks under a load of 10,000 newtons (a block of water resting on it where things fall at 10), in thousandths of a block: smaller is
+    /// firmer. Twice the load sinks twice as far, until the block's depth.
+    pub const SQUISH_SAG: PropertyKey<u16> = PropertyKey::new(
+        "engine:squish_sag",
+        130,
+        "how far one face of a squishy block sinks under 10,000 newtons, in thousandths of a block: smaller is firmer",
+    );
+
+    /// How fast a bounce on a squishy block dies, in thousandths of critical damping.
+    pub const SQUISH_DAMPING: PropertyKey<u16> = PropertyKey::new(
+        "engine:squish_damping",
+        500,
+        "how fast a bounce on a squishy block dies, in thousandths of critical damping: at 80 things wobble for seconds, at 1500 not at all",
+    );
+
+    /// How fast rocking on a squishy block dies, in thousandths of critical damping. 0, the default, is the same as its bouncing.
+    pub const SQUISH_TILT_DAMPING: PropertyKey<u16> = PropertyKey::new(
+        "engine:squish_tilt_damping",
+        0,
+        "how fast rocking on a squishy block dies, in thousandths of critical damping; 0 is the same as squish_damping",
+    );
+
     /// How much force one face of a block takes before it breaks, in kilonewtons (thousands of voxel masses times voxels a second a second), a hit counting its momentum over one
     /// tick. 0, the default, is a block that force never breaks. See `physics`, `bodies/breaking.rs`.
     pub const STRENGTH: PropertyKey<u32> = PropertyKey::new(
@@ -313,6 +343,10 @@ impl PropertySchema {
             engine::FRICTION.declaration(),
             engine::PLACEABLE_ON_MOVING_GRIDS.declaration(),
             engine::RESTITUTION.declaration(),
+            engine::SQUISH_DEPTH.declaration(),
+            engine::SQUISH_SAG.declaration(),
+            engine::SQUISH_DAMPING.declaration(),
+            engine::SQUISH_TILT_DAMPING.declaration(),
             engine::STRENGTH.declaration(),
             engine::DOCKING_FACE.declaration(),
             engine::JOINT_FACE.declaration(),

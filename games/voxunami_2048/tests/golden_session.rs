@@ -345,8 +345,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // Looks by name (2026-12-08; protocol 22): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
 // Screen files in the package (2026-12-08): a game with no screens says so in 2 bytes, predicted from the files before the run: the stream is 59,477 to 59,479. The saved world's hash did not move.
 // Languages in the package (2026-12-08): the count of them is one byte more (none yet).
+/// Moved on 2026-12-10 by the declarations of the four `engine:squish_*` properties: 596 bytes more in the stream; the saved world's hash did not move (see `block_golden.rs`).
 const PINNED: (u64, usize, u64) = (
-    17_706_845_035_101_486_489,
-    59_657,
+    2_776_733_469_053_007_262,
+    60_253,
     15_563_235_043_056_448_435,
 );

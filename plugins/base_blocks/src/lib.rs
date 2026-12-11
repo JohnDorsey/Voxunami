@@ -931,6 +931,10 @@ mod tests {
                 "engine:joint_line_face",
                 "engine:placeable_on_moving_grids",
                 "engine:restitution",
+                "engine:squish_damping",
+                "engine:squish_depth",
+                "engine:squish_sag",
+                "engine:squish_tilt_damping",
                 "engine:strength"
             ]
         );

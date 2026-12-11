@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use block_models::{BlockTable, PropertyHandle, SharedBlockTable, engine};
-use physics::{BrickHint, Collision, CollisionSource, Surface};
+use physics::{BrickHint, Collision, CollisionSource, Squish, Surface};
 use server::{GridView, ServerWorld};
 use voxel_grid::{Brick, ChannelIndex, Grid};
 use voxel_space::{BrickCoordinate, GridId, LevelIndex, VoxelCoordinate};
@@ -53,6 +53,8 @@ struct Worked {
     /// Where the table keeps the friction and the restitution of a block, and whether any block of it has a surface of its own.
     friction: Option<PropertyHandle<u16>>,
     restitution: Option<PropertyHandle<u16>>,
+    /// Where it keeps how far a block gives way, its sag, its damping and its damping of rocking.
+    squish: [Option<PropertyHandle<u16>>; 4],
     has_surfaces: bool,
     /// Where the table keeps what a face of a block takes before it breaks, and the least that any block does, if any can break.
     strength: Option<PropertyHandle<u32>>,
@@ -64,11 +66,20 @@ impl Worked {
         // (A table that does not declare the engine's properties has no surfaces.)
         let friction = table.handle(&engine::FRICTION).ok();
         let restitution = table.handle(&engine::RESTITUTION).ok();
-        let has_surfaces = friction.is_some_and(|handle| {
-            table.is_ever_other_than(handle, engine::FRICTION.default_value())
-        }) || restitution.is_some_and(|handle| {
-            table.is_ever_other_than(handle, engine::RESTITUTION.default_value())
-        });
+        let squish = [
+            engine::SQUISH_DEPTH,
+            engine::SQUISH_SAG,
+            engine::SQUISH_DAMPING,
+            engine::SQUISH_TILT_DAMPING,
+        ]
+        .map(|key| table.handle(&key).ok());
+        // (A block that does not give way is no surface of its own, whatever its sag and damping say.)
+        let differs = |handle: Option<PropertyHandle<u16>>, ordinary: u16| {
+            handle.is_some_and(|handle| table.is_ever_other_than(handle, ordinary))
+        };
+        let has_surfaces = differs(friction, engine::FRICTION.default_value())
+            || differs(restitution, engine::RESTITUTION.default_value())
+            || differs(squish[0], engine::SQUISH_DEPTH.default_value());
         let strength = table.handle(&engine::STRENGTH).ok();
         let weakest = strength.and_then(|handle| {
             (0..table.block_count() as u32)
@@ -86,6 +97,7 @@ impl Worked {
             cache: HashMap::new(),
             friction,
             restitution,
+            squish,
             has_surfaces,
             strength,
             weakest,
@@ -162,9 +174,21 @@ impl BlockCollisions {
         let read = |handle: Option<PropertyHandle<u16>>, ordinary: u16| {
             handle.map_or(ordinary, |handle| worked.table.get_of(handle, block, state))
         };
+        let [depth, sag, damping, tilt_damping] = worked.squish;
+        let depth = read(depth, 0);
         Surface {
             friction: read(worked.friction, Surface::ORDINARY.friction),
             restitution: read(worked.restitution, Surface::ORDINARY.restitution),
+            squish: if depth == 0 {
+                Squish::NONE
+            } else {
+                Squish {
+                    depth,
+                    sag: read(sag, engine::SQUISH_SAG.default_value()),
+                    damping: read(damping, engine::SQUISH_DAMPING.default_value()),
+                    tilt_damping: read(tilt_damping, engine::SQUISH_TILT_DAMPING.default_value()),
+                }
+            },
         }
     }
 
@@ -829,6 +853,55 @@ mod tests {
             every.step();
         }
         assert_eq!(listed.state_hash(), every.state_hash());
+    }
+
+    #[test]
+    fn a_block_with_a_squish_depth_gives_way_as_its_properties_say_and_one_without_does_not() {
+        let air = BlockDefinition::air();
+        let stone = BlockDefinition::cube([0.5; 3]);
+        // Sag and damping without a depth say nothing.
+        let firm = BlockDefinition::cube([0.5; 3])
+            .with_property(&engine::SQUISH_SAG, 40)
+            .with_property(&engine::SQUISH_DAMPING, 90);
+        let plain = BlockDefinition::cube([0.5; 3]).with_property(&engine::SQUISH_DEPTH, 250);
+        let own = BlockDefinition::cube([0.5; 3])
+            .with_property(&engine::SQUISH_DEPTH, 500)
+            .with_property(&engine::SQUISH_SAG, 200)
+            .with_property(&engine::SQUISH_DAMPING, 80)
+            .with_property(&engine::SQUISH_TILT_DAMPING, 50);
+        let table = BlockTable::from_definitions(&[Some(&air), Some(&stone), Some(&firm)]);
+        let collisions = BlockCollisions::new(table, None);
+        assert!(!collisions.has_surfaces());
+        assert_eq!(collisions.surface_of(2, 0), Surface::ORDINARY);
+
+        let table =
+            BlockTable::from_definitions(&[Some(&air), Some(&stone), Some(&plain), Some(&own)]);
+        let collisions = BlockCollisions::new(table, None);
+        assert!(collisions.has_surfaces());
+        assert_eq!(collisions.surface_of(1, 0), Surface::ORDINARY);
+        assert!(!collisions.has_a_surface(1) && collisions.has_a_surface(2));
+        // What a block does not say is the property's default.
+        assert_eq!(
+            collisions.surface_of(2, 0).squish,
+            Squish {
+                depth: 250,
+                sag: 130,
+                damping: 500,
+                tilt_damping: 0
+            }
+        );
+        assert_eq!(
+            collisions.surface_of(3, 0),
+            Surface {
+                squish: Squish {
+                    depth: 500,
+                    sag: 200,
+                    damping: 80,
+                    tilt_damping: 50
+                },
+                ..Surface::ORDINARY
+            }
+        );
     }
 
     #[test]

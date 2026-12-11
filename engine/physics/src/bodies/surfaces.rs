@@ -21,7 +21,7 @@ use voxel_space::{BrickCoordinate, VoxelCoordinate};
 
 use super::buried_faces::LevelTerrain;
 use super::{Body, BodyId, BodyWorld, EDGE};
-use crate::terrain::{BrickHint, Collision, CollisionSource, Surface};
+use crate::terrain::{BrickHint, Collision, CollisionSource, Squish, Surface};
 
 /// The most places gone over along each of the two directions of a contact patch: a longer one is gone over in this many, spread evenly.
 const MOST_ALONG: i64 = 16;
@@ -34,14 +34,26 @@ pub(super) struct BrickSurfaces {
     surfaces: Surfaces,
     /// Whether any voxel of it bounces.
     pub(super) bouncy: bool,
+    /// Whether any voxel of it gives way.
+    pub(super) squishy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Surfaces {
     /// Every voxel has this one.
     Every(Surface),
-    /// By z, then y, then x.
-    Each(Arc<[Surface]>),
+    /// Each its own, by z, then y, then x. How they give way is kept apart, and only for a brick that has a voxel that does, so that one with none stores nothing for it.
+    Each {
+        grips: Arc<[Grip]>,
+        squishes: Option<Arc<[Squish]>>,
+    },
+}
+
+/// The part of a surface that every brick with surfaces keeps for each voxel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Grip {
+    friction: u16,
+    restitution: u16,
 }
 
 /// Where a voxel is among those of its brick.
@@ -67,6 +79,7 @@ impl BrickSurfaces {
             return (surface != Surface::ORDINARY).then_some(Self {
                 surfaces: Surfaces::Every(surface),
                 bouncy: surface.restitution > 0,
+                squishy: surface.squish.gives_way(),
             });
         }
         let first = brick.origin();
@@ -99,16 +112,41 @@ impl BrickSurfaces {
                     [index(voxel)] = surface;
             }
         }
-        each.map(|each| Self {
+        each.map(|each| Self::of_each(&each))
+    }
+
+    /// The surfaces of a brick whose voxels have these, by z, then y, then x.
+    fn of_each(each: &[Surface]) -> Self {
+        let squishy = each.iter().any(|surface| surface.squish.gives_way());
+        Self {
             bouncy: each.iter().any(|surface| surface.restitution > 0),
-            surfaces: Surfaces::Each(each.into()),
-        })
+            squishy,
+            surfaces: Surfaces::Each {
+                grips: each
+                    .iter()
+                    .map(|surface| Grip {
+                        friction: surface.friction,
+                        restitution: surface.restitution,
+                    })
+                    .collect(),
+                squishes: squishy.then(|| each.iter().map(|surface| surface.squish).collect()),
+            },
+        }
     }
 
     fn at(&self, voxel: VoxelCoordinate) -> Surface {
         match &self.surfaces {
             Surfaces::Every(surface) => *surface,
-            Surfaces::Each(each) => each[index(voxel)],
+            Surfaces::Each { grips, squishes } => {
+                let place = index(voxel);
+                Surface {
+                    friction: grips[place].friction,
+                    restitution: grips[place].restitution,
+                    squish: squishes
+                        .as_ref()
+                        .map_or(Squish::NONE, |squishes| squishes[place]),
+                }
+            }
         }
     }
 }
@@ -487,5 +525,86 @@ impl PhysicsHooks for ContactHooks<'_> {
             *patch.friction = friction;
         }
         *patch.user_data = tally.restitution();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A brick that is one voxel of each of these surfaces, in a row from its corner, and ordinary elsewhere.
+    struct Row(Vec<Surface>);
+
+    impl CollisionSource for Row {
+        fn collision_at(&mut self, voxel: VoxelCoordinate) -> Collision {
+            if voxel.y() == 0 && voxel.z() == 0 {
+                Collision::Full
+            } else {
+                Collision::Empty
+            }
+        }
+
+        fn has_surfaces(&self) -> bool {
+            true
+        }
+
+        fn surface_at(&mut self, voxel: VoxelCoordinate) -> Surface {
+            usize::try_from(voxel.x())
+                .ok()
+                .and_then(|x| self.0.get(x))
+                .copied()
+                .unwrap_or(Surface::ORDINARY)
+        }
+    }
+
+    const SOFT: Squish = Squish {
+        depth: 500,
+        sag: 130,
+        damping: 500,
+        tilt_damping: 50,
+    };
+
+    fn read(row: &[Surface]) -> BrickSurfaces {
+        BrickSurfaces::read(&mut Row(row.to_vec()), BrickCoordinate::ORIGIN).expect("it has some")
+    }
+
+    #[test]
+    fn each_voxel_of_a_brick_keeps_how_it_grips_bounces_and_gives_way() {
+        let row = [
+            Surface {
+                friction: 100,
+                ..Surface::ORDINARY
+            },
+            Surface {
+                squish: SOFT,
+                ..Surface::ORDINARY
+            },
+            Surface::ORDINARY,
+            Surface {
+                restitution: 700,
+                friction: 900,
+                squish: Squish { depth: 200, ..SOFT },
+            },
+        ];
+        let brick = read(&row);
+        for (x, surface) in row.iter().enumerate() {
+            assert_eq!(brick.at(VoxelCoordinate::new(x as i128, 0, 0)), *surface);
+        }
+        assert_eq!(brick.at(VoxelCoordinate::new(9, 9, 9)), Surface::ORDINARY);
+        assert!(brick.squishy && brick.bouncy);
+    }
+
+    #[test]
+    fn a_brick_with_no_voxel_that_gives_way_keeps_nothing_about_giving_way() {
+        let gritty = Surface {
+            friction: 900,
+            ..Surface::ORDINARY
+        };
+        let brick = read(&[gritty]);
+        assert!(!brick.squishy);
+        assert!(matches!(
+            brick.surfaces,
+            Surfaces::Each { squishes: None, .. }
+        ));
     }
 }

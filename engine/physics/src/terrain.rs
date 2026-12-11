@@ -40,14 +40,49 @@ pub struct Surface {
     pub friction: u16,
     /// The restitution, in thousandths, which is the part of the speed of a hit that a body leaves with: 0, the ordinary, is none; 1,000 is all, and more is taken as 1,000.
     pub restitution: u16,
+    /// How the voxel gives way to what presses on it.
+    pub squish: Squish,
 }
 
 impl Surface {
-    /// No surface of its own: the voxel rubs as the collider it is in does, and does not bounce.
+    /// No surface of its own: the voxel rubs as the collider it is in does, does not bounce and does not give way.
     pub const ORDINARY: Self = Self {
         friction: 600,
         restitution: 0,
+        squish: Squish::NONE,
     };
+}
+
+/// How a voxel gives way to what presses on it: a spring, as deep as [`depth`](Self::depth), with the voxel's own hardness at the bottom of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Squish {
+    /// How far it can be pushed in before it is solid, in thousandths of a voxel, and more than [`Squish::DEEPEST`] is taken as that. 0 is a voxel that does not give way.
+    pub depth: u16,
+    /// How far one face sinks under [`Squish::STANDARD_LOAD`], in thousandths of a voxel: smaller is firmer, and 0 is taken as 1. Twice the load sinks twice as far.
+    pub sag: u16,
+    /// How fast a bounce on it dies, in thousandths of critical damping: at 80 a thing wobbles for seconds, at 1,500 not at all.
+    pub damping: u16,
+    /// The same for rocking; 0 is the same as [`damping`](Self::damping).
+    pub tilt_damping: u16,
+}
+
+impl Squish {
+    /// A voxel that does not give way.
+    pub const NONE: Self = Self {
+        depth: 0,
+        sag: 0,
+        damping: 0,
+        tilt_damping: 0,
+    };
+    /// The deepest a voxel gives way, in thousandths of a voxel.
+    pub const DEEPEST: u16 = 500;
+    /// The load that [`sag`](Self::sag) is measured under, in newtons (voxel masses of a kilogram times voxels a second a second): a voxel of water at 10.
+    pub const STANDARD_LOAD: Real = 10_000.0;
+
+    /// Whether the voxel gives way at all.
+    pub fn gives_way(&self) -> bool {
+        self.depth > 0
+    }
 }
 
 impl Default for Surface {
