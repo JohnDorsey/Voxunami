@@ -16,7 +16,7 @@ every such name and every `docs/...` path in the code and the documents is a rea
 
 - `design-decisions.md`: the rules that hold for every game and the shape of the project, in standing form (what, who, where to read
   more). Read before architectural work. It points to one document per area in `decisions/` (`world-and-sky.md`,
-  `players-and-ships.md`, `joints-and-cars.md`, `plugins-and-clients.md`, `packs-and-content.md`), each about 10 to 17 KB: read the one for the area you touch.
+  `players-and-ships.md`, `joints-and-cars.md`, `plugins-and-clients.md`, `packs-and-content.md`, `scale-charter.md`), each about 10 to 17 KB: read the one for the area you touch.
   The story of each decision (the phase, the numbers, what was found) is in `history/decision-diary.md`. A number that is also in the
   code belongs in the code and its tests, with a pointer.
 - `plan.md`: the build plan, what is proposed, what is open.

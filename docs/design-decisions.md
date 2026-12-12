@@ -18,6 +18,7 @@ a choice Claude made that the owner has not looked at.
 - Joints between the cars of a ship (words, the dev ball joint, physics, the commands `/joint lock|unlock|decouple`; built in steps, what is not is in the file): `decisions/joints-and-cars.md`.
 - Plugins, messages, the client and the user interface: `decisions/plugins-and-clients.md`.
 - Data packs and the content package: `decisions/packs-and-content.md`.
+- How the game stays able to grow without limit (scale rules, the scorecard, what the first release is for; proposed): `decisions/scale-charter.md`.
 
 ## Games (one monorepo, one shared launcher)
 The engine is **Voxunami**.
