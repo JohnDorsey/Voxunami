@@ -1009,10 +1009,11 @@ impl Scene {
         Self::reporting_in(content, world)
     }
 
-    /// The same, in the world a new game starts in (space with the planet, and the overworld second).
+    /// The same, in the world a new game starts in (space with the planet, and the overworld second), without the bodies of the level of the solar system (see
+    /// [`CaveContent::new_world_without_the_solar_system`]).
     pub fn reporting_in_a_new_world() -> (Self, impl Fn() -> grid_bodies::BodiesReport) {
         let content = CaveContent::new();
-        let world = content.new_world(SEED);
+        let world = content.new_world_without_the_solar_system(SEED);
         Self::reporting_in(content, world)
     }
 
@@ -1053,8 +1054,17 @@ impl Scene {
             .map(|report| report().ships_being_made)
     }
 
-    /// A scene in the world a new game starts in: space with the planet in it, and the overworld second.
+    /// A scene in the world a new game starts in: space with the planet in it, and the overworld second, **without the bodies of the level of the solar system**, so that the first ship a
+    /// test makes is the next after the home planet, as it was before there was one ([`CaveContent::new_world_without_the_solar_system`]). The tests of the solar system are in
+    /// [`Scene::in_the_world_of_the_game`].
     pub fn in_a_new_world() -> Self {
+        let content = CaveContent::new();
+        let world = content.new_world_without_the_solar_system(SEED);
+        Self::in_world(content, world, |files| Box::new(files))
+    }
+
+    /// A scene in the world a new game starts in, as the game makes it: the home planet is the first ship, and the bodies of the level of the solar system are the last ten.
+    pub fn in_the_world_of_the_game() -> Self {
         let content = CaveContent::new();
         let world = content.new_world(SEED);
         Self::in_world(content, world, |files| Box::new(files))

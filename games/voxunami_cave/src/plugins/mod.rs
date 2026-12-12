@@ -26,7 +26,7 @@ use player_presence::PlayersPlugin;
 use plugin_host::Plugin;
 use voxel_space::{BrickCoordinate, WorldPosition};
 
-use crate::content::{CaveContent, mini_cosmos_id};
+use crate::content::{CaveContent, cosmos_id, mini_cosmos_id};
 use crate::game::Cave;
 
 pub use block_editing::{BlockBroken, BlockEditRequested, BlockEditingPlugin, BlockPlaced};
@@ -179,7 +179,10 @@ fn coarse_nodes(
         brightness_of: std::sync::Arc::new(|light| light.min(255) as u8),
     });
     config.view_distance = planets.maximum_distance.max(space.maximum_distance);
-    config.levels = Some(std::collections::BTreeSet::from([mini_cosmos_id()]));
+    config.levels = Some(std::collections::BTreeSet::from([
+        mini_cosmos_id(),
+        cosmos_id(),
+    ]));
     CoarseServerPlugin::new(config)
 }
 

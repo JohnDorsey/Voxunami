@@ -73,6 +73,9 @@ pub struct PackageSpec {
     pub body_support: BodySupport,
     /// The bodies a new world has before any pack adds its own: the name of each and the text of its file (as a pack's `bodies/` folder holds them).
     pub builtin_bodies: Vec<(NamespacedId, &'static str)>,
+    /// The bodies a new world has that are made **after** the packs' (the game's own, as the others, and the packs may not replace them): so that the ships of the bodies of a pack have the
+    /// numbers they had before the game had these, and what a game adds to a world does not move them. (The solar system of Cave's level `cosmos`.)
+    pub late_builtin_bodies: Vec<(NamespacedId, &'static str)>,
     /// The pictures of the game's own blocks (the files of their plugins), which packs may replace by file name.
     pub textures: Vec<GameTexture>,
     /// How hard gravity pulls between bodies (the game's gravity constant, `GravitySettings::pull_strength`): what a body that is told how hard it pulls at its
@@ -105,8 +108,10 @@ impl fmt::Debug for PackageSpec {
 pub struct ContentPackage {
     blocks: Registry<BlockDefinition>,
     spec: PackageSpec,
-    /// The bodies a new world has: the game's own, then the packs', in the order they are made.
+    /// The bodies a new world has: the game's own, then the packs', then the game's late ones (`PackageSpec::late_builtin_bodies`), in the order they are made.
     bodies: Vec<(NamespacedId, Body)>,
+    /// The game's own bodies that come last, which are in `bodies` too.
+    late_bodies: Vec<(NamespacedId, Body)>,
     /// The pictures the blocks use, settled: which tiles there are and where, with the blocks told their places.
     textures: Textures,
     /// The screens and looks, the game's own with what the packs did to them.
@@ -164,28 +169,30 @@ impl ContentPackage {
     pub fn new(blocks: Registry<BlockDefinition>, spec: PackageSpec) -> Self {
         let (blocks, textures) = settle_pictures(blocks, &spec.textures);
         let interface = spec.interface.files.clone();
-        let bodies: Vec<(NamespacedId, Body)> = spec
-            .builtin_bodies
-            .iter()
-            .map(|(identifier, text)| {
-                let file = format!(
-                    "{}/bodies/{}.json",
-                    identifier.namespace(),
-                    identifier.name()
-                );
-                let (_, body) = read_body(
-                    &file,
-                    identifier.namespace(),
-                    identifier.name(),
-                    text,
-                    &spec.body_support.context(),
-                )
-                .unwrap_or_else(|errors| {
-                    panic!("the game's own body {identifier} is wrong:\n{errors}")
-                });
-                (identifier.clone(), body)
-            })
-            .collect();
+        let read_own = |own: &[(NamespacedId, &'static str)]| -> Vec<(NamespacedId, Body)> {
+            own.iter()
+                .map(|(identifier, text)| {
+                    let file = format!(
+                        "{}/bodies/{}.json",
+                        identifier.namespace(),
+                        identifier.name()
+                    );
+                    let (_, body) = read_body(
+                        &file,
+                        identifier.namespace(),
+                        identifier.name(),
+                        text,
+                        &spec.body_support.context(),
+                    )
+                    .unwrap_or_else(|errors| {
+                        panic!("the game's own body {identifier} is wrong:\n{errors}")
+                    });
+                    (identifier.clone(), body)
+                })
+                .collect()
+        };
+        let bodies = read_own(&spec.builtin_bodies);
+        let late_bodies = read_own(&spec.late_builtin_bodies);
         let base = Base {
             blocks: blocks
                 .iter()
@@ -198,7 +205,11 @@ impl ContentPackage {
         Self {
             blocks,
             spec,
-            bodies,
+            bodies: bodies
+                .into_iter()
+                .chain(late_bodies.iter().cloned())
+                .collect(),
+            late_bodies,
             textures,
             interface,
             base,
@@ -257,12 +268,23 @@ impl ContentPackage {
     /// order of the package: the game's own, then those of the packs. A body that is told how hard it pulls at its surface weighs what that takes at the game's
     /// pull strength: `g * r * r / pull_strength`, with `r` the radius its family reads. Nothing is made if any of them cannot be: the message names the body.
     pub fn add_bodies(&self, world: &mut WorldData) -> Result<(), String> {
-        self.make_bodies(world, &mut Vec::new())
+        self.make_bodies(world, &mut Vec::new(), true)
+    }
+
+    /// As [`Self::add_bodies`], without the game's late bodies (`PackageSpec::late_builtin_bodies`): the world a test of ships starts in, whose first ship that the test makes is the next
+    /// after the bodies of the packs, as it was before the game had any.
+    pub fn add_bodies_without_the_late_ones(&self, world: &mut WorldData) -> Result<(), String> {
+        self.make_bodies(world, &mut Vec::new(), false)
     }
 
     /// As [`Self::add_bodies`], and what it found that is wrong but does not stop a body from being made goes in `told`, one line each (a period of an orbit that is not the one
     /// the mass of what it goes round gives).
-    fn make_bodies(&self, world: &mut WorldData, told: &mut Vec<String>) -> Result<(), String> {
+    fn make_bodies(
+        &self,
+        world: &mut WorldData,
+        told: &mut Vec<String>,
+        with_the_late_ones: bool,
+    ) -> Result<(), String> {
         let pull_strength = self.spec.pull_strength;
         if !(pull_strength > 0.0 && pull_strength.is_finite()) {
             return Err(format!(
@@ -281,7 +303,13 @@ impl ContentPackage {
         let mut ready: Vec<Ready> = Vec::new();
         // What each body weighs, for the period of an orbit round it.
         let mut masses: BTreeMap<NamespacedId, f64> = BTreeMap::new();
-        for (identifier, body) in &self.bodies {
+        let late = self.late_bodies.len();
+        let wanted = if with_the_late_ones {
+            &self.bodies[..]
+        } else {
+            &self.bodies[..self.bodies.len() - late]
+        };
+        for (identifier, body) in parents_first(wanted, if with_the_late_ones { late } else { 0 }) {
             let trouble = |why: String| format!("{identifier}: {why}");
             let level = world
                 .level_index(&body.level)
@@ -451,7 +479,7 @@ impl ContentPackage {
             .map(|level| (level.clone(), self.spec.default_generator.clone()))
             .collect();
         let mut told = Vec::new();
-        self.make_bodies(&mut self.new_world_of(0, &levels), &mut told)?;
+        self.make_bodies(&mut self.new_world_of(0, &levels), &mut told, true)?;
         Ok(told)
     }
 
@@ -632,8 +660,13 @@ impl ContentPackage {
             spec: self.spec.clone(),
             bodies: base_bodies
                 .into_iter()
+                .filter(|(identifier, _)| {
+                    !self.late_bodies.iter().any(|(late, _)| late == identifier)
+                })
                 .chain(loaded.bodies.iter().cloned())
+                .chain(self.late_bodies.iter().cloned())
                 .collect(),
+            late_bodies: self.late_bodies.clone(),
             textures: loaded.textures,
             interface: loaded.interface,
             base: self.base.clone(),
@@ -812,6 +845,62 @@ impl GameContent for ContentPackage {
     }
 }
 
+/// The bodies in the order they are made: that of the files (the packs, and their files' names) except that a body that goes round another body is made after it, because a ship
+/// is made with the number of what it goes round already given. So a file may be named for what it is and not for where it sorts (`mars` for a planet and `moon` for a moon of the Earth,
+/// which come in the wrong order by name). The last `late` bodies are the game's late ones (`PackageSpec::late_builtin_bodies`) and are made after the others as far as they can be: a body
+/// of a pack that waits for one of them (that goes round the Earth of the solar system) is made after it, and the rest are not moved. A body that goes round one that is not among the bodies,
+/// or that is in a ring of bodies that go round each other, is left where its file puts it, and is refused by the check that what it goes round was made before it, which says which.
+fn parents_first(bodies: &[(NamespacedId, Body)], late: usize) -> Vec<&(NamespacedId, Body)> {
+    fn centre_of(body: &Body) -> Option<&NamespacedId> {
+        match body.rail.as_ref().and_then(|rail| rail.orbit.as_ref()) {
+            Some(OrbitData {
+                around: Around::Body(centre),
+                ..
+            }) => Some(centre),
+            _ => None,
+        }
+    }
+    /// One look over the bodies that wait, in order: what can be made now is, and what cannot waits on.
+    fn one_pass<'a>(
+        waiting: Vec<&'a (NamespacedId, Body)>,
+        made: &mut Vec<&'a (NamespacedId, Body)>,
+        all: &[(NamespacedId, Body)],
+    ) -> Vec<&'a (NamespacedId, Body)> {
+        let mut later = Vec::new();
+        for entry in waiting {
+            let ready = centre_of(&entry.1).is_none_or(|centre| {
+                made.iter().any(|(name, _)| name == centre)
+                    || !all.iter().any(|(name, _)| name == centre)
+            });
+            if ready {
+                made.push(entry);
+            } else {
+                later.push(entry);
+            }
+        }
+        later
+    }
+    let (first, last) = bodies.split_at(bodies.len() - late.min(bodies.len()));
+    let mut made: Vec<&(NamespacedId, Body)> = Vec::new();
+    let mut waiting_first: Vec<&(NamespacedId, Body)> = first.iter().collect();
+    let mut waiting_last: Vec<&(NamespacedId, Body)> = last.iter().collect();
+    loop {
+        let before = made.len();
+        waiting_first = one_pass(waiting_first, &mut made, bodies);
+        if made.len() > before {
+            continue;
+        }
+        waiting_last = one_pass(waiting_last, &mut made, bodies);
+        if made.len() == before {
+            break;
+        }
+    }
+    // (A ring, or what goes round a body that waits for a ring: the rest stay as they are, and the load says which cannot be made.)
+    made.append(&mut waiting_first);
+    made.append(&mut waiting_last);
+    made
+}
+
 #[cfg(test)]
 mod tests {
     use voxel_grid::Brick;
@@ -883,6 +972,7 @@ mod tests {
                     levels: vec![id("test_game:main")],
                 },
                 builtin_bodies: vec![(id("test_game:boulder"), BOULDER)],
+                late_builtin_bodies: Vec::new(),
                 pull_strength: 2.0e-10,
                 default_generator: id("test_game:empty_v1"),
                 assignment_cube_level: 3,
@@ -1901,20 +1991,6 @@ mod tests {
                 "itself",
                 vec![("moon", orbit_around("my_pack:moon"))],
                 "my_pack:moon: it goes round my_pack:moon, which is no body made before it",
-            ),
-            (
-                "a body that comes after it (bodies are made in the order of their files' names)",
-                vec![
-                    ("amoon", orbit_around("my_pack:planet")),
-                    (
-                        "planet",
-                        body_with(
-                            "",
-                            r#"{ "orbit": { "around": [0, 0, 0], "radius": 100, "period": 60 } }"#,
-                        ),
-                    ),
-                ],
-                "my_pack:amoon: it goes round my_pack:planet, which is no body made before it",
             ),
         ] {
             let mut content = package();

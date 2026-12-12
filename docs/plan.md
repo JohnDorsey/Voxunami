@@ -74,6 +74,7 @@ Phase 1 is the walking skeleton. Each step ends with passing tests, clippy, rust
 The physics spike is done (`docs/history/physics-spike.md`); the adapter for rigid structures belongs with the structures work.
 
 ## Proposed
+- The level Cosmos, the real solar system at its real size for rockets, orbits and the map (owner, 2026-12-11): built (the Sun, eight planets and the Moon, real masses, orbits, spins and heights, arrival on the Earth; four engine limits that were set for a 64 km planet raised): `specs/cosmos-spec.md`. **Before** the home planet is changed (the next thing the owner wants: a weight that is not the mass, `lift-off-and-antigravity-options.md`: the owner said yes to a ratio below nothing and to rare buoyant materials, and not to worry about fuel yet).
 - Squishy blocks, from sponge to waterbed (2026-12-10): phases 1 to 5 are built (springs, sleep and edge cases, breaking, memory foam, firming, crumple, and 1 generated material in 20 squishy): `specs/squishy-blocks-spec.md`.
 - Order of features, to let real uses shape the engine and the plugin API before either is frozen (proposed 2026-10-16;
   the guide is: do first what is expensive to change later, what is most uncertain, and what gives a second user to a

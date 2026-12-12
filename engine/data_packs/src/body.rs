@@ -38,8 +38,9 @@ pub const POSITION_LIMIT: f64 = 1.0e15;
 /// The smallest `ratio` (1 - eccentricity) of an orbit, 2^-64: the rail keeps the ratio in 126 bits, and a number of this size or more is kept exactly
 /// (`world_storage::rail::SMALLEST_RATIO` is the same number; a test of the game shell, which knows both crates, keeps them one).
 pub const SMALLEST_ORBIT_RATIO: f64 = 1.0 / ((1u128 << 64) as f64);
-/// The most bricks either way of its centre that the ground of a body may reach.
-pub const GREATEST_EXTENT_BRICKS: i64 = 1_000_000;
+/// The most bricks either way of its centre that the ground of a body may reach: 100 million, 3.2 billion voxels, three times the greatest radius of a planet (a billion; the Sun's is 700 million, 22
+/// million bricks, and it was a million bricks, 32 million voxels, which no planet of the real sizes fits in).
+pub const GREATEST_EXTENT_BRICKS: i64 = 100_000_000;
 /// The most a body may weigh, in kilograms: a bound on what content can ask for (some 170 million suns), far inside what an `f64` ship mass and a rail's period can hold.
 pub const GREATEST_MASS: f64 = f32::MAX as f64;
 

@@ -623,9 +623,7 @@ impl ServerWorld {
         let ground_reach = ground
             .terrain
             .map_or(0.0, |terrain| terrain_reach(terrain.extent));
-        let carried = self
-            .influence_radius(planet)
-            .map_or(0.0, |radius| radius * INFLUENCE_LEAVING);
+        let carried = self.influence_radius(planet).map_or(0.0, kept_out_to);
         (ground_reach + NEAR_MARGIN).max(carried)
     }
 
@@ -735,12 +733,16 @@ impl ServerWorld {
                 return Some(sphere.id);
             }
         }
-        let limit = if factor > 1.0 { INFLUENCE_LEAVING } else { 1.0 };
         carriers
             .iter()
             .filter(|carrier| carrier.level == ship.level)
             .find(|carrier| {
-                size(carrier.position.displacement_to(place).in_voxels()) <= carrier.radius * limit
+                let limit = if factor > 1.0 {
+                    kept_out_to(carrier.radius)
+                } else {
+                    carrier.radius
+                };
+                size(carrier.position.displacement_to(place).in_voxels()) <= limit
             })
             .map(|carrier| carrier.id)
     }

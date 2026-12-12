@@ -1316,9 +1316,16 @@ fn a_planet_on_a_rail_carries_what_is_within_one_and_a_half_times_the_reach_of_i
     // A hundred bricks either way is 3,200 voxels, and one and a half times that 4,800.
     let planet = planet_on(&mut world, 100, 1.0e20, Some(rail.clone()));
     assert_eq!(world.influence_radius(planet), Some(4_800.0));
-    // Enormous ground is cut to what the numbers of the bodies are exact in (131 km, a little less).
+    // Enormous ground is cut to 120,000 voxels past the ground (it was 120,000 from the middle, which for ground of more than 80 kilometres was inside it, and a planet the size of the
+    // Earth carried nothing that stood on it or went up from it): 100,000 bricks are 3.2 million voxels.
     let vast = planet_on(&mut world, 100_000, 1.0e20, Some(rail.clone()));
-    assert_eq!(world.influence_radius(vast), Some(120_000.0));
+    assert_eq!(world.influence_radius(vast), Some(3_200_000.0 + 120_000.0));
+    // A planet whose ground reaches 80 kilometres or less (2,500 bricks) has the sphere it had: one and a half times its reach. A little more (2,600 bricks, 83,200 voxels) has one and a half
+    // times its reach too, 124,800, where it had 120,000 cut from the middle.
+    let large = planet_on(&mut world, 2_500, 1.0e20, Some(rail.clone()));
+    assert_eq!(world.influence_radius(large), Some(120_000.0));
+    let larger = planet_on(&mut world, 2_600, 1.0e20, Some(rail.clone()));
+    assert_eq!(world.influence_radius(larger), Some(124_800.0));
     // Not a planet that stands still, not a ship on a rail with no ground, not a ship.
     let still = planet_on(&mut world, 100, 1.0e20, None);
     assert_eq!(world.influence_radius(still), None);
@@ -1369,6 +1376,38 @@ fn the_planet_that_carries_a_place_is_the_one_with_the_smallest_sphere_round_it_
     // Another level has none of these planets.
     assert_eq!(
         world.planet_carrying(LevelIndex::new(9), near_the_moon, None),
+        None
+    );
+}
+
+#[test]
+fn a_planet_with_ground_larger_than_the_most_it_carries_carries_what_is_within_that_of_its_ground_and_keeps_it_a_quarter_of_that_farther()
+ {
+    let (mut world, _) = world_with_a_walker();
+    // The ground reaches 100,000 bricks, 3,200,000 voxels from the middle; the sphere is 120,000 past it and what is carried is kept 30,000 farther (a quarter of the most), and not a quarter
+    // of the whole radius.
+    let planet = planet_on(
+        &mut world,
+        100_000,
+        1.0e20,
+        Some(orbit_about(Centre::Point([0.0; 3]), 1.0e9, 1.0e7)),
+    );
+    world.apply_rails(20);
+    let main = LevelIndex::MAIN;
+    let at = |height: f64| voxels_from(&world, planet, [0.0, 3_200_000.0 + height, 0.0]);
+    assert_eq!(world.planet_carrying(main, at(100.0), None), Some(planet));
+    assert_eq!(
+        world.planet_carrying(main, at(119_000.0), None),
+        Some(planet)
+    );
+    // Just past the sphere: not carried, unless it was; and not more than 30,000 farther.
+    assert_eq!(world.planet_carrying(main, at(125_000.0), None), None);
+    assert_eq!(
+        world.planet_carrying(main, at(125_000.0), Some(planet)),
+        Some(planet)
+    );
+    assert_eq!(
+        world.planet_carrying(main, at(151_000.0), Some(planet)),
         None
     );
 }

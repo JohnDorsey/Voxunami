@@ -5,7 +5,6 @@
 mod common;
 
 use common::{SEED, Scene, player_pose, ship_id, tick_and_follow};
-use game_shell::GameContent;
 use terrain::TerrainGenerator;
 use voxel_space::{
     BrickBox, BrickCoordinate, GridId, GridPose, LevelIndex, Orientation, WorldPosition,
@@ -55,7 +54,7 @@ fn moon() -> GridId {
 
 /// A new world of Cave's with the moon in it, made as data.
 fn world_with_a_moon(content: &CaveContent) -> WorldData {
-    let mut world = content.new_world(SEED);
+    let mut world = content.new_world_without_the_solar_system(SEED);
     let generator = content
         .add_generator_recipe(&mut world, moon_recipe())
         .expect("the planet family is Cave's");

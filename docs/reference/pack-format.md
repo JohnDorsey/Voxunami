@@ -195,7 +195,7 @@ in this same format (`games/voxunami_cave/data/bodies/planet.json`).
   the planet the world's own) and `radius` (voxels, from the centre to the surface where the hills add nothing) are required; `hill_height` (voxels, the height
   of the largest hills), `largest_hill_wavelength_log2` (the largest hills are 2 to this power voxels across; 10), `hill_octave_count` (how many sizes of hill,
   each half the one before; 0), `cave_wavelength_log2` (5) and `cave_half_thickness` (0 for no caves) make a smooth ball if left out.
-- **`extent_bricks`**: how many bricks (32 voxels) either way of its centre its ground reaches. Ground beyond is not made, so this wants to be the radius and the
+- **`extent_bricks`**: how many bricks (32 voxels) either way of its centre its ground reaches, from 1 to 100,000,000 (the Sun's is 21.7 million). Ground beyond is not made, so this wants to be the radius and the
   height of the hills, with a brick or two to spare.
 - **`surface_gravity`** (metres a second a second) **or `mass`** (kilograms): one of them. A planet given its pull weighs what that takes at its radius with the
   game's gravity. (In Cave a body pulls at all only if it weighs at least 10^19 kilograms, which is a pull of ten at a radius of some eight kilometres.)
@@ -214,7 +214,7 @@ second in Cave; it is saved with the world, so a restart goes on from where it w
   how far it has turned at time 0, in degrees (0).
 - **`orbit`**: it goes round `around` on a circle of `radius` voxels (at most 10^15), once in `period` seconds (negative the other way), counter-clockwise looking down `normal`
   (up if left out), from `phase` degrees at time 0 (0). The circle starts toward the +x axis taken into its plane. With `eccentricity` or `ratio` it is an ellipse (below). `around` is a point of the level (`[x, y, z]`) or another body
-  (`"my_pack:star"`), which must be made before this one (bodies are made in the order of the packs and then of their files' names, so name them to sort). A body that goes round
+  (`"my_pack:star"`), which goes round the one it is made after (bodies are made in the order of the packs and then of their files' names, except that a body that goes round another is made after it, so a file may be named as you like; two bodies that go round each other, or a body that goes round one that is not there, are refused). A body that goes round
   has its place from the orbit, and gives no `position`; a body that only spins stays where it was put. A moon goes round a planet that goes round a star.
 - **An ellipse** is an orbit with **`eccentricity`** (from 0, a circle, up to but not including 1) **or `ratio`** (1 - eccentricity, from 2^-64 to 1: for an orbit so long and thin that
   its eccentricity has no digits left to say how near 1 it is; a ratio of 1e-12 is an eccentricity of 0.999999999999; one or the other, not both), and **`periapsis`**, the angle in degrees of
@@ -242,7 +242,7 @@ second in Cave; it is saved with the world, so a restart goes on from where it w
 ```
 
 - A body on a rail is in free fall with what it goes round: what stands on it feels its pull and not the pull of what it goes round.
-- **What a planet on a rail carries.** Everything within one and a half times the reach of its ground (`extent_bricks`; at most 120,000 voxels) of its middle goes with it:
+- **What a planet on a rail carries.** Everything within one and a half times the reach of its ground (`extent_bricks`) of its middle, and no more than 120,000 voxels past the reach of its ground (it was 120,000 from its middle, inside the ground of a body of more than 80 kilometres), goes with it:
   players and items in the air, and ships, free or held. Ships are simulated in a frame that goes with the planet, so they fall to it, rest on it and are carried round by its
   turn however fast it goes, and a ship that leaves goes on in the world at the speed it had. Where spheres overlap (a moon in its planet's) the smallest carries; what is
   carried stays so a quarter farther out than it was taken in. Blocks built in space, which stand still in the world, are not solid to what a planet carries (blocks built on

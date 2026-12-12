@@ -249,7 +249,14 @@ fn the_game_lets_a_planet_pull_and_not_a_ship_that_someone_built_and_space_has_n
     const { assert!(MASS > PULLING_MASS, "the planet pulls") };
     // A ship of a thousand tonnes does not pull, nor does one of a hundred thousand.
     const { assert!(1.0e11 < PULLING_MASS) };
-    assert_eq!(Cave::level_gravity(), vec![(mini_cosmos_id(), [0.0; 3])]);
+    // (Space has none in either level of it: the first, and the level of the solar system.)
+    assert_eq!(
+        Cave::level_gravity(),
+        vec![
+            (mini_cosmos_id(), [0.0; 3]),
+            (voxunami_cave::content::cosmos_id(), [0.0; 3])
+        ]
+    );
 }
 
 #[test]

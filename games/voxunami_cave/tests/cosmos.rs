@@ -4,21 +4,22 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 use voxunami_cave::generators::{
-    great_rivers_generator_identifier, rolling_hills_generator_identifier,
+    empty_generator_identifier, great_rivers_generator_identifier,
+    rolling_hills_generator_identifier,
 };
 
 use common::{
     PlayerExt, SEED, Scene, bricks_prefetched, make_ship, player_pose, pose_at, say, ship_id,
     tick_and_follow, tick_until, top_of_the_column,
 };
-use game_shell::{GameContent, GameDefinition};
+use game_shell::GameDefinition;
 use server::GridView;
 use voxel_space::{
     BrickCoordinate, GridId, GridPose, LevelIndex, Orientation, VoxelCoordinate, WorldPosition,
 };
 use voxunami_cave::Cave;
 use voxunami_cave::aboard::in_voxels;
-use voxunami_cave::content::{CaveContent, mini_cosmos_id, overworld_id};
+use voxunami_cave::content::{CaveContent, cosmos_id, mini_cosmos_id, overworld_id};
 use voxunami_cave::game::{break_block, place_block};
 use voxunami_cave::generators::PlanetSettings;
 use voxunami_cave::landing::{on_a_planet, spawn_in};
@@ -41,7 +42,8 @@ fn levels_of(world: &world_storage::WorldData) -> Vec<(String, String)> {
 #[test]
 fn a_new_world_is_space_first_and_the_overworld_second_with_a_planet_in_space() {
     let content = CaveContent::new();
-    let world = content.new_world(SEED);
+    // (Without the bodies of the third level, the solar system, which `tests/cosmos_level.rs` has: this is about the first two, and what a test makes after them.)
+    let world = content.new_world_without_the_solar_system(SEED);
     assert_eq!(
         levels_of(&world),
         [
@@ -52,6 +54,10 @@ fn a_new_world_is_space_first_and_the_overworld_second_with_a_planet_in_space() 
             (
                 overworld_id().to_string(),
                 rolling_hills_generator_identifier().to_string()
+            ),
+            (
+                cosmos_id().to_string(),
+                empty_generator_identifier().to_string()
             ),
         ]
     );

@@ -511,7 +511,7 @@ fn a_ship_that_goes_far_from_the_ships_it_was_with_in_the_sphere_of_a_planet_is_
     content
         .apply_packs(&wanderer_pack(&orbit_of_the_home_planet(None), 1_500, 0.5))
         .unwrap();
-    let world = content.new_world(SEED);
+    let world = content.new_world_without_the_solar_system(SEED);
     let (mut scene, report) = Scene::reporting_in(content, world);
     scene.ticks(1);
     let stays = raft_over(&mut scene, [0.0, 10_100.0, 0.0], true, [0.0; 3]);

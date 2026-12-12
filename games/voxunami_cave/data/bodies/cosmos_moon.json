@@ -1,0 +1,39 @@
+{
+  "level": "voxunami_cave:cosmos",
+  "terrain": {
+    "family": "voxunami_cave:planet_v2",
+    "parameters": {
+      "seed": 104,
+      "radius": 1738231.5,
+      "hill_height": 6640.333,
+      "largest_hill_wavelength_log2": 20,
+      "hill_octave_count": 10,
+      "cave_wavelength_log2": 5,
+      "cave_half_thickness": 0
+    }
+  },
+  "extent_bricks": 54654,
+  "mass": 7.346119446295e+22,
+  "rail": {
+    "spin": {
+      "axis": [
+        -3.5437513e-05,
+        0.99999992891,
+        0.000375399476
+      ],
+      "period": 2360591.572111
+    },
+    "orbit": {
+      "around": "voxunami_cave:cosmos_earth",
+      "normal": [
+        0.07341876466,
+        0.995970940796,
+        -0.051493398461
+      ],
+      "radius": 384400000.0,
+      "ratio": 0.9451,
+      "periapsis": 83.462018057,
+      "phase": 134.9634
+    }
+  }
+}

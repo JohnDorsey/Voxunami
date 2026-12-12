@@ -6,7 +6,6 @@ mod common;
 use std::path::PathBuf;
 
 use common::{SEED, Scene, length, minus, raft_over, ship_id, ship_voxels};
-use game_shell::GameContent;
 use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
 
@@ -29,7 +28,7 @@ fn content() -> CaveContent {
 
 fn scene() -> Scene {
     let content = content();
-    let world = content.new_world(SEED);
+    let world = content.new_world_without_the_solar_system(SEED);
     Scene::in_this_world(content, world)
 }
 

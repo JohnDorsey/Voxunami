@@ -21,7 +21,8 @@ use world_storage::{GeneratorRecipe, LoadContext, MaterialGenerator, RecipeError
 use world_view::ViewChannels;
 
 use crate::generators::{
-    self, great_rivers_generator_identifier, rolling_hills_generator_identifier,
+    self, empty_generator_identifier, great_rivers_generator_identifier,
+    rolling_hills_generator_identifier,
 };
 use crate::items::{CREATIVE_ONLY, CREATIVE_ONLY_BY_DEFAULT, PLACEABLE, PLACEABLE_BY_DEFAULT};
 use crate::multiscale_light;
@@ -44,6 +45,14 @@ pub fn overworld_id() -> NamespacedId {
 /// The level of space with a planet in it (Phase 39), where players start in a new world. It has no pull of its own: what is there falls toward the planet.
 pub fn mini_cosmos_id() -> NamespacedId {
     "voxunami_cave:mini_cosmos"
+        .parse()
+        .expect("constant identifier is valid")
+}
+
+/// The level of the real solar system (`docs/specs/cosmos-spec.md`): the Sun and the planets at their real sizes, masses, distances and turns, and the Moon, for testing rockets, orbits and
+/// the map. Nothing is in it but them. A new world has it third, after [`mini_cosmos_id`] (where players start, and whose small planet is the owner's to try things on) and the overworld.
+pub fn cosmos_id() -> NamespacedId {
+    "voxunami_cave:cosmos"
         .parse()
         .expect("constant identifier is valid")
 }
@@ -154,6 +163,22 @@ pub fn live_values() -> Vec<data_packs::LiveValue> {
             ]),
         ),
     ]
+}
+
+/// The body of Cave's own data with this file name: its identifier and the text of the file.
+fn body_of_the_pack(name: &str) -> (NamespacedId, &'static str) {
+    (
+        format!("voxunami_cave:{name}")
+            .parse()
+            .expect("a file's name of Cave's pack makes an identifier"),
+        pack()
+            .bodies
+            .iter()
+            .find(|file| file.name == name)
+            .unwrap_or_else(|| panic!("the pack of Cave has the body {name}"))
+            .text
+            .as_str(),
+    )
 }
 
 /// Cave's pack, read once from [`PACK_ARCHIVE`].
@@ -370,6 +395,29 @@ impl Default for CaveContent {
 }
 
 impl CaveContent {
+    /// The levels of a new world, with no bodies in them.
+    fn new_world_of_levels(&self, seed: u64) -> WorldData {
+        self.package.new_world_of(
+            seed,
+            &[
+                (mini_cosmos_id(), great_rivers_generator_identifier()),
+                (overworld_id(), rolling_hills_generator_identifier()),
+                (cosmos_id(), empty_generator_identifier()),
+            ],
+        )
+    }
+
+    /// A new world as [`GameContent::new_world`] makes it, but with no bodies in the level of the solar system: the home planet, the bodies of the packs, and nothing after them. It is the
+    /// world the tests of ships start in, in which the first ship a test makes is the next after those of the packs, as it was before there was a solar system (the world of the game has
+    /// ten ships more, made last, so that nothing is moved: `PackageSpec::late_builtin_bodies`); the tests of the level itself use the world of the game.
+    pub fn new_world_without_the_solar_system(&self, seed: u64) -> WorldData {
+        let mut world = self.new_world_of_levels(seed);
+        self.package
+            .add_bodies_without_the_late_ones(&mut world)
+            .unwrap_or_else(|why| panic!("the bodies of a new world cannot be made: {why}"));
+        world
+    }
+
     /// A new world with the overworld alone in it, which is the world Cave began with (rolling hills everywhere, nothing edited): the world the tests of the
     /// overworld start in. A new game starts in [`GameContent::new_world`].
     pub fn new_overworld_world(&self, seed: u64) -> WorldData {
@@ -452,20 +500,17 @@ impl CaveContent {
             // The planet of a new world is a body of the game's own data (`data/bodies/planet.json`); packs may add more.
             body_support: BodySupport {
                 families: generators::family_data(),
-                levels: vec![mini_cosmos_id(), overworld_id()],
+                levels: vec![mini_cosmos_id(), overworld_id(), cosmos_id()],
             },
-            builtin_bodies: vec![(
-                "voxunami_cave:planet"
-                    .parse()
-                    .expect("a constant identifier is valid"),
-                pack()
-                    .bodies
-                    .iter()
-                    .find(|file| file.name == "planet")
-                    .expect("the pack of Cave has the planet")
-                    .text
-                    .as_str(),
-            )],
+            // The home planet first (it is the first ship of every world), the bodies of the packs after it, and the bodies of the solar system of the level `cosmos` last, so that the ships of a
+            // pack's bodies are numbered as they were before there was a solar system (and what goes round what makes the order among them: `docs/specs/rails-and-recipes-spec.md`).
+            builtin_bodies: vec![body_of_the_pack("planet")],
+            late_builtin_bodies: pack()
+                .bodies
+                .iter()
+                .filter(|file| file.name != "planet")
+                .map(|file| body_of_the_pack(&file.name))
+                .collect(),
             pull_strength: crate::game::Cave::gravity().pull_strength,
             default_generator: rolling_hills_generator_identifier(),
             assignment_cube_level: ASSIGNMENT_CUBE_LEVEL,
@@ -593,17 +638,12 @@ impl GameContent for CaveContent {
         self.package.body_names()
     }
 
-    /// A new world with this seed: a level of space first, with the planet in it and the great rivers across it, and the overworld (rolling hills everywhere) second. Nothing is edited. A world
-    /// that was saved before there was a planet is loaded as it was: with the overworld as its only level.
+    /// A new world with this seed: a level of space first, with the planet in it and the great rivers across it, the overworld (rolling hills everywhere) second, and third the level of the real solar
+    /// system, empty but for its bodies (its terrain is air). Nothing is edited. A world that was saved before there was a planet is loaded as it was: with the overworld as its only level, and one
+    /// saved before the solar system is loaded without it.
     fn new_world(&self, seed: u64) -> WorldData {
-        let mut world = self.package.new_world_of(
-            seed,
-            &[
-                (mini_cosmos_id(), great_rivers_generator_identifier()),
-                (overworld_id(), rolling_hills_generator_identifier()),
-            ],
-        );
-        // The planet, and the bodies of the packs: the files were checked when the packs were loaded.
+        let mut world = self.new_world_of_levels(seed);
+        // The planet, and the bodies of the packs, and the solar system: the files were checked when the packs were loaded.
         self.package
             .add_bodies(&mut world)
             .unwrap_or_else(|why| panic!("the bodies of a new world cannot be made: {why}"));
@@ -650,7 +690,22 @@ mod tests {
             ]
         );
         let bodies: Vec<&str> = pack.bodies.iter().map(|file| file.name.as_str()).collect();
-        assert_eq!(bodies, ["planet"]);
+        assert_eq!(
+            bodies,
+            [
+                "cosmos_earth",
+                "cosmos_jupiter",
+                "cosmos_mars",
+                "cosmos_mercury",
+                "cosmos_moon",
+                "cosmos_neptune",
+                "cosmos_saturn",
+                "cosmos_sun",
+                "cosmos_uranus",
+                "cosmos_venus",
+                "planet"
+            ]
+        );
         assert!(pack.patches.is_empty() && pack.textures.is_empty());
         // (every screen and file of looks goes into the content by `builtin_interface`, which takes them all)
         let screens: Vec<&str> = pack.screens.iter().map(|file| file.name.as_str()).collect();
@@ -671,6 +726,16 @@ mod tests {
                 "blocks/dev_rubber.json",
                 "blocks/dev_sponge.json",
                 "blocks/dev_waterbed.json",
+                "bodies/cosmos_earth.json",
+                "bodies/cosmos_jupiter.json",
+                "bodies/cosmos_mars.json",
+                "bodies/cosmos_mercury.json",
+                "bodies/cosmos_moon.json",
+                "bodies/cosmos_neptune.json",
+                "bodies/cosmos_saturn.json",
+                "bodies/cosmos_sun.json",
+                "bodies/cosmos_uranus.json",
+                "bodies/cosmos_venus.json",
                 "bodies/planet.json",
                 "pack.json",
                 "screens/hotbar.json",

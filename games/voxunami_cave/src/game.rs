@@ -15,7 +15,7 @@ use crate::client::{
     ClientBlockEditing, ClientFlight, ClientItems, ClientJointBalls, ClientLight, ClientMovement,
     FlightReadout, place_block_request, set_block_request,
 };
-use crate::content::{CaveContent, game_id, mini_cosmos_id, overworld_id};
+use crate::content::{CaveContent, cosmos_id, game_id, mini_cosmos_id, overworld_id};
 use crate::logic::REACH;
 use crate::messages::{MoveRequest, SetBlock, Spawn};
 use crate::multiscale_light::LightScheme;
@@ -120,9 +120,9 @@ impl GameDefinition for Cave {
         }
     }
 
-    /// Space has no pull of its own.
+    /// Space has no pull of its own, in either level of it.
     fn level_gravity() -> Vec<(NamespacedId, [f64; 3])> {
-        vec![(mini_cosmos_id(), [0.0; 3])]
+        vec![(mini_cosmos_id(), [0.0; 3]), (cosmos_id(), [0.0; 3])]
     }
 
     /// A ship that is too far for its bricks is told of all the same when it looks four or five pixels long (a quarter of a degree: 0.005 of a radian is four pixels at 1,080 lines
@@ -177,7 +177,9 @@ impl GameDefinition for Cave {
     /// planet at noon (so that it is never straight overhead at the place players start), and it is hidden by the planet in space and by the flat ground of the overworld. The sky is the blue the game always had, to a height of 30 kilometres over a planet (a fifth of its radius, and a clear
     /// sky to 15), black above.
     fn sun(level: &NamespacedId) -> Option<Sun> {
-        let in_space = *level == mini_cosmos_id();
+        // (The level of the solar system has this sun too, and not the Sun that is a body in it: a star's light is not built, and the same day makes a ship that is tried there lit as it is in
+        // the first level of space.)
+        let in_space = *level == mini_cosmos_id() || *level == cosmos_id();
         (in_space || *level == overworld_id()).then_some(Sun {
             day_seconds: 1_200,
             start_hour: 6.5,

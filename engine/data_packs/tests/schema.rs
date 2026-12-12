@@ -704,7 +704,7 @@ fn corpus() -> Vec<Case> {
             "with a mass, a place, a seed that is the one of the world and the greatest numbers",
             r#"{ "$schema": "../../body.schema.json", "level": "test_game:ground", "position": [0, -5.5, 1e9],
             "terrain": { "family": "test_game:ball_v1", "parameters": { "radius": 0.5, "seed": "world" } },
-            "extent_bricks": 1000000, "mass": 3.4e38 }"#,
+            "extent_bricks": 100000000, "mass": 3.4e38 }"#,
         ),
         bad(Body, "nothing", r#"{}"#),
         bad(
@@ -755,7 +755,7 @@ fn corpus() -> Vec<Case> {
         bad(
             Body,
             "an extent past the greatest",
-            r#"{ "level": "test_game:space", "terrain": { "family": "test_game:ball_v1", "parameters": { "radius": 5 } }, "extent_bricks": 1000001, "mass": 1 }"#,
+            r#"{ "level": "test_game:space", "terrain": { "family": "test_game:ball_v1", "parameters": { "radius": 5 } }, "extent_bricks": 100000001, "mass": 1 }"#,
         ),
         bad(
             Body,

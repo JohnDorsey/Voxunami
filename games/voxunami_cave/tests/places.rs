@@ -79,7 +79,7 @@ fn scene_with_a_player() -> (Scene, common::Player) {
 fn same_world_with_a_moon() -> (Scene, common::Player) {
     let mut content = CaveContent::new();
     content.apply_packs(&moons()).unwrap();
-    let world = content.new_world(common::SEED);
+    let world = content.new_world_without_the_solar_system(common::SEED);
     let mut scene = Scene::in_this_world(content, world);
     let mut player = scene
         .rig

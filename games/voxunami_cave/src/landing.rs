@@ -1,29 +1,67 @@
 //! Where a player arrives on a planet: standing on the ground at its pole, where the first player of a new world starts.
 
+use namespaced_id::NamespacedId;
 use server::ServerWorld;
 use voxel_grid::ChannelIndex;
 use voxel_space::{
     BRICK_EDGE_LENGTH, BrickCoordinate, GridId, LevelIndex, VoxelCoordinate, WorldPosition,
 };
+use world_storage::MovingGrid;
 
 /// How far over the ground, in voxels, the eyes of a player standing are (`physics::CharacterSettings::eye_height`), and a little more so that the body is not put
 /// in the ground (the little was set for the rounding of an `f32` position at the surface of a planet; an `f64` rounds 10^8 times less and the margin is kept as it was).
 pub const EYES_OVER_THE_GROUND: f64 = 1.62 + 0.02;
 
-/// The place of the eyes of a player standing on the ground at the top of the first planet in `level` (the highest of the voxels of the column of the planet's
-/// +y axis that are not air, with what has been dug or built there counted), in the world's axes; `None` if the level has no planet, or its column is air all
-/// through, or cannot be read.
+/// The body players arrive on in a level that has several, named as the body is (the name of its terrain generator in the world): the Earth, in the level of the solar system. A level that
+/// has none named has its first planet.
+pub fn arrival_body(level: &NamespacedId) -> Option<NamespacedId> {
+    (*level == crate::content::cosmos_id()).then(|| {
+        "voxunami_cave:cosmos_earth"
+            .parse()
+            .expect("a constant identifier is valid")
+    })
+}
+
+/// The planet players arrive on in `level`: the one that [`arrival_body`] names, or the first planet (the first ship with terrain) if it names none, or if the world has no such body.
+pub fn arrival_planet(world: &ServerWorld, level: LevelIndex) -> Option<(GridId, &MovingGrid)> {
+    let data = world.data();
+    let named = data
+        .level_id(level)
+        .and_then(arrival_body)
+        .and_then(|name| data.main().terrain.generators().runtime_id(&name));
+    let planets = || {
+        data.grids()
+            .iter()
+            .filter(move |(_, ship)| ship.level == level && ship.terrain.is_some())
+    };
+    named
+        .and_then(|wanted| {
+            planets().find(|(_, ship)| ship.terrain.is_some_and(|t| t.generator == wanted))
+        })
+        .or_else(|| planets().next())
+}
+
+/// The place of the eyes of a player standing on the ground at the top of the planet that players arrive on in `level` (the first planet in it, or the one the game names:
+/// [`arrival_planet`]), the highest of the voxels of the column of the planet's +y axis that are not air, with what has been dug or built there counted, in the world's axes; `None` if the
+/// level has no planet, or its column is air all through, or cannot be read.
 pub fn on_a_planet(
     world: &ServerWorld,
     level: LevelIndex,
     block_channel: ChannelIndex,
     air: u32,
 ) -> Option<WorldPosition> {
-    let (id, planet) = world
-        .data()
-        .grids()
-        .iter()
-        .find(|(_, ship)| ship.level == level && ship.terrain.is_some())?;
+    let (id, planet) = arrival_planet(world, level)?;
+    on_the_planet(world, id, planet, block_channel, air)
+}
+
+/// The place of the eyes of a player standing on the ground at the pole (the top, along the planet's +y axis) of this planet.
+fn on_the_planet(
+    world: &ServerWorld,
+    id: GridId,
+    planet: &MovingGrid,
+    block_channel: ChannelIndex,
+    air: u32,
+) -> Option<WorldPosition> {
     let extent = planet.terrain?.extent;
     let edge = BRICK_EDGE_LENGTH as i128;
     for brick_y in (extent.min().y()..=extent.max().y()).rev() {
@@ -66,12 +104,11 @@ pub fn spawn_in(
 /// Asks the world to have the bricks round the pole of each planet made ahead (see `ServerWorld::prefetch_ship_bricks`): a player arrives there, and the first
 /// contact with a planet costs a good part of a second if every brick of it is made when it is first met.
 pub fn warm_up_the_poles(world: &ServerWorld, block_channel: ChannelIndex, air: u32) {
+    // (One planet of each level: where players arrive. The rest of the planets of a level of many are not asked for; their poles are made when a ship or a player comes to them.)
     let planets: Vec<(GridId, LevelIndex)> = world
         .data()
-        .grids()
-        .iter()
-        .filter(|(_, ship)| ship.terrain.is_some())
-        .map(|(id, ship)| (id, ship.level))
+        .levels()
+        .filter_map(|(level, _, _)| arrival_planet(world, level).map(|(id, _)| (id, level)))
         .collect();
     for (id, level) in planets {
         let Some(pole) = on_a_planet(world, level, block_channel, air) else {

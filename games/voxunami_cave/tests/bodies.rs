@@ -16,6 +16,9 @@ use voxunami_cave::generators::{
 };
 use world_storage::GeneratorRecipe;
 
+/// The bodies of the level of the solar system (`docs/specs/cosmos-spec.md`), which every new world has after the home planet and the bodies of the packs.
+const SOLAR_SYSTEM: usize = 10;
+
 fn id(text: &str) -> NamespacedId {
     text.parse().unwrap()
 }
@@ -31,13 +34,20 @@ fn file(name: &str, text: &str) -> RawFile {
 fn the_planet_of_a_new_world_is_a_body_of_the_games_own_data_and_makes_the_small_planet_bit_for_bit()
  {
     let content = CaveContent::new();
-    assert_eq!(content.body_names(), [id("voxunami_cave:planet")]);
+    let names = content.body_names();
+    assert_eq!(names.len(), 1 + SOLAR_SYSTEM);
+    assert_eq!(names[0], id("voxunami_cave:planet"));
+    assert!(
+        names[1..]
+            .iter()
+            .all(|name| name.name().starts_with("cosmos_"))
+    );
     let world = content.new_world(SEED);
 
     // A recipe of the family of planets with materials of their own, with the settings of the small planet, made for the seed of the world. (Its ground is the small
     // planet's until it is told which blocks its materials are, which a world made as this one is has not been.)
     assert_eq!(
-        world.generator_recipes(),
+        &world.generator_recipes()[..1],
         &[GeneratorRecipe {
             instance: id("voxunami_cave:planet"),
             family: planet_with_materials_family_identifier(),
@@ -70,7 +80,7 @@ fn the_planet_of_a_new_world_is_a_body_of_the_games_own_data_and_makes_the_small
 
     // The ship: the first, in space, at the origin, held, as heavy as it must be to pull ten metres a second a second at the surface of 63,710 voxels, with
     // the ground reaching 2,100 bricks every way (the numbers the code had).
-    assert_eq!(world.grids().len(), 1);
+    assert_eq!(world.grids().len(), 1 + SOLAR_SYSTEM);
     let planet = world
         .grids()
         .get(ship_id(0))
@@ -145,11 +155,11 @@ fn content_with_the_moons() -> CaveContent {
 fn a_pack_puts_a_second_planet_in_a_new_world_after_the_first() {
     let content = content_with_the_moons();
     assert_eq!(
-        content.body_names(),
+        content.body_names()[..2],
         [id("voxunami_cave:planet"), id("moons:moon")]
     );
     let world = content.new_world(SEED);
-    assert_eq!(world.grids().len(), 2);
+    assert_eq!(world.grids().len(), 2 + SOLAR_SYSTEM);
     let moon = world.grids().get(ship_id(1)).unwrap();
     assert_eq!(moon.level, LevelIndex::MAIN);
     assert!(moon.held);
@@ -169,7 +179,7 @@ fn a_pack_puts_a_second_planet_in_a_new_world_after_the_first() {
         .iter()
         .map(|recipe| recipe.instance.to_string())
         .collect();
-    assert_eq!(names, ["voxunami_cave:planet", "moons:moon"]);
+    assert_eq!(names[..2], ["voxunami_cave:planet", "moons:moon"]);
 }
 
 #[test]
@@ -378,6 +388,140 @@ fn what_runs_in_a_tick_sees_the_planet_where_the_last_tick_left_it_before_the_bo
     assert!(seen[0].1 != seen[1].1 && seen[1].1 != seen[2].1);
 }
 
+/// Two bodies whose files sort the wrong way for what goes round what: the moon's file (`moon`) comes before the planet's (`planet`) that it goes round.
+fn a_moon_that_sorts_before_its_planet() -> Vec<RawPack> {
+    let body = |radius: u32, extent: u32, rail: &str| {
+        format!(
+            r#"{{
+                "level": "voxunami_cave:mini_cosmos",
+                "terrain": {{ "family": "voxunami_cave:planet_v1", "parameters": {{ "seed": 3, "radius": {radius} }} }},
+                "extent_bricks": {extent},
+                "surface_gravity": 8,
+                "rail": {rail}
+            }}"#
+        )
+    };
+    vec![RawPack {
+        screens: Vec::new(),
+        styles: Vec::new(),
+        screen_additions: Vec::new(),
+        languages: Vec::new(),
+        textures: Vec::new(),
+        folder: "orderly".to_owned(),
+        manifest: r#"{ "id": "orderly" }"#.to_owned(),
+        blocks: Vec::new(),
+        patches: Vec::new(),
+        bodies: vec![
+            file(
+                "moon",
+                &body(
+                    3000,
+                    100,
+                    r#"{ "orbit": { "around": "orderly:planet", "radius": 40000, "period": 5000 } }"#,
+                ),
+            ),
+            file(
+                "planet",
+                &body(
+                    10000,
+                    340,
+                    r#"{ "orbit": { "around": "voxunami_cave:planet", "radius": 400000, "period": 200000 } }"#,
+                ),
+            ),
+        ],
+    }]
+}
+
+#[test]
+fn a_body_may_go_round_one_whose_file_comes_after_its_own_and_is_made_after_it() {
+    use world_storage::rail::Centre;
+    let mut content = CaveContent::new();
+    content
+        .apply_packs(&a_moon_that_sorts_before_its_planet())
+        .unwrap();
+    let world = content.new_world(SEED);
+    // The home planet, then the planet, then the moon that goes round it, whatever the files' names: the order of the ships is the order of what goes round what.
+    assert_eq!(world.grids().len(), 3 + SOLAR_SYSTEM);
+    let moon = world
+        .grids()
+        .get(ship_id(2))
+        .expect("the moon is the third ship");
+    assert_eq!(
+        moon.terrain.unwrap().extent,
+        BrickBox::around(BrickCoordinate::ORIGIN, 100)
+    );
+    let around = moon.rail.as_ref().unwrap().orbit.as_ref().unwrap().around;
+    assert_eq!(around, Centre::Grid(ship_id(1)));
+    let planet = world
+        .grids()
+        .get(ship_id(1))
+        .expect("the planet is the second");
+    assert_eq!(
+        planet.terrain.unwrap().extent,
+        BrickBox::around(BrickCoordinate::ORIGIN, 340)
+    );
+    // And the generators of the world are in that order too.
+    let names: Vec<String> = world
+        .generator_recipes()
+        .iter()
+        .map(|recipe| recipe.instance.to_string())
+        .collect();
+    assert_eq!(
+        names[..3],
+        ["voxunami_cave:planet", "orderly:planet", "orderly:moon"]
+    );
+}
+
+#[test]
+fn bodies_that_go_round_each_other_are_refused_and_so_is_one_that_goes_round_nothing_there_is() {
+    let body = |around: &str| {
+        format!(
+            r#"{{
+                "level": "voxunami_cave:mini_cosmos",
+                "terrain": {{ "family": "voxunami_cave:planet_v1", "parameters": {{ "seed": 3, "radius": 3000 }} }},
+                "extent_bricks": 100,
+                "surface_gravity": 8,
+                "rail": {{ "orbit": {{ "around": "{around}", "radius": 40000, "period": 5000 }} }}
+            }}"#
+        )
+    };
+    let pack = |bodies: Vec<RawFile>| {
+        vec![RawPack {
+            screens: Vec::new(),
+            styles: Vec::new(),
+            screen_additions: Vec::new(),
+            languages: Vec::new(),
+            textures: Vec::new(),
+            folder: "knot".to_owned(),
+            manifest: r#"{ "id": "knot" }"#.to_owned(),
+            blocks: Vec::new(),
+            patches: Vec::new(),
+            bodies,
+        }]
+    };
+    for (what, bodies) in [
+        (
+            "each goes round the other",
+            vec![
+                file("one", &body("knot:two")),
+                file("two", &body("knot:one")),
+            ],
+        ),
+        ("goes round itself", vec![file("one", &body("knot:one"))]),
+        (
+            "goes round what is not there",
+            vec![file("one", &body("knot:ghost"))],
+        ),
+    ] {
+        let mut content = CaveContent::new();
+        let why = content.apply_packs(&pack(bodies)).unwrap_err();
+        assert!(
+            !why.to_string().is_empty(),
+            "{what}: refused with no reason"
+        );
+    }
+}
+
 #[test]
 fn the_clock_and_so_the_planets_go_on_across_a_restart() {
     let mut scene = a_scene_with_a_wanderer();
@@ -548,7 +692,11 @@ fn pack_schema_writes_the_schema_of_bodies_with_cave_s_families_and_levels() {
     );
     assert_eq!(
         schema["$defs"]["level"]["enum"],
-        serde_json::json!(["voxunami_cave:mini_cosmos", "voxunami_cave:overworld"])
+        serde_json::json!([
+            "voxunami_cave:mini_cosmos",
+            "voxunami_cave:overworld",
+            "voxunami_cave:cosmos"
+        ])
     );
     // The planet family's own parameters are in it.
     let allowed = &schema["properties"]["terrain"]["allOf"][0]["then"]["properties"]["parameters"];

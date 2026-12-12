@@ -63,7 +63,7 @@ fn rail_round_the_home_planet(period: f64, spin: Option<f64>) -> String {
 pub fn scene_with(pack: &[RawPack]) -> Scene {
     let mut content = CaveContent::new();
     content.apply_packs(pack).unwrap();
-    let world = content.new_world(SEED);
+    let world = content.new_world_without_the_solar_system(SEED);
     Scene::in_this_world(content, world)
 }
 
@@ -73,7 +73,7 @@ pub fn reporting_scene_with(
 ) -> (Scene, impl Fn() -> grid_bodies::BodiesReport + use<>) {
     let mut content = CaveContent::new();
     content.apply_packs(pack).unwrap();
-    let world = content.new_world(SEED);
+    let world = content.new_world_without_the_solar_system(SEED);
     Scene::reporting_in(content, world)
 }
 

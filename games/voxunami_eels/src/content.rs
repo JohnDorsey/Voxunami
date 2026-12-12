@@ -164,6 +164,7 @@ impl ContentEels {
             families: no_families(),
             body_support: BodySupport::default(),
             builtin_bodies: Vec::new(),
+            late_builtin_bodies: Vec::new(),
             pull_strength: GravitySettings::default().pull_strength,
             default_generator: arena_generator_identifier(),
             assignment_cube_level: ASSIGNMENT_CUBE_LEVEL,

@@ -507,7 +507,9 @@ fn a_body_that_is_wrong_says_what_and_where() {
     // The size.
     assert_eq!(
         errors(&with("\"extent_bricks\": 12", "\"extent_bricks\": 0")),
-        [format!("{file}: /extent_bricks: 0 is outside 1 to 1000000")]
+        [format!(
+            "{file}: /extent_bricks: 0 is outside 1 to 100000000"
+        )]
     );
     assert_eq!(
         errors(&with("\"extent_bricks\": 12", "\"extent_bricks\": 2.5")),

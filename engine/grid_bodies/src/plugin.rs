@@ -46,10 +46,21 @@ use ghosts::MechanismGhost;
 /// its frame is taken out of it and put in another (a frame is a place, not a ship's).
 pub const FRAME_RADIUS_BRICKS: i128 = 500;
 
-/// How far from the origin of a level's frame the origin of a planet may be, in bricks (4,096 is 131,072 voxels, where an `f32` was exact to a hundredth of one; an `f64` is exact to 1e-11 and the limit is kept, raising it is open):
-/// the planet's voxels are in its own coordinates, which are as far from the frame as it is. A planet farther than this has no body, and the ships over it fall
-/// through it (a planet that large needs a frame of its own).
+/// How far from the origin of a level's frame the **ground** of a planet may be, in bricks, for the planet to have a body in the frame (4,096 is 131,072 voxels, where an `f32` was exact to a hundredth of
+/// one; an `f64` is exact to 1e-11 and the limit is kept): the distance is that of the planet's ground, the middle of the planet less how far its terrain reaches (`terrain_reach_in_bricks`), so that a planet of any size,
+/// the Earth's or the Sun's, has a body in the frame of a ship that is near its ground however far its middle is. (It was the distance of the planet's middle, and a planet that was larger than the limit had no body at all: the
+/// ships over it fell through it.) A planet whose ground is farther than this has no body there.
 pub const PLANET_REACH_BRICKS: i128 = 4096;
+
+/// How far the terrain of a planet reaches from its middle, in bricks: the farthest brick of its extent along any axis (a cube that holds the ball of its ground).
+fn terrain_reach_in_bricks(extent: voxel_space::BrickBox) -> i128 {
+    [extent.min(), extent.max()]
+        .into_iter()
+        .flat_map(|corner| [corner.x(), corner.y(), corner.z()])
+        .map(i128::abs)
+        .max()
+        .unwrap_or(0)
+}
 
 /// How far from a ship's bounds terrain has colliders, in voxels: a few, and the way the ship goes in a few ticks. (A brick of natural terrain
 /// costs ten milliseconds or more to generate and make colliders of, on the thread of the tick, so a ship that has colliders for all the bricks
@@ -2344,11 +2355,19 @@ impl Bodies {
                     continue;
                 };
                 let origin = frame.bodies.origin();
+                // (The reach is of the ground: a planet is near the frame when its ground is, and not only when its middle is.)
+                let ground_reach = planet
+                    .terrain
+                    .map_or(0, |terrain| terrain_reach_in_bricks(terrain.extent));
                 match frame.planets.get_mut(&id) {
                     Some(record) => {
                         // A planet that moves is let go when it is far from the frame (it comes back when it is near: the colliders it had are made again).
                         if moves
-                            && farther_than(2 * PLANET_REACH_BRICKS, state.position.brick(), origin)
+                            && farther_than(
+                                2 * PLANET_REACH_BRICKS + ground_reach,
+                                state.position.brick(),
+                                origin,
+                            )
                         {
                             frame.planets.remove(&id);
                             let _ = frame.bodies.remove_body(BodyId(id.get()));
@@ -2364,7 +2383,11 @@ impl Bodies {
                         }
                     }
                     None => {
-                        if farther_than(PLANET_REACH_BRICKS, state.position.brick(), origin) {
+                        if farther_than(
+                            PLANET_REACH_BRICKS + ground_reach,
+                            state.position.brick(),
+                            origin,
+                        ) {
                             continue;
                         }
                         if frame.bodies.add_body(BodyId(id.get()), state, kind).is_ok() {

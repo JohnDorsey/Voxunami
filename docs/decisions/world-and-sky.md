@@ -87,6 +87,7 @@ with its numbers and what was found, is in `history/decision-diary.md`. Entries 
 - The first planet is a ship with a terrain generator, 1% of the Earth's radius (63,710 voxels), in the level `mini_cosmos`, which a new world has first and the
   overworld second (`/level go overworld`). Its outside is a cube-sphere of heightmaps blended where they meet; caves are in the bricks, not in the levels of
   detail; surface gravity 10 m/s^2 (owner). Layers are read radially from the depth. Its output and its coarse nodes are file format like every generator's.
+- **The level `cosmos`** (owner, 2026-12-11): a third level of a new world holds the real solar system at its real size (the Sun, the eight planets and the Moon, on rails from the real elements at J2000), for trying rockets, orbits and the map, and the first level is called Mini Cosmos. Its ground is air and its bodies are Cave's own data from `tools/make_cosmos_bodies.py`; no new hard-coded material is made in it, so what the ground is made of is the first planet's blocks and the generated materials. `specs/cosmos-spec.md`.
 - **A planet is a kind of ship with slightly different rules, sharing most of the code; all planets will be on rails; planets are never docked to each other or to a
   moon; a ship that docks with a planet is written into the planet's grid and the planet's id does not change** (owner, 2026-10-25). A planet is never merged
   or split, and cannot be held, pushed, piloted or told to vanish. A ship docked to a planet can be undocked (the side not on the ground leaves).

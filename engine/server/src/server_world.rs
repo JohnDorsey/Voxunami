@@ -144,11 +144,19 @@ pub(crate) struct OutgoingGameMessage {
 
 /// How far from the middle of a planet on a rail it carries what is near it, as a multiple of the reach of its ground.
 const INFLUENCE_PER_REACH: f64 = 1.5;
-/// The most a planet carries, in voxels. (Set where an `f32` position in the planet's frame is exact to a hundredth, 131 km; positions are `f64` now, so that reason is gone and the
-/// number is kept as it was, not worked out again: `docs/reference/pack-format.md` promises it.)
+/// The most a planet carries above its ground, in voxels. (Set where an `f32` position in the planet's frame is exact to a hundredth, 131 km; positions are `f64` now, so that reason is gone and the
+/// number is kept as it was, not worked out again: `docs/reference/pack-format.md` promises it. It was the most from the middle of the planet, which for a planet larger than 80 kilometres put
+/// the sphere inside the ground: what stood on the Earth and went up from it was not carried by it. Planets of 80 kilometres and less have the sphere they had.)
 const GREATEST_INFLUENCE: f64 = 120_000.0;
-/// What a planet carries it keeps carrying out to this many times its sphere.
+/// What a planet carries it keeps carrying out to this many times its sphere, and no more than [`GREATEST_LEAVING`] farther out.
 const INFLUENCE_LEAVING: f64 = 1.25;
+/// The most farther out than its sphere that a planet keeps what it carries, in voxels (a quarter of [`GREATEST_INFLUENCE`]: the same for planets of 120 kilometres and less).
+const GREATEST_LEAVING: f64 = 30_000.0;
+
+/// How far out from the middle of a planet whose sphere reaches `radius` it keeps what it carries, in voxels: a quarter farther out, and no more than [`GREATEST_LEAVING`] farther.
+fn kept_out_to(radius: f64) -> f64 {
+    (radius * INFLUENCE_LEAVING).min(radius + GREATEST_LEAVING)
+}
 
 /// A planet on a rail, for the choice of which one carries a place.
 #[derive(Debug)]
@@ -171,11 +179,11 @@ struct Carriage {
     ships: Vec<(GridId, GridId)>,
 }
 
-/// How far the sphere of a planet reaches, in voxels: one and a half times the reach of its ground (the farthest brick its
-/// terrain makes, from the middle), and no more than [`GREATEST_INFLUENCE`]. `None` for a ship that is no planet.
+/// How far the sphere of a planet reaches, in voxels from its middle: one and a half times the reach of its ground (the farthest brick its
+/// terrain makes, from the middle), and no more than [`GREATEST_INFLUENCE`] past the ground. `None` for a ship that is no planet.
 fn sphere_of(planet: &MovingGrid) -> Option<f64> {
     let reach = coasting::terrain_reach(planet.terrain?.extent);
-    Some((reach * INFLUENCE_PER_REACH).min(GREATEST_INFLUENCE))
+    Some((reach * INFLUENCE_PER_REACH).min(reach + GREATEST_INFLUENCE))
 }
 
 /// The planet among `carriers` that carries a place of a level: the one whose sphere the place is in, and if it is in several, the smallest (a moon's before its
@@ -189,7 +197,7 @@ fn pick_carrier(
     let mut best: Option<(f64, GridId)> = None;
     for carrier in carriers.iter().filter(|carrier| carrier.level == level) {
         let limit = if carried_by == Some(carrier.id) {
-            carrier.radius * INFLUENCE_LEAVING
+            kept_out_to(carrier.radius)
         } else {
             carrier.radius
         };
