@@ -449,23 +449,27 @@ impl WorldData {
         time: impl Into<RailTime>,
         memory: &mut RailMemo,
     ) -> Vec<GridId> {
-        self.put_ships_on_their_rails_selected(time, memory, |_| true)
+        self.put_ships_on_their_rails_selected(time, memory, |_| true, None)
     }
 
     /// As [`WorldData::put_ships_on_their_rails_remembering`], for the ships that `selected` says yes to only (the others are left where they are; what the orbits say of all the
     /// ships on rails is kept in `memory` as before). A ship that goes round another is put by the place the other has when it is asked, so the ship it goes round is selected
-    /// with it or placed already.
+    /// with it or placed already. With `levels`, only the ships of those levels are put (a level that is not in it is left as it is: see `ServerWorld::levels_with_something_in_them`;
+    /// a ship must be in a level that is in it with what it goes round).
     pub fn put_ships_on_their_rails_selected(
         &mut self,
         time: impl Into<RailTime>,
         memory: &mut RailMemo,
         selected: impl Fn(GridId) -> bool,
+        levels: Option<&std::collections::BTreeSet<voxel_space::LevelIndex>>,
     ) -> Vec<GridId> {
         let time = time.into();
         let on_rails: Vec<GridId> = self
             .grids
             .iter()
-            .filter(|(_, ship)| ship.rail.is_some())
+            .filter(|(_, ship)| {
+                ship.rail.is_some() && levels.is_none_or(|levels| levels.contains(&ship.level))
+            })
             .map(|(id, _)| id)
             .collect();
         let listed: std::collections::BTreeSet<GridId> = on_rails.iter().copied().collect();

@@ -995,6 +995,8 @@ pub struct Scene {
     watchers: Arc<Mutex<Vec<Watcher>>>,
     /// What the plugin that moves ships reports, for a scene that was made to report (`reporting`, `reporting_in`): the scene itself can then tell whether a ship is still being made.
     bodies_report: Option<Arc<dyn Fn() -> grid_bodies::BodiesReport + Send + Sync>>,
+    /// Whether the rails of every level are put in every tick (see [`Scene::place_every_level`]); a restart keeps it.
+    every_level: bool,
 }
 
 impl Scene {
@@ -1041,6 +1043,7 @@ impl Scene {
                 actions,
                 watchers,
                 bodies_report: Some(shared),
+                every_level: false,
             },
             move || asked(),
         )
@@ -1068,6 +1071,13 @@ impl Scene {
         let content = CaveContent::new();
         let world = content.new_world(SEED);
         Self::in_world(content, world, |files| Box::new(files))
+    }
+
+    /// Has the rails of every level put in every tick, as a level with something in it has them, for a test that reads where a planet is in a level that nothing is in (a level that
+    /// nothing is in is not put: `ServerWorld::levels_with_something_in_them`). The tests of what is put and when are `lazy_levels.rs`.
+    pub fn place_every_level(&mut self) {
+        self.every_level = true;
+        self.rig.server.set_placing_every_level(true);
     }
 
     /// A scene in this world of this content.
@@ -1103,6 +1113,7 @@ impl Scene {
             actions,
             watchers,
             bodies_report: None,
+            every_level: false,
         }
     }
 
@@ -1140,7 +1151,9 @@ impl Scene {
         self,
         plugins_for: impl FnOnce(&CaveContent, &game_shell::SharedPackage) -> (Vec<Box<dyn Plugin>>, T),
     ) -> (Self, T) {
-        let Scene { rig, .. } = self;
+        let Scene {
+            rig, every_level, ..
+        } = self;
         let Rig {
             mut content,
             mut server,
@@ -1166,16 +1179,18 @@ impl Scene {
             actions: Arc::clone(&actions),
             watchers: Arc::clone(&watchers),
         }));
-        (
-            Self {
-                rig: Rig::with_plugins_and_files(content, world, plugins, files),
-                package,
-                actions,
-                watchers,
-                bodies_report: None,
-            },
-            extra,
-        )
+        let mut scene = Self {
+            rig: Rig::with_plugins_and_files(content, world, plugins, files),
+            package,
+            actions,
+            watchers,
+            bodies_report: None,
+            every_level: false,
+        };
+        if every_level {
+            scene.place_every_level();
+        }
+        (scene, extra)
     }
 }
 

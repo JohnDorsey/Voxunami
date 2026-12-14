@@ -1,8 +1,11 @@
 //! What a body that nobody is near costs a world (`docs/decisions/scale-charter.md`, rule 1; `docs/many-bodies-options.md`, step 1).
 //!
 //! The rule: **cost follows what is engaged, never what exists.** A thousand bodies on rails in a level that nobody is in must cost a tick almost nothing. They cost about
-//! 13 milliseconds today, because `place_rails` places every ship on a rail every tick, so this test is `#[ignore]`d with its reason until step 2 of the options document
-//! (place a level's rails only while something is in it) is built. When that lands, remove the `ignore`: it is then a gate test that holds the line.
+//! 13 milliseconds when it was written (2026-12-12), because `place_rails` placed every ship on a rail every tick. **Step 2 of the options document is built** (a level's rails are placed
+//! only while something is in it, `ServerWorld::levels_with_something_in_them`), and sending the ships' views only for the levels that a client watches is built too (step 3a); the cost is 1.16 milliseconds (2.07 after step 2 alone): what is left is **scans of every ship**
+//! that the systems make each tick (the lifecycle's distances to the players 0.7 ms, the coasting 0.25, the bodies' 0.2, per thousand bodies, measured with a throwaway probe), which the rest of step 3
+//! (the engaged set and the index) is to take away. So this test is `#[ignore]`d with its reason until then; when step 3 lands, remove the `ignore`: it is then a gate test that holds the line.
+//! What step 2 holds is `a_level_with_only_planets_in_it_has_nothing_in_it_and_is_not_put_in_a_tick` (a count of the rails worked out, which does not depend on the machine).
 //!
 //! The bound is half a millisecond for a thousand bodies. The aim written down is 0.1; the margin is for a machine running several test programs at once. Each side is
 //! measured as the least of several batches of ticks, which a busy machine cannot make faster, only slower.
@@ -67,7 +70,7 @@ fn least_milliseconds_a_tick(count: usize) -> f64 {
 }
 
 #[test]
-#[ignore = "fails until a level's rails are placed only while something is in it (many-bodies-options.md, step 2); measured 2026-12-11: about 13 ms"]
+#[ignore = "fails until the systems stop scanning every ship in a tick (many-bodies-options.md, step 3); measured 2026-12-13: 1.16 ms, after steps 2 and 3a (13.5 ms before)"]
 fn a_thousand_bodies_that_nobody_is_near_cost_a_tick_half_a_millisecond_at_most() {
     let without = least_milliseconds_a_tick(0);
     let with = least_milliseconds_a_tick(1000);

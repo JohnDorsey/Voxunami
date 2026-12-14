@@ -64,7 +64,10 @@ pub fn scene_with(pack: &[RawPack]) -> Scene {
     let mut content = CaveContent::new();
     content.apply_packs(pack).unwrap();
     let world = content.new_world_without_the_solar_system(SEED);
-    Scene::in_this_world(content, world)
+    let mut scene = Scene::in_this_world(content, world);
+    // (These tests read where the wanderer is in a level that nothing is in, before anything is made in it.)
+    scene.place_every_level();
+    scene
 }
 
 /// The same, with a way to ask what the plugin that moves ships has done (`BodiesReport`).
@@ -74,7 +77,10 @@ pub fn reporting_scene_with(
     let mut content = CaveContent::new();
     content.apply_packs(pack).unwrap();
     let world = content.new_world_without_the_solar_system(SEED);
-    Scene::reporting_in(content, world)
+    let (mut scene, report) = Scene::reporting_in(content, world);
+    // (These tests read where the wanderer is in a level that nothing is in, before anything is made in it.)
+    scene.place_every_level();
+    (scene, report)
 }
 
 /// A new world with the usual wanderer in it.

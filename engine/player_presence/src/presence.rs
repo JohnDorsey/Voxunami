@@ -279,6 +279,8 @@ impl Presence {
                 };
                 // A player aboard a ship leaves it: they are where they are in the world, in the other level, or where the game puts them there.
                 let (from, position, orientation) = world_placement(world.data(), current);
+                // (The planets of the level are put where they are before the rule that says where the player arrives looks at one.)
+                world.wake_level(level);
                 let position = self
                     .level_arrival
                     .as_ref()

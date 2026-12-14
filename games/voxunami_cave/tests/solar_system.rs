@@ -29,7 +29,10 @@ fn content() -> CaveContent {
 fn scene() -> Scene {
     let content = content();
     let world = content.new_world_without_the_solar_system(SEED);
-    Scene::in_this_world(content, world)
+    let mut scene = Scene::in_this_world(content, world);
+    // (These tests read where the planets are in a level that nothing is in.)
+    scene.place_every_level();
+    scene
 }
 
 fn mass_of(scene: &Scene, number: u64) -> f64 {

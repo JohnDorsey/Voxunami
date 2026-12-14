@@ -229,6 +229,8 @@ fn go_to_a_place(
     else {
         return Err(unknown());
     };
+    // (The planets of the level of the place are put where they are before the place is worked out from one.)
+    world.wake_level(place.level);
     let here = presence.level_of(world.data(), client);
     // Where the player is, if it means something to the place: in its level.
     let player = if place.level == here {
@@ -380,6 +382,7 @@ impl Plugin for MovementPlugin {
                 let world = context.world();
                 // A player who took over the entity their key had before resumes where they were, in the frame they were in: aboard
                 // the ship they logged out on, wherever it is now.
+                world.wake_level(presence.level_of(world.data(), client));
                 let placement = match presence.local_pose_of(world.data(), client) {
                     Some((frame, saved, orientation)) => Placement {
                         frame,

@@ -178,6 +178,10 @@ fn landings(scene: &mut Scene) -> (Option<[f64; 3]>, Option<[f64; 3]>) {
     let found = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&found);
     scene.run(move |world| {
+        // (A level that nothing is in is not put where the clock says: what puts something in a level wakes it first.)
+        for level in [LevelIndex::MAIN, LevelIndex::new(1)] {
+            world.wake_level(level);
+        }
         let place = |level| on_a_planet(world, level, channel, air).map(in_voxels);
         *slot.lock().unwrap() = Some((place(LevelIndex::MAIN), place(LevelIndex::new(1))));
     });
@@ -524,6 +528,9 @@ fn the_world_spawn_of_a_level_is_the_ground_at_the_pole_of_its_planet_or_where_p
     let found = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&found);
     scene.run(move |world| {
+        for level in [LevelIndex::MAIN, LevelIndex::new(1)] {
+            world.wake_level(level);
+        }
         let landing = on_a_planet(world, LevelIndex::MAIN, channel, air);
         *slot.lock().unwrap() = Some((
             landing,

@@ -297,6 +297,17 @@ impl Server {
         self.world.data()
     }
 
+    /// Whether every level has its rails placed in every tick (see [`ServerWorld::set_placing_every_level`]). For a test that compares a world with the oracle.
+    pub fn set_placing_every_level(&mut self, every_level: bool) {
+        self.world.set_placing_every_level(every_level);
+    }
+
+    /// Puts the rails of every level where the world's clock says, as a level with something in it has them (see [`ServerWorld::catch_up_every_level`]). A save does it, so that
+    /// a file is the same whoever has been where.
+    pub fn catch_up_every_level(&mut self) {
+        self.world.catch_up_every_level();
+    }
+
     /// The same server, keeping its ships as these say (a test of what ships do uses [`ShipSettings::everywhere`]).
     pub fn with_ship_settings(mut self, settings: ShipSettings) -> Self {
         self.set_ship_settings(settings);
@@ -391,6 +402,8 @@ impl Server {
         for section in self.logic.save_sections() {
             self.world.data_mut().set_opaque_section(section);
         }
+        // (A level that nothing is in is not put in a tick: it is put now, so that the file is the same whoever has been where.)
+        self.world.catch_up_every_level();
         self.world.data_mut().save_with_ships(registries)
     }
 
@@ -401,8 +414,9 @@ impl Server {
 
     /// Ends the server and returns its world, for saving, with the game's own state in its plugin
     /// sections.
-    pub fn into_world(self) -> WorldData {
+    pub fn into_world(mut self) -> WorldData {
         let sections = self.logic.save_sections();
+        self.world.catch_up_every_level();
         let mut world = self.world.into_data();
         for section in sections {
             world.set_opaque_section(section);
@@ -821,7 +835,25 @@ impl Server {
         let changed = self.world.data_mut().entities_mut().take_changed();
         self.entity_views.invalidate(changed);
         let edited = self.edited_bricks();
-        let ships = grid_replication::ship_views(&self.world);
+        // (Only the ships of the levels that a client watches, or has asked to, are looked at: a client is told of the ships of its level only, so the others cost it nothing, and a
+        // level that nobody watches, with however many bodies, costs the sending nothing: `docs/decisions/scale-charter.md`, rule 1.)
+        let watched_levels: BTreeSet<LevelIndex> = self
+            .sessions
+            .values()
+            .filter_map(|session| match &session.phase {
+                Phase::Joined {
+                    watched, requested, ..
+                } => Some(
+                    watched
+                        .iter()
+                        .map(|watch| watch.level)
+                        .chain(requested.iter().map(|watch| watch.level)),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let ships = grid_replication::ship_views(&self.world, &watched_levels);
         let ids: Vec<ClientId> = self
             .sessions
             .iter()

@@ -100,6 +100,10 @@ same numbers (a test pins the generator's output for it, bit for bit, against `s
 
 *What is not done:* a ship made at rest in the world near a planet that moves is going at the planet's speed against it (a ship carved from a planet or from another ship takes the speed of the blocks it is carved from, the planet's turn included, and is at rest against the ground it came from; one made empty with `create_grid`, or carved from the level's own blocks, is at rest in the world, and near a planet that moves it is going at the planet's speed against it; **verified** in `detach_blocks`, not yet by a test near a planet on a rail); an entity that leaves a sphere loses the speed it had against the planet (entities' velocities are against the carrier); the surface of a planet larger than a frame (4,096 bricks) has no body; two ships on the two sides of a sphere's edge are in different frames and do not touch.
 
+### 3.4a A level that nothing is in is not placed (2026-12-12)
+
+**Built** (`build-log.md`, "Many bodies, step 2"). The rails of a level are put in a tick only if something is in the level (an entity; a ship that is no planet or has a partner; and the level of a planet that a ship in one goes round). A level that nothing is in costs a tick nothing, whatever its bodies, and is put where the clock says, exactly, **when something comes to it**: `ServerWorld::wake_level`, which every way of putting something in a level calls first (the rule: *what puts something in a level wakes it, before it reads where a planet is*). This is allowed because a rail is a function of the clock; an integrated orbit could not do it. A save puts every level, so that a file does not depend on who has been where.
+
 ### 3.5 What is not in this phase
 
 Ships on rails (the orbit of a ship, and the conversions: `future-goals.md`); time warp; the sky and the sun; the light of a star; elliptical orbits; a planet's

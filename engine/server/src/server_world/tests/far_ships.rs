@@ -8,7 +8,9 @@ use world_storage::{ParkedGrid, ShipFileName};
 
 use super::*;
 use crate::far_ship_settings::FarShipSettings;
-use crate::grid_replication::{EditedBrick, KnownGrids, ShipLimits, grid_messages, ship_views};
+use crate::grid_replication::{
+    EditedBrick, KnownGrids, ShipLimits, grid_messages, ship_views_of_every_level,
+};
 
 /// A ship has to look 0.01 of a radian long to be seen, and no more than three are told of.
 fn settings() -> FarShipSettings {
@@ -69,7 +71,7 @@ fn told_from(
 ) -> Vec<ServerMessage> {
     grid_messages(
         world,
-        &ship_views(world),
+        &ship_views_of_every_level(world),
         known,
         Some((LevelIndex::MAIN, region)),
         aboard,
@@ -342,7 +344,7 @@ fn a_ship_of_another_level_is_not_told_of_as_far() {
     let (mut world, block, _) = counting_world();
     let ship = ship_at_brick(&mut world, block, 100);
     let mut known = KnownGrids::new();
-    let views = ship_views(&world);
+    let views = ship_views_of_every_level(&world);
     let messages = grid_messages(
         &world,
         &views,

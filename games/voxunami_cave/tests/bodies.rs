@@ -245,7 +245,10 @@ fn a_scene_with_a_wanderer() -> Scene {
     let mut content = CaveContent::new();
     content.apply_packs(&wanderers()).unwrap();
     let world = content.new_world(SEED);
-    Scene::in_this_world(content, world)
+    let mut scene = Scene::in_this_world(content, world);
+    // (These tests read where the wanderer is in a level that nothing is in.)
+    scene.place_every_level();
+    scene
 }
 
 /// Where the wanderer is at the given tick of the world, from nothing but the numbers of its file (the home planet is at the origin and still):

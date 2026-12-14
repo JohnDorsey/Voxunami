@@ -305,6 +305,13 @@ pub struct ServerWorld {
     rail_ticks_per_second: u32,
     /// What the orbits of the rails said at the time of the last putting of ships on them, so that the second putting of a tick works out nothing twice.
     rail_memo: RailMemo,
+    /// Whether every level has its rails placed in every tick, as a level with something in it does (`true`, the way every world was run until the charter of scale,
+    /// `docs/decisions/scale-charter.md`: it is the oracle that a test compares a world with), or only a level with something in it (`false`, which is what a server does: see
+    /// [`ServerWorld::levels_with_something_in_them`]).
+    place_every_level: bool,
+    /// For each level, the tick of the world's clock that its rails were last all put at (by the end of a tick, or by [`ServerWorld::wake_level`]); a level that is not there, or whose
+    /// tick is not the one the rails of every level are at now (see [`ServerWorld::rails_are_at`]), has been left alone.
+    rail_stamps: BTreeMap<LevelIndex, u64>,
     /// How many orbits were made from a state (see [`ServerWorld::rail_work`]).
     orbit_fits: Cell<u64>,
     /// How many pairs of ships were asked whether one is in the way of the other (see [`ServerWorld::rail_work`]).
@@ -382,6 +389,8 @@ impl ServerWorld {
             pending_carriage: None,
             rail_ticks_per_second: 20,
             rail_memo: RailMemo::default(),
+            place_every_level: false,
+            rail_stamps: BTreeMap::new(),
             orbit_fits: Cell::new(0),
             ship_pairs_asked: Cell::new(0),
             rail_settings: RailSettings::default(),
@@ -550,6 +559,7 @@ impl ServerWorld {
     /// Brings a ship that is in a file into memory as this ship, which [`ServerWorld::read_parked_ship`] gave and the caller may have
     /// changed. The rules hear of it as they do of a ship brought in with [`ServerWorld::load_ship`].
     pub fn admit_ship(&mut self, grid: GridId, ship: MovingGrid) -> Result<(), ShipStorageError> {
+        self.wake_level(ship.level);
         self.data.admit_ship(grid, ship)?;
         self.woken.push(grid);
         Ok(())
@@ -673,6 +683,9 @@ impl ServerWorld {
         overrides: ComponentBag,
     ) -> Result<EntityId, EntityError> {
         self.check_frame(pose.grid)?;
+        if let Some(level) = self.level_of_frame(pose.grid) {
+            self.wake_level(level);
+        }
         self.data
             .entities_mut()
             .spawn(&self.catalog.kinds, kind, pose, overrides)
@@ -706,6 +719,9 @@ impl ServerWorld {
     /// Moves an entity, to another place in its frame or into another (a ship that exists, or a level).
     pub fn set_entity_pose(&mut self, id: EntityId, pose: EntityPose) -> Result<(), EntityError> {
         self.check_frame(pose.grid)?;
+        if let Some(level) = self.level_of_frame(pose.grid) {
+            self.wake_level(level);
+        }
         self.carried_entities.remove(&id);
         self.data.entities_mut().set_pose(id, pose)
     }
@@ -1779,6 +1795,155 @@ impl ServerWorld {
         Ok(())
     }
 
+    /// Whether every level has its rails placed in every tick (see the field of this name). A test sets it to run a world as the oracle that a world which places only the levels
+    /// with something in them is compared with.
+    pub fn set_placing_every_level(&mut self, every_level: bool) {
+        self.place_every_level = every_level;
+    }
+
+    /// The tick of the world's clock that the rails of every level that has something in it are at now: in the middle of a tick (between the placing at its start and the placing
+    /// after the bodies' step) the planets are where the end of the last tick left them, and between ticks they are where the end of the tick that was last put them.
+    fn rails_are_at(&self) -> u64 {
+        if self.rails_placed_at_the_start.is_some() {
+            self.data.clock().saturating_sub(1)
+        } else {
+            self.data.clock()
+        }
+    }
+
+    /// The level that a frame is in: a level's own frame, or the level of a ship that is in memory.
+    fn level_of_frame(&self, frame: GridId) -> Option<LevelIndex> {
+        frame
+            .root_level()
+            .or_else(|| self.data.grids().get(frame).map(|ship| ship.level))
+    }
+
+    /// The levels that have something in them, which are the ones whose rails are put in a tick: **a level in which nothing is, whatever the number of bodies it has, costs a tick
+    /// nothing** (`docs/decisions/scale-charter.md`, rule 1), and is put where its rails say at once, exactly, when something comes (see [`ServerWorld::wake_level`]), for a rail is a
+    /// function of the clock and nothing is lost by not putting it in between.
+    ///
+    /// A level has something in it if an entity is (a player, an item, in the level's frame or aboard a ship of it), or a ship is that is not a planet or has a partner (a free ship
+    /// feels every pull of its level; a ship on a rail may leave the sphere of a planet and be handed over), and so has the level of a planet that something in this one goes round.
+    /// With [`ServerWorld::set_placing_every_level`] every level that has a ship has.
+    pub fn levels_with_something_in_them(&self) -> BTreeSet<LevelIndex> {
+        let grids = self.data.grids();
+        let mut busy = BTreeSet::new();
+        if self.place_every_level {
+            busy.extend(grids.iter().map(|(_, ship)| ship.level));
+            return busy;
+        }
+        for (id, ship) in grids.iter() {
+            if ship.terrain.is_none() || grids.has_partners(id) {
+                busy.insert(ship.level);
+            }
+        }
+        for entity in self.data.entities().iter() {
+            if let Some(level) = self.level_of_frame(entity.pose.grid) {
+                busy.insert(level);
+            }
+        }
+        self.add_the_levels_of_what_they_go_round(&mut busy);
+        busy
+    }
+
+    /// Adds to `levels` the levels of the planets that a ship on a rail in them goes round, and so on (a ship is put by the place of the one it goes round).
+    fn add_the_levels_of_what_they_go_round(&self, levels: &mut BTreeSet<LevelIndex>) {
+        let grids = self.data.grids();
+        loop {
+            let mut grew = false;
+            for (_, ship) in grids.iter() {
+                if !levels.contains(&ship.level) {
+                    continue;
+                }
+                let Some(Centre::Grid(parent)) = ship
+                    .rail
+                    .as_ref()
+                    .and_then(|rail| rail.orbit.as_ref())
+                    .map(|orbit| orbit.around)
+                else {
+                    continue;
+                };
+                if let Some(parent) = grids.get(parent) {
+                    grew |= levels.insert(parent.level);
+                }
+            }
+            if !grew {
+                return;
+            }
+        }
+    }
+
+    /// Puts the rails of a level where the world's clock says they are, if they are not there, **before anything reads or puts something in the level**: a level with nothing in it
+    /// is not put in a tick, and what comes to it (a player by `/level go` or `/tp`, a player who joins, a ship that is made) is to find the planets exactly where they would be if they
+    /// had been put in every tick. Called by what puts something in a level, and by [`ServerWorld::set_entity_pose`] and [`ServerWorld::spawn_entity`] for what they put. Nothing
+    /// changes if the level is where its rails say already.
+    ///
+    /// In the middle of a tick it puts them where the last tick left them, as every level with something in it is until the bodies have stepped, and adds what its planets carry to
+    /// what the planets of the tick carry, so that what comes in the tick is carried with the planet by the step as what was there at its start is.
+    pub fn wake_level(&mut self, level: LevelIndex) {
+        if self.place_every_level {
+            return;
+        }
+        let at = self.rails_are_at();
+        // (The common case, a level that has been put already, is looked at and nothing more: this is called for every entity that is put somewhere, in every tick.)
+        if self.rail_stamps.get(&level) == Some(&at) {
+            return;
+        }
+        let mut needed = BTreeSet::from([level]);
+        self.add_the_levels_of_what_they_go_round(&mut needed);
+        needed.retain(|level| self.rail_stamps.get(level) != Some(&at));
+        if needed.is_empty() {
+            return;
+        }
+        self.put_the_rails_of(&needed, at);
+        if let Some(carriage) = &mut self.pending_carriage {
+            let known: BTreeSet<GridId> =
+                carriage.carriers.iter().map(|carrier| carrier.id).collect();
+            let added: Vec<Carrier> = self
+                .carriers()
+                .into_iter()
+                .filter(|carrier| needed.contains(&carrier.level) && !known.contains(&carrier.id))
+                .collect();
+            if let Some(carriage) = &mut self.pending_carriage {
+                carriage.carriers.extend(added);
+            }
+        }
+    }
+
+    /// Puts the rails of these levels where the clock's tick `at` says, and keeps that.
+    fn put_the_rails_of(&mut self, levels: &BTreeSet<LevelIndex>, at: u64) {
+        let time = RailTime::of_tick(at, self.rail_ticks_per_second);
+        let _ = self.data.put_ships_on_their_rails_selected(
+            time,
+            &mut self.rail_memo,
+            |_| true,
+            Some(levels),
+        );
+        for level in levels {
+            self.rail_stamps.insert(*level, at);
+        }
+    }
+
+    /// Whether the rails of a level are where the world's clock says they are now.
+    pub fn level_is_placed(&self, level: LevelIndex) -> bool {
+        self.place_every_level || self.rail_stamps.get(&level) == Some(&self.rails_are_at())
+    }
+
+    /// Puts the rails of every level where the world's clock says they are (see [`ServerWorld::levels_with_something_in_them`]: a level with nothing in it is left where it was).
+    /// A save does it first, so that the file is the same whoever has been where.
+    pub fn catch_up_every_level(&mut self) {
+        let levels: BTreeSet<LevelIndex> = self
+            .data
+            .grids()
+            .iter()
+            .filter(|(_, ship)| ship.rail.is_some())
+            .map(|(_, ship)| ship.level)
+            .collect();
+        for level in levels {
+            self.wake_level(level);
+        }
+    }
+
     /// Puts a ship on a rail, or takes it off one (`None`): from the next tick its place and its turn are what the rail says at the time of the world, whatever else
     /// moves it. A ship on a rail that goes round another must have a number higher than the other's, so that the other's place is worked out first.
     pub fn set_grid_rail(&mut self, grid: GridId, rail: Option<Rail>) -> Result<(), AccessError> {
@@ -1787,7 +1952,14 @@ impl ServerWorld {
             .grids_mut()
             .get_mut(grid)
             .ok_or(AccessError::NoSuchGrid(grid))?;
+        // (A planet that is given a rail is not where the rail says: the level it is in is no longer one that has been put where the clock says, and the next that is asked to be
+        // woken puts it. A ship that is no planet is in a level with something in it, whose rails are put at the end of the tick.)
+        let level = ship.level;
+        let is_a_planet_with_a_rail = rail.is_some() && ship.terrain.is_some();
         ship.rail = rail;
+        if is_a_planet_with_a_rail {
+            self.rail_stamps.remove(&level);
+        }
         Ok(())
     }
 
@@ -1859,11 +2031,16 @@ impl ServerWorld {
             return;
         };
         let time = RailTime::of_tick(self.data.clock(), self.rail_ticks_per_second);
-        let _ = self
-            .data
-            .put_ships_on_their_rails_selected(time, &mut self.rail_memo, |id| {
-                !placed.contains(&id)
-            });
+        let busy = self.levels_with_something_in_them();
+        let _ = self.data.put_ships_on_their_rails_selected(
+            time,
+            &mut self.rail_memo,
+            |id| !placed.contains(&id),
+            Some(&busy),
+        );
+        for level in &busy {
+            self.rail_stamps.insert(*level, self.data.clock());
+        }
         // (And what the planets that were put now carry goes by their displacements, which are from where they were at the start of the tick.)
         if let Some(carriage) = self.pending_carriage.take() {
             self.carry(&carriage, |planet| !placed.contains(&planet));
@@ -1953,8 +2130,10 @@ impl ServerWorld {
         }
         // (A ship that has left the sphere of influence of its planet is on the orbit round what the planet goes round before anything puts it, or looks at it.)
         self.hand_over_what_has_left_its_sphere(time);
-        // Who is carried by which planet, by where the planets are before they move.
-        let carriers = self.carriers();
+        // Who is carried by which planet, by where the planets are before they move. (Only the planets of the levels that have something in them: the rest are not put.)
+        let busy = self.levels_with_something_in_them();
+        let mut carriers = self.carriers();
+        carriers.retain(|carrier| busy.contains(&carrier.level));
         let mut now_carried: BTreeMap<EntityId, GridId> = BTreeMap::new();
         for entity in self.data.entities().iter() {
             let Some(level) = entity.pose.grid.root_level() else {
@@ -2005,11 +2184,17 @@ impl ServerWorld {
             ships: carried_ships,
         };
         let placed = self.rails_placed_at_the_start.take();
-        let _ = self
-            .data
-            .put_ships_on_their_rails_selected(time, &mut self.rail_memo, |id| {
-                placed.as_ref().is_none_or(|placed| placed.contains(&id))
-            });
+        let _ = self.data.put_ships_on_their_rails_selected(
+            time,
+            &mut self.rail_memo,
+            |id| placed.as_ref().is_none_or(|placed| placed.contains(&id)),
+            Some(&busy),
+        );
+        if placed.is_none() {
+            for level in &busy {
+                self.rail_stamps.insert(*level, self.data.clock());
+            }
+        }
         // (What the planets put now carry goes with them now; what the others carry waits for them: `place_the_rails_that_waited`.)
         self.carry(&carriage, |planet| {
             placed
@@ -2313,6 +2498,7 @@ impl ServerWorld {
         level: LevelIndex,
         pose: GridPose,
     ) -> Result<GridId, AccessError> {
+        self.wake_level(level);
         let layout = Arc::clone(
             self.data
                 .level(level)

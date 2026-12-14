@@ -1,6 +1,6 @@
 # Many bodies: what a body costs and how far bodies can be free (options, 2026-12-11)
 
-**Options; nothing is built.** The owner asked (2026-12-11), after the level Cosmos was built and its ten bodies were found to cost every world a little: why, and how to manage or remove such costs *ahead of time*,
+**Status (2026-12-12): steps 1 and 2 are built** (`build-log.md`, "Many bodies, step 2"): a thousand bodies that nobody is near cost a tick 2.07 ms, where they cost 13.5; what is left is scans of every ship that the systems make (step 3). The owner chose these steps and chose not to do step 6 (cheaper arithmetic) now. **Before that: options; nothing was built.** The owner asked (2026-12-11), after the level Cosmos was built and its ten bodies were found to cost every world a little: why, and how to manage or remove such costs *ahead of time*,
 because the aim is **billions of stars from public astronomical data**, and the stars of other galaxies (the same level, no loading screen between a player and them) **must cost nothing**.
 Tags: **[measured]** a program was run (`docs/history/spikes/cosmos/many_bodies_spike.rs`, release build, this machine); **[read]** from the code; **[inference]** mine.
 

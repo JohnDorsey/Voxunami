@@ -1293,6 +1293,8 @@ fn planet_on(world: &mut ServerWorld, reach: u32, mass: f64, rail: Option<Rail>)
     };
     world.set_grid_terrain(planet, terrain).unwrap();
     world.set_grid_rail(planet, rail).unwrap();
+    // (A level that has nothing in it is not put in a tick: the planet is put where its rail says, as a player coming to the level would find it, since the tests read where it is.)
+    world.wake_level(LevelIndex::MAIN);
     planet
 }
 
@@ -2951,7 +2953,7 @@ fn a_planet_is_told_of_with_its_generator_and_extent_and_sent_only_the_bricks_th
     let mut stored = Grid::new(layout);
     stored.set(block, stored_voxel, 2);
     world.data_mut().grids_mut().get_mut(planet).unwrap().voxels = stored;
-    let views = crate::grid_replication::ship_views(&world);
+    let views = crate::grid_replication::ship_views_of_every_level(&world);
     assert_eq!(views.len(), 2);
     let mut known = crate::grid_replication::KnownGrids::default();
     let region = BrickBox::around(BrickCoordinate::ORIGIN, 5);
@@ -3009,7 +3011,7 @@ fn a_planet_is_told_of_to_a_client_watching_anywhere_in_its_level_and_an_ordinar
         .unwrap()
         .set(block, VoxelCoordinate::new(1, 1, 1), 2)
         .unwrap();
-    let views = crate::grid_replication::ship_views(&world);
+    let views = crate::grid_replication::ship_views_of_every_level(&world);
     let told = |watched: Option<(LevelIndex, BrickBox)>| {
         let mut known = crate::grid_replication::KnownGrids::default();
         let messages = crate::grid_replication::grid_messages(
@@ -3239,4 +3241,96 @@ fn bricks_made_together_are_made_once_each_and_read_without_making_them_again() 
         world.grid(level).unwrap().get(block, at).unwrap();
     }
     assert_eq!(calls.load(Ordering::Relaxed) - before, 4);
+}
+
+#[test]
+fn a_level_with_only_planets_in_it_has_nothing_in_it_and_is_not_put_in_a_tick() {
+    let (mut world, walker) = world_with_a_walker();
+    let planet = planet_on(
+        &mut world,
+        100,
+        1.0e20,
+        Some(orbit_about(Centre::Point([0.0; 3]), 1.0e6, 1.0e5)),
+    );
+    assert_eq!(
+        world.levels_with_something_in_them(),
+        BTreeSet::new(),
+        "a planet alone is nothing"
+    );
+    let put_at_the_start = place_of(&world, planet);
+    let worked_out_before = world.rail_work().rail_evaluations;
+    // A minute of the world's clock, a tick at a time, with nothing in the level: the planet is where it was, and no rail was worked out (the cost of a body that nobody is near is
+    // none: `docs/decisions/scale-charter.md`, rule 1; not a time but a count, which a busy machine cannot change).
+    for tick in 1..=1_200u64 {
+        world.data.set_clock(tick);
+        world.apply_rails(20);
+    }
+    assert_eq!(place_of(&world, planet), put_at_the_start);
+    assert_eq!(world.rail_work().rail_evaluations, worked_out_before);
+    // Something comes: an entity is something, and so is a ship that is no planet.
+    let walking = walker_in_the_level(&mut world, &walker, WorldPosition::from_voxels([0.0; 3]));
+    assert_eq!(
+        world.levels_with_something_in_them(),
+        BTreeSet::from([LevelIndex::MAIN])
+    );
+    world.despawn_entity(walking);
+    assert_eq!(world.levels_with_something_in_them(), BTreeSet::new());
+    let ship = a_ship_at(&mut world, WorldPosition::from_voxels([0.0, 9.0e6, 0.0]));
+    assert_eq!(
+        world.levels_with_something_in_them(),
+        BTreeSet::from([LevelIndex::MAIN])
+    );
+    world.remove_grid(ship);
+    assert_eq!(world.levels_with_something_in_them(), BTreeSet::new());
+}
+
+#[test]
+fn what_comes_to_a_level_that_was_left_alone_finds_its_planets_where_they_would_be_if_they_had_been_put_in_every_tick()
+ {
+    let [mut lazy, mut oracle] = [false, true].map(|every_level| {
+        let (mut world, _) = world_with_a_walker();
+        world.set_placing_every_level(every_level);
+        let moon_round = planet_on(
+            &mut world,
+            100,
+            1.0e20,
+            Some(orbit_about(Centre::Point([0.0; 3]), 1.0e6, 1.0e5)),
+        );
+        planet_on(
+            &mut world,
+            10,
+            1.0e15,
+            Some(orbit_about(Centre::Grid(moon_round), 2.0e4, 3.0e3)),
+        );
+        world
+    });
+    let (_, walker) = world_with_a_walker();
+    for world in [&mut lazy, &mut oracle] {
+        for tick in 1..=600u64 {
+            world.data.set_clock(tick);
+            world.apply_rails(20);
+        }
+    }
+    let planets = |world: &ServerWorld| -> Vec<(GridId, String)> {
+        world
+            .data()
+            .grids()
+            .iter()
+            .map(|(id, ship)| (id, format!("{:?} {:?}", ship.pose, ship.linear_velocity)))
+            .collect()
+    };
+    assert_ne!(
+        planets(&lazy),
+        planets(&oracle),
+        "the level that nothing is in was not put, so that this test can tell that it is put when something comes"
+    );
+    for world in [&mut lazy, &mut oracle] {
+        walker_in_the_level(world, &walker, WorldPosition::from_voxels([0.0; 3]));
+    }
+    assert_eq!(
+        planets(&lazy),
+        planets(&oracle),
+        "what comes finds the moon round the planet where it is, to the bit"
+    );
+    assert!(lazy.level_is_placed(LevelIndex::MAIN));
 }

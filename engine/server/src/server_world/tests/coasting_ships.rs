@@ -1289,6 +1289,9 @@ fn a_ship_that_has_something_near_it_is_not_fitted_at_all() {
 #[test]
 fn a_tick_works_out_each_rail_once_though_the_rails_put_the_ships_twice() {
     let (mut world, planet) = space();
+    // (This is about what a tick works out when it puts the rails, so the rails of the level are put in every tick, though nothing is in the level: a level with nothing in it is
+    // not put at all, which `lazy_levels.rs` of the game and the tests of `wake_level` are about.)
+    world.set_placing_every_level(true);
     // Two planets on rails, the second round the first.
     let mut around = Centre::Point([0.0; 3]);
     let mut planets = Vec::new();

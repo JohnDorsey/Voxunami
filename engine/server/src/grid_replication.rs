@@ -10,7 +10,7 @@
 //! edits) are sent: the client makes the others itself, and the bricks edited later arrive as the edits of a brick it has, or as a whole brick when the
 //! edit stored it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use protocol::{GridChange, GridContent, GridState, GridTerrainState, ServerMessage};
@@ -45,27 +45,34 @@ pub(crate) struct ShipView {
 /// The ships that have anything to show: those with bricks, and a place in the world; the ones in memory, and the ones in files that the world can place without reading
 /// them (not a planet, which is brought in whatever the distance, nor one that was on a rail, whose place is not where it was put away; and not one put away by a program
 /// that did not keep the box of its bricks). In order of id.
-pub(crate) fn ship_views(world: &ServerWorld) -> Vec<ShipView> {
-    let in_memory = world.data().grids().iter().filter_map(|(id, ship)| {
-        Some(ShipView {
-            id,
-            level: ship.level,
-            pose: ship.pose,
-            bounds: ship.world_brick_bounds()?,
-            own_bounds: ship.own_brick_box()?,
-            brick_count: ship.voxels.brick_count() as u64,
-            terrain: ship.terrain.map(|terrain| GridTerrainState {
-                generator: terrain.generator.raw(),
-                extent: terrain.extent,
-            }),
-            in_a_file: false,
-        })
-    });
+pub(crate) fn ship_views(world: &ServerWorld, levels: &BTreeSet<LevelIndex>) -> Vec<ShipView> {
+    let in_memory = world
+        .data()
+        .grids()
+        .iter()
+        .filter(|(_, ship)| levels.contains(&ship.level))
+        .filter_map(|(id, ship)| {
+            Some(ShipView {
+                id,
+                level: ship.level,
+                pose: ship.pose,
+                bounds: ship.world_brick_bounds()?,
+                own_bounds: ship.own_brick_box()?,
+                brick_count: ship.voxels.brick_count() as u64,
+                terrain: ship.terrain.map(|terrain| GridTerrainState {
+                    generator: terrain.generator.raw(),
+                    extent: terrain.extent,
+                }),
+                in_a_file: false,
+            })
+        });
     let in_files = world
         .data()
         .grids()
         .parked()
-        .filter(|(_, parked)| !parked.has_terrain && !parked.on_a_rail)
+        .filter(|(_, parked)| {
+            levels.contains(&parked.level) && !parked.has_terrain && !parked.on_a_rail
+        })
         .filter_map(|(id, parked)| {
             Some(ShipView {
                 id,
@@ -81,6 +88,25 @@ pub(crate) fn ship_views(world: &ServerWorld) -> Vec<ShipView> {
     let mut views: Vec<ShipView> = in_memory.chain(in_files).collect();
     views.sort_by_key(|view| view.id);
     views
+}
+
+/// The views of the ships of every level that has a ship, for a test.
+#[cfg(test)]
+pub(crate) fn ship_views_of_every_level(world: &ServerWorld) -> Vec<ShipView> {
+    let levels: BTreeSet<LevelIndex> = world
+        .data()
+        .grids()
+        .iter()
+        .map(|(_, ship)| ship.level)
+        .chain(
+            world
+                .data()
+                .grids()
+                .parked()
+                .map(|(_, parked)| parked.level),
+        )
+        .collect();
+    ship_views(world, &levels)
 }
 
 /// How many ships a client is told of, and how.

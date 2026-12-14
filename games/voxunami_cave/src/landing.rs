@@ -44,7 +44,24 @@ pub fn arrival_planet(world: &ServerWorld, level: LevelIndex) -> Option<(GridId,
 /// The place of the eyes of a player standing on the ground at the top of the planet that players arrive on in `level` (the first planet in it, or the one the game names:
 /// [`arrival_planet`]), the highest of the voxels of the column of the planet's +y axis that are not air, with what has been dug or built there counted, in the world's axes; `None` if the
 /// level has no planet, or its column is air all through, or cannot be read.
+///
+/// **The level must have its rails put where the clock says** (`ServerWorld::wake_level`): a level that nothing is in is not put in a tick, so the planet's place in it may be where it was when
+/// the last of them left. What brings something to a level calls `wake_level` first; a debug build says so if it did not.
 pub fn on_a_planet(
+    world: &ServerWorld,
+    level: LevelIndex,
+    block_channel: ChannelIndex,
+    air: u32,
+) -> Option<WorldPosition> {
+    debug_assert!(
+        world.level_is_placed(level),
+        "the rails of the level were not put where the clock says before a place on its planet was worked out; call `ServerWorld::wake_level` first"
+    );
+    on_a_planet_wherever_it_is(world, level, block_channel, air)
+}
+
+/// As [`on_a_planet`], for what does not depend on where the planet is in the world (the warming up of the bricks of its pole, which are in the planet's own coordinates).
+fn on_a_planet_wherever_it_is(
     world: &ServerWorld,
     level: LevelIndex,
     block_channel: ChannelIndex,
@@ -111,7 +128,7 @@ pub fn warm_up_the_poles(world: &ServerWorld, block_channel: ChannelIndex, air: 
         .filter_map(|(level, _, _)| arrival_planet(world, level).map(|(id, _)| (id, level)))
         .collect();
     for (id, level) in planets {
-        let Some(pole) = on_a_planet(world, level, block_channel, air) else {
+        let Some(pole) = on_a_planet_wherever_it_is(world, level, block_channel, air) else {
             continue;
         };
         let Some(there) = world

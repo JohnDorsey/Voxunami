@@ -430,6 +430,7 @@ fn answered(
         // A ship that could not be found.
         match event.choice {
             GO_TO_SPAWN => {
+                context.world().wake_level(level);
                 let spawn = (spawn.0)(context.world(), level);
                 put_in_the_level(context, presence, client, level, spawn);
             }
@@ -501,6 +502,7 @@ fn answered(
             drop(obstacles);
             // The ship is left where it is, and is nobody's to wait for any more: whoever comes near it finds it.
             let _ = context.world().set_parked_ship_waits(ship, false);
+            context.world().wake_level(level);
             let spawn = (spawn.0)(context.world(), level);
             put_in_the_level(context, presence, client, level, spawn);
             return;
