@@ -568,10 +568,18 @@ fn update(world: &mut ServerWorld, presence: &SharedPresence, state: &Mutex<Stat
     let keep = squared(settings.unload_distance * ShipSettings::HYSTERESIS);
 
     // What each ship, in memory or in a file, is from the players.
+    // (A planet that is frozen, in a level that no player is in, is left out: nothing is asked of it. It is no member of a group (a planet is in none), it is as far as it can
+    // be, so it is not thawed, and it is not put away. What a level that nothing is in costs is then a look at each planet's flags, not its box and its distance. A planet that
+    // is not frozen yet is looked at, and frozen, in the first tick.)
+    let levels_with_players: BTreeSet<LevelIndex> =
+        players.iter().map(|(_, level)| *level).collect();
     let in_memory: Vec<(GridId, f64, &MovingGrid)> = world
         .data()
         .grids()
         .iter()
+        .filter(|(_, ship)| {
+            !(ship.terrain.is_some() && ship.frozen && !levels_with_players.contains(&ship.level))
+        })
         .map(|(id, ship)| {
             let bounds: Option<BrickBox> = ship.world_brick_bounds();
             let away = squared_distance_to_players(&players, ship.level, |player| match bounds {
@@ -597,17 +605,24 @@ fn update(world: &mut ServerWorld, presence: &SharedPresence, state: &Mutex<Stat
     // Ships that are coupled are kept as one, by the nearest of them (a ship in a file counts, one that waits for its pilot too).
     // (A planet is in no group of cars: it is never put away, and its box reaches as far as its ground does, so a car coupled to it would be near whoever is near the planet. A
     // car that is coupled to the ground is kept by its own distance, and its pair is remembered while it is in a file: the joint is made again when it is back.)
-    let planets: BTreeSet<GridId> = in_memory
-        .iter()
-        .filter(|(_, _, ship)| ship.terrain.is_some())
-        .map(|(id, ..)| *id)
-        .collect();
-    let couplings: BTreeSet<(GridId, GridId)> = world
-        .coupled_ships()
-        .iter()
-        .filter(|(first, second)| !planets.contains(first) && !planets.contains(second))
-        .copied()
-        .collect();
+    // (The planets are found among all the grids, those left out above too: a car may be coupled to the ground of one. Nearly always there are no couplings.)
+    let couplings: BTreeSet<(GridId, GridId)> = if world.coupled_ships().is_empty() {
+        BTreeSet::new()
+    } else {
+        let planets: BTreeSet<GridId> = world
+            .data()
+            .grids()
+            .iter()
+            .filter(|(_, ship)| ship.terrain.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        world
+            .coupled_ships()
+            .iter()
+            .filter(|(first, second)| !planets.contains(first) && !planets.contains(second))
+            .copied()
+            .collect()
+    };
     let groups = Groups::of(
         &couplings,
         in_memory

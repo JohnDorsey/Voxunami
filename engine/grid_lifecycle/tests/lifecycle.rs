@@ -336,6 +336,59 @@ fn a_planet_is_frozen_when_no_player_is_near_but_is_never_put_away_so_that_it_ca
     assert!(rig.in_memory(planet) && !rig.frozen(planet));
 }
 
+/// What the lifecycle leaves alone costs a world nothing (`docs/many-bodies-options.md`, step 3): a planet that is frozen, in a level that nobody is in, is not looked at. So what
+/// it was asked before must still be what happens to it: frozen once and counted once, left alone however long nobody comes, let go in the tick a player is near it, and frozen
+/// again when the player leaves.
+#[test]
+fn a_planet_in_a_level_that_nobody_is_in_is_frozen_once_and_is_let_go_when_a_player_comes() {
+    let (mut rig, ships) = Rig::new(settings(), &[0]);
+    let planet = ships[0];
+    rig.in_a_tick(move |world| {
+        let generator = world.data().main().terrain.default_generator();
+        world
+            .set_grid_terrain(
+                planet,
+                GridTerrain {
+                    generator,
+                    extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
+                    mass: 1.0e20,
+                },
+            )
+            .unwrap();
+    });
+    rig.player_at(-50.0);
+    assert!(!rig.frozen(planet), "a player is near it");
+    let (presence, client): (_, ClientId) = (
+        rig.presence.clone(),
+        rig.server.connected_clients().next().unwrap(),
+    );
+    // The player goes to the other level: nobody is in the planet's.
+    let (leaving, returning) = (presence.clone(), presence.clone());
+    rig.in_a_tick(move |world| lock(&leaving).move_to_level(client, second(), world));
+    assert!(rig.frozen(planet));
+    // (It was frozen before the player came, too, when nobody was anywhere: the counts are kept from here.)
+    let (frozen_so_far, thawed_so_far) = (rig.report().frozen, rig.report().thawed);
+    // However long nobody comes it is left as it is: nothing is counted again, and it is not put away (a planet never is).
+    for _ in 0..50 {
+        rig.tick();
+    }
+    assert!(rig.frozen(planet) && rig.in_memory(planet));
+    assert_eq!(
+        (rig.report().frozen, rig.report().thawed),
+        (frozen_so_far, thawed_so_far)
+    );
+    // A player who comes back near it lets it go: the planet is looked at again as soon as someone is in its level.
+    rig.in_a_tick(move |world| lock(&returning).move_to_level(client, LevelIndex::MAIN, world));
+    rig.player_at(-50.0);
+    assert!(!rig.frozen(planet));
+    assert_eq!(rig.report().thawed, thawed_so_far + 1);
+    // And when the player leaves again, it is frozen again, and counted.
+    let leaving_again = presence;
+    rig.in_a_tick(move |world| lock(&leaving_again).move_to_level(client, second(), world));
+    assert!(rig.frozen(planet));
+    assert_eq!(rig.report().frozen, frozen_so_far + 1);
+}
+
 #[test]
 fn a_planet_that_is_in_a_file_is_brought_back_whatever_the_distance_and_an_ordinary_ship_is_not() {
     let (mut rig, ships) = Rig::new(settings(), &[0, 10]);

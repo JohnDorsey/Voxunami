@@ -236,22 +236,32 @@ pub(super) struct Neighbours {
 }
 
 impl Neighbours {
+    /// What is in the way, found for the levels that have a ship in them: **a planet of a level with no ship is in no ship's way**, a sphere or a carrier is asked of a ship by its level,
+    /// and so nothing in such a level is looked at (a level with a thousand planets and no ship costs this nothing). The ships are asked, so the levels are of the ships in memory.
     pub(super) fn of(world: &ServerWorld) -> Neighbours {
+        let levels_with_ships: BTreeSet<LevelIndex> = world
+            .data
+            .grids()
+            .iter()
+            .filter(|(_, grid)| grid.terrain.is_none())
+            .map(|(_, grid)| grid.level)
+            .collect();
         let (mut ships, mut planets) = (Vec::new(), Vec::new());
         for (id, grid) in world.data.grids().iter() {
-            let body = Body::of(grid);
             if grid.terrain.is_some() {
-                planets.push((id, body));
+                if levels_with_ships.contains(&grid.level) {
+                    planets.push((id, Body::of(grid)));
+                }
             } else {
-                ships.push((id, body));
+                ships.push((id, Body::of(grid)));
             }
         }
         Neighbours {
             ships: ShipsInTheWay::find(&ships),
             bodies: ships.into_iter().collect(),
             planets,
-            spheres: world.spheres(),
-            carriers: world.carriers(),
+            spheres: world.spheres_in(Some(&levels_with_ships)),
+            carriers: world.carriers_in(Some(&levels_with_ships)),
         }
     }
 
@@ -714,8 +724,8 @@ impl ServerWorld {
         let (spheres, carriers): (&[Sphere], &[Carrier]) = match known {
             Some(known) => (&known.spheres, &known.carriers),
             None => {
-                spheres_here = self.spheres();
-                carriers_here = self.carriers();
+                spheres_here = self.spheres_in(None);
+                carriers_here = self.carriers_in(None);
                 (&spheres_here, &carriers_here)
             }
         };
@@ -784,12 +794,13 @@ impl ServerWorld {
             .map(|(id, _)| id)
     }
 
-    /// Every planet that has a sphere of influence, in the order of their numbers.
-    fn spheres(&self) -> Vec<Sphere> {
+    /// Every planet that has a sphere of influence, in the order of their numbers; only those of `levels`, if they are given.
+    fn spheres_in(&self, levels: Option<&BTreeSet<LevelIndex>>) -> Vec<Sphere> {
         self.data
             .grids()
             .iter()
             .filter(|(_, other)| other.terrain.is_some())
+            .filter(|(_, other)| levels.is_none_or(|levels| levels.contains(&other.level)))
             .filter_map(|(id, other)| {
                 Some(Sphere {
                     id,

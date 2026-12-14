@@ -2230,9 +2230,15 @@ impl ServerWorld {
 
     /// The planets on a rail, with where each is and how far it carries.
     fn carriers(&self) -> Vec<Carrier> {
+        self.carriers_in(None)
+    }
+
+    /// The planets on a rail, as [`ServerWorld::carriers`], only those of `levels` if they are given.
+    fn carriers_in(&self, levels: Option<&BTreeSet<LevelIndex>>) -> Vec<Carrier> {
         self.data
             .grids()
             .iter()
+            .filter(|(_, ship)| levels.is_none_or(|levels| levels.contains(&ship.level)))
             .filter_map(|(id, ship)| {
                 Some(Carrier {
                     id,
