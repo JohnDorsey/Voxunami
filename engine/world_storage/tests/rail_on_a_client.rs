@@ -236,6 +236,11 @@ fn what_a_rail_costs_a_client_to_place_is_measured() {
     let (_, numbers) = bodies(&game, 5);
     let rails = system(&numbers);
     let (mut world, _) = world_with(&game, &rails);
+    let sizes: Vec<usize> = rails
+        .iter()
+        .map(|(rail, _)| encode_rail(rail).len())
+        .collect();
+    println!("a rail as it goes over a wire, in bytes: {sizes:?}");
     let rounds = 200u64;
     let started = Instant::now();
     for round in 0..rounds {
