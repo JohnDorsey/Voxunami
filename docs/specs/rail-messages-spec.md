@@ -137,7 +137,7 @@ into `world_storage::rail`, which the server's loop calls for a ship that is alo
 
 ## 11. Built (2026-12-15), measured, and where it differs from the text above
 
-Commits on `graphics-world-painting`: the probe (929c4fc), this spec (7186065), `place_on_a_rail` (86f4b19), the protocol and the client (d1a59a8, 7a2f2f0 for the golden pins), and the server with the end-to-end proof (the commit after them). Protocol 23.
+Commits on `graphics-world-painting`: the probe (929c4fc), this spec (7186065), `place_on_a_rail` (86f4b19), the protocol and the client (d1a59a8, 7a2f2f0 for the golden pins), and the server with the end-to-end proof, the docs and the fix of a flaky worker test (7389816). Protocol 23.
 
 **Measured (verified, release, on the shared machine).**
 - **The proof of section 3** (`engine/end_to_end_tests/tests/rails_to_clients.rs`): a real server and real clients run the same scripted world twice, sending every place and telling the rails. The script has a planet and a moon on rails, a player that joins at tick 300, a rail set at 500, a clock that jumps by 123,456 at 700 and the moon taken off its rail at 900. **The views of both players are equal after every tick of 1,000**, and a replay of the recording rebuilds every view. Four mutants (the client a clock late, the client ignoring the clock the server sets, a changed rail not told, the server never sending the clock) are killed by it.
