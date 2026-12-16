@@ -44,10 +44,24 @@ Billions of stars cannot be ships: **a body must cost nothing until something is
 | **Dormant body** | a body that has a record (a rail and a generator) and is placed when asked | none until asked | the world (a few hundred bytes), or made from a catalogue number |
 | **Engaged body** | a body that something is near (in what it carries, in its pull's reach), or whose ancestor is | what it costs now: 13 to 27 microseconds, placed every tick | placed ships |
 
-A body is **engaged** when a ship, a player or an item is within its sphere (the one that it carries, `sphere_of`, or the one it pulls inside), and so is every body it goes round up to the root (a moon's place needs its
+A body is **engaged** when a ship, a player or an item is within its sphere (the one that it carries, `sphere_of`, or the one it pulls inside, **which no body has today: see "What the engaged set needs first"**), and so is every body it goes round up to the root (a moon's place needs its
 planet's and the star's). Everything else is dormant: its place is worked out when something asks (a command, a script, a map) and not otherwise. **Promotion** (catalogue to dormant: a star's system is generated from its
 number the first time a player is near enough to matter, and dropped when they leave, keeping only what players changed) is the same idea one tier up. The galaxies are frames: a galaxy is a body with a rail (its
 motion) and the stars in it are catalogue rows in its frame, so a galaxy that moves moves them all by one evaluation.
+
+## What the engaged set needs first (found 2026-12-16)
+
+The tiers above speak of a sphere that a body "pulls inside". **There is no such sphere** (a mistake of this document): `ServerWorld::gravity_at` adds the pull of every ship of the level that weighs at least what pulls (1e19 kg in Cave), however far it is. So a body that heavy cannot be left unplaced while anything in its level falls.
+
+**[measured]** (a throwaway probe, not kept) in Cosmos, 100 m above the Earth, when the world is new: the Sun pulls 6.1e-3 m/s^2 (left out for what the Earth carries), the Earth 9.8, the Moon 3.1e-5, Jupiter 2.7e-7, Saturn 2.3e-8, Venus 1.1e-8, and Uranus, Mars, Mercury and Neptune less than 1e-9. With 1,000 bodies in a level that has a walker a tick costs 13.7 ms (release), 11.3 of them the placing; bodies heavy enough to pull add 0.2.
+
+Ways to go:
+
+1. **A floor under the pull** (the one I would take if the set is built): a body must pull only where its pull is at least a floor, a server setting. With a floor of 1e-6 m/s^2 only the Sun, the Earth and the Moon pull at the Earth, the Sun reaches 1.15e13 m (past Neptune) and Jupiter 3.6e11 m. What a planet carries would be the more right for it, because the planet itself, on its rail, does not fall toward the others. A drifting ship that is not on a rail would miss at most 3.7 km a day for each pull left out **[calculated]**; a ship on a coasting rail feels one body already **[read]**.
+2. **Every pull kept**: only bodies lighter than what pulls can sleep (asteroids, rubble), and Cosmos gains nothing.
+3. Place the far bodies cheaply and not exactly. That is step 6, which the owner set aside.
+
+The rest of the work is the same for 1 and 2: how far from what it goes round each rail can reach, so that a sleeping body need not be placed to be ruled out, and every pass over the ships must leave the sleeping ones out (gravity, carrying, what is near, the ships' views, the bodies' plugin, the lifecycle). **What it would save today:** in Cosmos, nine bodies at 13 to 27 microseconds, 0.1 to 0.25 ms of a tick of 50 **[calculated]**. It pays where one level has hundreds of bodies, which no content has.
 
 ## The costs, one by one, and what removes each
 
@@ -88,3 +102,4 @@ Steps 2 to 4 also make **time warp** free for the unengaged (a jump in the clock
 2. **Is a star's system generated from its number** (the same for everyone, in every world) or is it part of the world's secret like the materials? (Both are a function of the number; the first is public and the same in
    every world.)
 3. **Should far galaxies' stars be generated** when no catalogue has them, as above?
+4. **A floor under the pull** ("What the engaged set needs first"): yes, and how high? Or every pull kept, and only light bodies ever sleep?
