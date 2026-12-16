@@ -406,7 +406,8 @@ const PINNED_RECORDING_LENGTH: usize = 84_932;
 // old values passed. This session has no materials, so it is told none.
 // The graphics branch merged into `main` (2026-12-08; protocol 21): the checksum is measured.
 // Looks by name (2026-12-08; protocol 22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
-const PINNED_RECORDING_CHECKSUM: u32 = 1_173_970_739;
+// Rails told once (2026-12-15; protocol 23): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
+const PINNED_RECORDING_CHECKSUM: u32 = 2_318_971_288;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {
