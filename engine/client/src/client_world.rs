@@ -8,6 +8,7 @@ use voxel_grid::Grid;
 use voxel_space::{
     BrickBox, BrickCoordinate, GridId, GridPose, LevelIndex, Orientation, WorldPosition,
 };
+use world_storage::rail::RailMemo;
 use world_storage::{LevelData, LoadContext, LoadReport, ParsedWorld, SourceTranslator, WorldData};
 
 use crate::client_entities::{ClientEntities, ClientEntity};
@@ -135,6 +136,12 @@ pub struct ClientWorld {
     watched_free: Vec<BrickBox>,
     entities: ClientEntities,
     grids: ClientGrids,
+    /// What the orbits of the ships placed by their rails say, kept (it never changes an answer).
+    rail_memory: RailMemo,
+    /// The clock of the end of this tick if the server set it (`ServerMessage::WorldClockSet`), instead of the tick before plus one.
+    pending_clock: Option<u64>,
+    /// The places the server sent with the rails of this tick, to be checked against the client's own when it has placed the ships at the end of the tick.
+    rail_checks: Vec<(GridId, GridPose)>,
 }
 
 impl ClientWorld {
@@ -171,6 +178,9 @@ impl ClientWorld {
                 watched_free: Vec::new(),
                 entities: ClientEntities::default(),
                 grids: ClientGrids::default(),
+                rail_memory: RailMemo::default(),
+                pending_clock: None,
+                rail_checks: Vec::new(),
             },
             report,
         ))
@@ -372,7 +382,26 @@ impl ClientWorld {
                     });
                 }
                 self.tick = tick;
-                self.world_clock = self.world_clock.saturating_add(1);
+                // (The clock goes on a tick, unless the server said what it is: a jump, or a clock that runs faster.)
+                self.world_clock = self
+                    .pending_clock
+                    .take()
+                    .unwrap_or_else(|| self.world_clock.saturating_add(1));
+                // (And the ships that the server told this client the rails of are where their rails say at that time.)
+                let placed = self.grids.place_railed(
+                    self.world_clock,
+                    self.info.ticks_per_second,
+                    &mut self.rail_memory,
+                    &mut self.rail_checks,
+                )?;
+                Ok(placed.then_some(ClientEvent::GridsChanged))
+            }
+            ServerMessage::GridRails(entries) => {
+                self.grids.set_rails(entries, &mut self.rail_checks)?;
+                Ok(Some(ClientEvent::GridsChanged))
+            }
+            ServerMessage::WorldClockSet { clock } => {
+                self.pending_clock = Some(clock);
                 Ok(None)
             }
             ServerMessage::GameMessage { kind, payload } => {

@@ -34,6 +34,20 @@ pub enum ClientError {
     GridAlreadyKnown(GridId),
     #[error("the server named {0}, which this client was not told of")]
     UnknownGrid(GridId),
+    #[error("the server sent a rail for {0} that cannot be read")]
+    BadRail(GridId),
+    #[error(
+        "the server gave {grid} a rail that goes round {parent}, which is not a ship with a lower number that this client places from a rail"
+    )]
+    RailParent { grid: GridId, parent: GridId },
+    #[error(
+        "the server sent a place for {0}, which it told this client to place itself, and the client's own place for it is another"
+    )]
+    RailDisagrees(GridId),
+    #[error(
+        "the server sent a place for {0}, which it told this client to place itself from its rail"
+    )]
+    PosedARailedGrid(GridId),
     #[error("the server sent a brick of {0}, which it told of as far away, a ship that has none")]
     BrickOfAFarGrid(GridId),
     #[error("the server named {0}, which its world description does not have")]

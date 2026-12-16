@@ -210,6 +210,8 @@ fn shown_by(
         | ServerMessage::GridsSpawned(_)
         | ServerMessage::GridsChanged(_)
         | ServerMessage::GridsDespawned(_)
+        | ServerMessage::GridRails(_)
+        | ServerMessage::WorldClockSet { .. }
         | ServerMessage::PackageReplaced { .. }
         | ServerMessage::Packs { .. }
         | ServerMessage::PackChunk { .. }

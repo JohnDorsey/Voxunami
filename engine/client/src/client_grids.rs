@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use protocol::{GridChange, GridContent, GridState};
+use protocol::{GridChange, GridContent, GridRail, GridState};
 use terrain::GeneratorId;
 use voxel_grid::{Brick, Grid};
 use voxel_space::{BrickBox, GridId, GridPose, LevelIndex};
+use world_storage::rail::{ParentState, Rail, RailMemo, RailTime, decode_rail, place_on_a_rail};
 
 use crate::error::ClientError;
 
@@ -26,6 +27,9 @@ pub struct ClientGrid {
     pub terrain: Option<ClientGridTerrain>,
     /// For a ship that is told of as far (no brick is sent for it, only nodes): the bricks it occupies, in its own coordinates.
     pub far: Option<BrickBox>,
+    /// The rail the server told this client to place the ship by, at the end of every tick, from the world's clock (`docs/specs/rail-messages-spec.md`); `None` for a ship the
+    /// server poses.
+    pub rail: Option<Rail>,
 }
 
 /// The ships a client has been told of, built only from the stream.
@@ -82,6 +86,7 @@ impl ClientGrids {
                     voxels: make_voxels(),
                     terrain,
                     far,
+                    rail: None,
                 },
             );
         }
@@ -90,12 +95,126 @@ impl ClientGrids {
 
     pub(crate) fn change(&mut self, changes: Vec<GridChange>) -> Result<(), ClientError> {
         for change in changes {
-            self.grids
+            let grid = self
+                .grids
                 .get_mut(&change.id)
-                .ok_or(ClientError::UnknownGrid(change.id))?
-                .pose = change.pose;
+                .ok_or(ClientError::UnknownGrid(change.id))?;
+            // (A ship the client places itself is never posed by the server: a message that does is a server that has not kept the rule, and the client says so.)
+            if grid.rail.is_some() {
+                return Err(ClientError::PosedARailedGrid(change.id));
+            }
+            grid.pose = change.pose;
         }
         Ok(())
+    }
+
+    /// Takes in what the server said of how ships move: a ship given a rail is placed by it from the end of this tick, and a ship given none is the server's to pose again, at the
+    /// place sent. The ships are named in order of id, so that a ship that goes round another has it before it. A ship given a rail has its place checked at the end of the
+    /// tick, after it is placed: `checks` is where they wait.
+    pub(crate) fn set_rails(
+        &mut self,
+        entries: Vec<GridRail>,
+        checks: &mut Vec<(GridId, GridPose)>,
+    ) -> Result<(), ClientError> {
+        for entry in entries {
+            let rail = match &entry.rail {
+                None => None,
+                Some(bytes) => {
+                    let rail = decode_rail(bytes).map_err(|_| ClientError::BadRail(entry.id))?;
+                    if let Some(parent) = rail.goes_round() {
+                        let held = parent < entry.id
+                            && self
+                                .grids
+                                .get(&parent)
+                                .is_some_and(|parent| parent.rail.is_some());
+                        if !held {
+                            return Err(ClientError::RailParent {
+                                grid: entry.id,
+                                parent,
+                            });
+                        }
+                    }
+                    Some(rail)
+                }
+            };
+            let grid = self
+                .grids
+                .get_mut(&entry.id)
+                .ok_or(ClientError::UnknownGrid(entry.id))?;
+            match rail {
+                None => {
+                    grid.rail = None;
+                    grid.pose = entry.pose;
+                }
+                Some(rail) => {
+                    // (A body that only turns stays where it is: the place it stays at is the server's.)
+                    if rail.orbit.is_none() {
+                        grid.pose.position = entry.pose.position;
+                    }
+                    grid.rail = Some(rail);
+                    checks.push((entry.id, entry.pose));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts every ship that has a rail where it says at `clock` (whole ticks, `ticks_per_second` of them to a second), in order of id, so that what a ship goes round is in place
+    /// before it. Then checks the places the server sent with the rails of this tick against these. Whether any ship was placed.
+    pub(crate) fn place_railed(
+        &mut self,
+        clock: u64,
+        ticks_per_second: u32,
+        memory: &mut RailMemo,
+        checks: &mut Vec<(GridId, GridPose)>,
+    ) -> Result<bool, ClientError> {
+        let railed: Vec<GridId> = self
+            .grids
+            .iter()
+            .filter(|(_, grid)| grid.rail.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let time = RailTime::of_tick(clock, ticks_per_second);
+        for &id in &railed {
+            let rail = self.grids[&id].rail.as_ref().expect("it was just listed");
+            let parent = match rail.goes_round() {
+                None => None,
+                Some(parent) => {
+                    let held = self
+                        .grids
+                        .get(&parent)
+                        .filter(|held| parent < id && held.rail.is_some())
+                        .ok_or(ClientError::RailParent { grid: id, parent })?;
+                    Some(ParentState {
+                        position: held.pose.position,
+                        // (A ship is put where it is by its rail alone: a speed is the server's, and nothing here keeps one.)
+                        velocity: [0.0; 3],
+                    })
+                }
+            };
+            let grid = self.grids.get_mut(&id).expect("it was just listed");
+            let rail = grid.rail.as_ref().expect("it was just listed");
+            // (A place the world cannot hold leaves the ship where it was, as the server leaves it.)
+            if let Some(placement) = place_on_a_rail(id, rail, time, memory, parent) {
+                if let Some(middle) = placement.middle {
+                    grid.pose.position = middle;
+                }
+                if let Some(orientation) = placement.orientation {
+                    grid.pose.orientation = orientation;
+                }
+            }
+        }
+        memory.keep_only(|id| railed.binary_search(&id).is_ok());
+        for (id, pose) in checks.drain(..) {
+            // (A ship that was given a rail and then none in the same tick has nothing to check.)
+            if let Some(grid) = self.grids.get(&id)
+                && grid.rail.is_some()
+                && grid.pose != pose
+            {
+                return Err(ClientError::RailDisagrees(id));
+            }
+        }
+        Ok(!railed.is_empty())
     }
 
     pub(crate) fn despawn(&mut self, ids: Vec<GridId>) -> Result<(), ClientError> {

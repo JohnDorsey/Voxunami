@@ -243,7 +243,9 @@ fn the_scenario_exercises_every_kind_of_message() {
             | ServerMessage::EntitiesDespawned(_) => panic!("this scenario has no entities"),
             ServerMessage::GridsSpawned(_)
             | ServerMessage::GridsChanged(_)
-            | ServerMessage::GridsDespawned(_) => panic!("this scenario has no ships"),
+            | ServerMessage::GridsDespawned(_)
+            | ServerMessage::GridRails(_) => panic!("this scenario has no ships"),
+            ServerMessage::WorldClockSet { .. } => panic!("this scenario sets no clock"),
             ServerMessage::PackageReplaced { .. } => panic!("this scenario replaces no package"),
             ServerMessage::Packs { .. } | ServerMessage::PackChunk { .. } => {
                 panic!("this scenario has no packs")

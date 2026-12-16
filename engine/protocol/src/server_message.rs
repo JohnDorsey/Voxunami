@@ -42,6 +42,8 @@ const KIND_PACK_CHUNK: u8 = 18;
 const KIND_PLANET_MATERIALS: u8 = 19;
 const KIND_MATERIALS_MET: u8 = 20;
 const KIND_CHAT: u8 = 21;
+const KIND_GRID_RAILS: u8 = 22;
+const KIND_WORLD_CLOCK_SET: u8 = 23;
 
 /// The most slots a planet's set of materials may have: a message with more is malformed.
 pub const MAXIMUM_MATERIAL_SLOTS: usize = 256;
@@ -154,6 +156,22 @@ pub struct GridState {
     pub content: GridContent,
 }
 
+/// The most bytes a rail may have on the wire, as `world_storage::rail::encode_rail` writes it (a rail of 128-bit elements is 78 to 155): a longer one is malformed.
+pub const MAXIMUM_RAIL_LENGTH: usize = 4096;
+
+/// What a client is told of how a ship moves: its rail, or that the server poses it again (`docs/specs/rail-messages-spec.md`, section 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GridRail {
+    /// A ship the client knows, never the root grid of a level.
+    pub id: GridId,
+    /// `Some`: the rail as `encode_rail` writes it (at most [`MAXIMUM_RAIL_LENGTH`] bytes), from which the client places the ship itself at the end of every tick, and the server sends
+    /// no `GridsChanged` for it. `None`: the server poses the ship again.
+    pub rail: Option<Vec<u8>>,
+    /// Where the server has the ship at the end of this tick. A client that places the ship checks its own against it; for a ship whose rail has no orbit, its position is the one the
+    /// client keeps.
+    pub pose: GridPose,
+}
+
 /// A ship the client knows that moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridChange {
@@ -245,6 +263,12 @@ pub enum ServerMessage {
     GridsChanged(Vec<GridChange>),
     /// Ships the client knew that left the region it watches or no longer exist, in order of id. The client forgets their bricks.
     GridsDespawned(Vec<GridId>),
+    /// Ships whose rail the client is told, or no longer told, in order of id; sent after the `GridsSpawned` of the same tick. (Protocol version 23.)
+    GridRails(Vec<GridRail>),
+    /// The time of the world at the end of this tick is `clock` (whole ticks since the world was made, as `Welcome::world_clock`): sent as the first message of a tick whenever it is not
+    /// the clock of the last tick plus one (a jump of the clock, or a clock that runs faster). The client sets its clock to it at `TickCompleted` in place of adding one. (Protocol
+    /// version 23.)
+    WorldClockSet { clock: u64 },
     /// The package the client holds is replaced by this one, from this tick on, and the registries have the entries appended that are listed (registries in order of
     /// their kinds, none empty, no entry twice). The first message of a tick, so that what follows it in the tick is read with the new tables. A server swaps its own
     /// content at the start of the same tick (`docs/specs/package-replacement-spec.md`). (Protocol version 12.)
@@ -454,6 +478,26 @@ impl ServerMessage {
                     write_grid(&mut writer, change.id);
                     write_grid_pose(&mut writer, &change.pose);
                 }
+            }
+            Self::GridRails(rails) => {
+                writer.write_u8(KIND_GRID_RAILS);
+                writer.write_varint(rails.len() as u64);
+                for entry in rails {
+                    write_grid(&mut writer, entry.id);
+                    write_grid_pose(&mut writer, &entry.pose);
+                    match &entry.rail {
+                        None => writer.write_u8(0),
+                        Some(rail) => {
+                            debug_assert!(rail.len() <= MAXIMUM_RAIL_LENGTH, "a rail is too long");
+                            writer.write_u8(1);
+                            writer.write_bytes(rail);
+                        }
+                    }
+                }
+            }
+            Self::WorldClockSet { clock } => {
+                writer.write_u8(KIND_WORLD_CLOCK_SET);
+                writer.write_u64(*clock);
             }
             Self::GridsDespawned(ids) => {
                 writer.write_u8(KIND_GRIDS_DESPAWNED);
@@ -732,6 +776,36 @@ impl ServerMessage {
                 }
                 Self::GridsChanged(changes)
             }
+            KIND_GRID_RAILS => {
+                // An id, a pose and whether there is a rail (at least 31 bytes).
+                let count = reader.read_count(31)?;
+                let mut rails = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = read_ship(&mut reader)?;
+                    let pose = read_grid_pose(&mut reader)?;
+                    let rail = match reader.read_u8()? {
+                        0 => None,
+                        1 => {
+                            let bytes = reader.read_bytes()?;
+                            if bytes.len() > MAXIMUM_RAIL_LENGTH {
+                                return Err(DecodeError::Invalid("a rail is too long").into());
+                            }
+                            Some(bytes.to_vec())
+                        }
+                        _ => {
+                            return Err(DecodeError::Invalid(
+                                "a ship has a rail or has none, and nothing else",
+                            )
+                            .into());
+                        }
+                    };
+                    rails.push(GridRail { id, rail, pose });
+                }
+                Self::GridRails(rails)
+            }
+            KIND_WORLD_CLOCK_SET => Self::WorldClockSet {
+                clock: reader.read_u64()?,
+            },
             KIND_GRIDS_DESPAWNED => {
                 let count = reader.read_count(1)?;
                 let mut ids = Vec::with_capacity(count);
@@ -1177,6 +1251,26 @@ mod tests {
                 pose: sample_grid_pose(0),
             }]),
             ServerMessage::GridsDespawned(vec![ship(), GridId::new(GridId::FIRST_ALLOCATED + 300)]),
+            ServerMessage::GridRails(vec![
+                GridRail {
+                    id: ship(),
+                    rail: Some(vec![7; 155]),
+                    pose: sample_grid_pose(0),
+                },
+                GridRail {
+                    id: GridId::new(GridId::FIRST_ALLOCATED + 300),
+                    rail: None,
+                    pose: sample_grid_pose(-5),
+                },
+                GridRail {
+                    id: ship(),
+                    rail: Some(vec![1; MAXIMUM_RAIL_LENGTH]),
+                    pose: sample_grid_pose(i128::from(u32::MAX)),
+                },
+            ]),
+            ServerMessage::GridRails(Vec::new()),
+            ServerMessage::WorldClockSet { clock: 0 },
+            ServerMessage::WorldClockSet { clock: u64::MAX },
             ServerMessage::PackageReplaced {
                 appended: vec![
                     RegistryAdditions {
@@ -1828,11 +1922,90 @@ mod tests {
                 pose: sample_grid_pose(0),
             }]),
             ServerMessage::GridsDespawned(vec![root]),
+            ServerMessage::GridRails(vec![GridRail {
+                id: root,
+                rail: None,
+                pose: sample_grid_pose(0),
+            }]),
         ] {
             assert!(
                 ServerMessage::decode(&message.encode()).is_err(),
                 "{message:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_rails_of_ships_and_a_set_clock_are_written_as_the_spec_says() {
+        // Kind 22, a count, then for each ship its id, its pose, a flag and the rail with its length.
+        let pose = sample_grid_pose(0);
+        let mut expected = vec![22, 1];
+        expected.extend(
+            ServerMessage::GridsChanged(vec![GridChange { id: ship(), pose }]).encode()[2..].iter(),
+        );
+        expected.extend([1, 3, 9, 8, 7]);
+        assert_eq!(
+            ServerMessage::GridRails(vec![GridRail {
+                id: ship(),
+                rail: Some(vec![9, 8, 7]),
+                pose,
+            }])
+            .encode(),
+            expected
+        );
+        let mut none = vec![22, 1];
+        none.extend(
+            ServerMessage::GridsChanged(vec![GridChange { id: ship(), pose }]).encode()[2..].iter(),
+        );
+        none.push(0);
+        assert_eq!(
+            ServerMessage::GridRails(vec![GridRail {
+                id: ship(),
+                rail: None,
+                pose,
+            }])
+            .encode(),
+            none
+        );
+        let mut clock = vec![23];
+        clock.extend(0x0102_0304_0506_0708u64.to_le_bytes());
+        assert_eq!(
+            ServerMessage::WorldClockSet {
+                clock: 0x0102_0304_0506_0708
+            }
+            .encode(),
+            clock
+        );
+    }
+
+    #[test]
+    fn a_malformed_rail_message_is_refused() {
+        let pose = sample_grid_pose(0);
+        let good = ServerMessage::GridRails(vec![GridRail {
+            id: ship(),
+            rail: Some(vec![5; 10]),
+            pose,
+        }])
+        .encode();
+        // The flag is at the end of the pose, before the length: a flag that is neither 0 nor 1.
+        let flag_position = good.len() - 10 - 1 - 1;
+        assert_eq!(good[flag_position], 1);
+        let mut wrong_flag = good.clone();
+        wrong_flag[flag_position] = 2;
+        assert!(ServerMessage::decode(&wrong_flag).is_err());
+        // A rail longer than the most (the message up to the flag, then a flag and a length that is one too many).
+        let mut too_long = good[..flag_position].to_vec();
+        too_long.push(1);
+        let mut writer = ByteWriter::new();
+        writer.write_bytes(&vec![5; MAXIMUM_RAIL_LENGTH + 1]);
+        too_long.extend(writer.into_bytes());
+        assert!(ServerMessage::decode(&too_long).is_err());
+        // A count that says more ships than the message has bytes for, and a clock cut short.
+        assert!(ServerMessage::decode(&[22, 100, 1, 2, 3]).is_err());
+        assert!(ServerMessage::decode(&[23, 1, 2, 3]).is_err());
+        // Cut at any place, a good message is refused and does not panic.
+        for length in 0..good.len() {
+            assert!(ServerMessage::decode(&good[..length]).is_err(), "{length}");
         }
     }
 

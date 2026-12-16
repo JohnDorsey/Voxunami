@@ -1916,3 +1916,399 @@ fn a_replacement_that_is_refused_grows_nothing_the_program_is_not_asked_before_t
         "the program was not asked to grow its registry for a message that is refused"
     );
 }
+
+// ---- Ships the client places itself from their rails (`docs/specs/rail-messages-spec.md`) ----
+
+mod rails {
+    use super::*;
+    use protocol::{GridContent, GridRail, GridState};
+    use world_storage::rail::{Centre, Orbit, Rail, RailTime, Spin, encode_rail};
+    use world_storage::{MovingGrid, WorldData};
+
+    /// The clock of the rig's world at a tick, while it goes a tick at a time (the welcome has tick 4 at clock 1,004).
+    fn clock_at(tick: u64) -> u64 {
+        1_000 + tick
+    }
+
+    /// Bodies on rails in a world made for the purpose, which is what a server's world does with them: the places a client must find for itself.
+    struct Reference {
+        world: WorldData,
+        ids: Vec<GridId>,
+    }
+
+    impl Reference {
+        /// `count` bodies; `rails` makes their rails from their numbers (a body that goes round another needs the other's).
+        fn new(count: usize, rails: impl Fn(&[GridId]) -> Vec<Rail>) -> Self {
+            let game = Game::new(&ALL_PLUGINS);
+            let mut world = game.new_world();
+            let ids: Vec<GridId> = (0..count)
+                .map(|_| {
+                    // (The server tells a client to place only ships whose centre of mass is their origin, as a planet's is.)
+                    let ship = MovingGrid {
+                        centre_of_mass: [0.0; 3],
+                        ..game.sample_ship(&world, 0)
+                    };
+                    world.grids_mut().create(ship)
+                })
+                .collect();
+            for (id, rail) in ids.iter().zip(rails(&ids)) {
+                world.grids_mut().get_mut(*id).unwrap().rail = Some(rail);
+            }
+            Self { world, ids }
+        }
+
+        fn rail(&self, index: usize) -> Rail {
+            self.world
+                .grids()
+                .get(self.ids[index])
+                .unwrap()
+                .rail
+                .clone()
+                .unwrap()
+        }
+
+        /// Where the world puts body `index` at the time of the world `clock`.
+        fn pose_at(&mut self, index: usize, clock: u64) -> GridPose {
+            let wrong = self
+                .world
+                .put_ships_on_their_rails(RailTime::of_tick(clock, 20));
+            assert!(wrong.is_empty());
+            self.world.grids().get(self.ids[index]).unwrap().pose
+        }
+    }
+
+    fn planet_and_moon(ids: &[GridId]) -> Vec<Rail> {
+        vec![
+            Rail {
+                spin: Some(Spin::new([0.0, 1.0, 0.0], 3600.0, 0.5).unwrap()),
+                orbit: Some(
+                    Orbit::new(
+                        Centre::Point([1000.0, 0.0, -50.0]),
+                        [0.0, 1.0, 0.0],
+                        2.0e6,
+                        40_000.0,
+                        1.0,
+                    )
+                    .unwrap(),
+                ),
+            },
+            Rail {
+                spin: None,
+                orbit: Some(
+                    Orbit::new(Centre::Grid(ids[0]), [0.0, 1.0, 0.0], 3.0e5, 900.0, 0.0).unwrap(),
+                ),
+            },
+        ]
+    }
+
+    fn spawn(rig: &mut Rig, id: GridId, pose: GridPose) {
+        rig.send(ServerMessage::GridsSpawned(vec![GridState {
+            id,
+            level: LevelIndex::MAIN,
+            pose,
+            content: GridContent::Bricks,
+        }]));
+    }
+
+    fn rail_entry(id: GridId, rail: Option<&Rail>, pose: GridPose) -> GridRail {
+        GridRail {
+            id,
+            rail: rail.map(encode_rail),
+            pose,
+        }
+    }
+
+    /// Spawns the planet and the moon of `reference` where the server has them at `clock_at(tick)` and tells the client their rails, in the tick `tick`.
+    fn told_of_both(rig: &mut Rig, reference: &mut Reference, tick: u64) {
+        let ids = reference.ids.clone();
+        let poses = [
+            reference.pose_at(0, clock_at(tick)),
+            reference.pose_at(1, clock_at(tick)),
+        ];
+        for index in 0..2 {
+            spawn(rig, ids[index], poses[index]);
+        }
+        rig.send(ServerMessage::GridRails(
+            (0..2)
+                .map(|index| rail_entry(ids[index], Some(&reference.rail(index)), poses[index]))
+                .collect(),
+        ));
+        rig.tick(tick);
+    }
+
+    fn pose_of(rig: &Rig, id: GridId) -> GridPose {
+        rig.client.world().grids().get(id).unwrap().pose
+    }
+
+    #[test]
+    fn a_planet_and_its_moon_are_where_the_world_puts_them_at_the_end_of_every_tick_with_no_pose_sent()
+     {
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let mut reference = Reference::new(2, planet_and_moon);
+        told_of_both(&mut rig, &mut reference, 6);
+        rig.client.poll_tick().unwrap().unwrap();
+        for tick in 7..=40 {
+            rig.tick(tick);
+            rig.client.poll_tick().unwrap().unwrap();
+            for index in 0..2 {
+                assert_eq!(
+                    pose_of(&rig, reference.ids[index]),
+                    reference.pose_at(index, clock_at(tick)),
+                    "tick {tick}, body {index}"
+                );
+            }
+        }
+        // The planet moved (the check is no proof if nothing did).
+        assert!(pose_of(&rig, reference.ids[0]) != reference.pose_at(0, clock_at(6) - 1000));
+        assert_eq!(rig.client.world().world_clock(), clock_at(40));
+    }
+
+    #[test]
+    fn a_server_that_poses_a_ship_it_told_the_client_to_place_is_refused() {
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let mut reference = Reference::new(2, planet_and_moon);
+        told_of_both(&mut rig, &mut reference, 6);
+        rig.client.poll_tick().unwrap().unwrap();
+        rig.send(ServerMessage::GridsChanged(vec![protocol::GridChange {
+            id: reference.ids[0],
+            pose: pose_at(5),
+        }]));
+        rig.tick(7);
+        assert!(matches!(
+            rig.client.poll_tick(),
+            Err(ClientError::PosedARailedGrid(id)) if id == reference.ids[0]
+        ));
+    }
+
+    #[test]
+    fn a_place_that_is_not_the_one_the_client_works_out_is_refused_at_the_end_of_the_tick() {
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let mut reference = Reference::new(2, planet_and_moon);
+        let right = reference.pose_at(0, clock_at(6));
+        // The server's place a tick late, which is a client with a clock that is a tick wrong, or a server whose rule has changed.
+        let late = reference.pose_at(0, clock_at(6) - 1);
+        assert!(right != late);
+        spawn(&mut rig, reference.ids[0], late);
+        rig.send(ServerMessage::GridRails(vec![rail_entry(
+            reference.ids[0],
+            Some(&reference.rail(0)),
+            late,
+        )]));
+        rig.tick(6);
+        assert!(matches!(
+            rig.client.poll_tick(),
+            Err(ClientError::RailDisagrees(id)) if id == reference.ids[0]
+        ));
+    }
+
+    #[test]
+    fn rails_that_cannot_be_followed_are_refused() {
+        let reference = Reference::new(2, planet_and_moon);
+        let pose = pose_at(0);
+        let refused = |entries: Vec<GridRail>, spawned: &[GridId]| {
+            let mut rig = Rig::new();
+            rig.watch_origin(1);
+            for id in spawned {
+                spawn(&mut rig, *id, pose);
+            }
+            rig.send(ServerMessage::GridRails(entries));
+            rig.tick(6);
+            rig.client.poll_tick().expect_err("refused")
+        };
+        // Bytes that are no rail.
+        let nonsense = GridRail {
+            id: reference.ids[0],
+            rail: Some(vec![1, 2, 3]),
+            pose,
+        };
+        assert!(matches!(
+            refused(vec![nonsense], &reference.ids[..1]),
+            ClientError::BadRail(_)
+        ));
+        // A ship the client was not told of.
+        assert!(matches!(
+            refused(
+                vec![rail_entry(reference.ids[0], Some(&reference.rail(0)), pose)],
+                &[]
+            ),
+            ClientError::UnknownGrid(_)
+        ));
+        // A moon whose planet has no rail (not told in this message or before it) and a moon told before its planet.
+        let moon = rail_entry(reference.ids[1], Some(&reference.rail(1)), pose);
+        assert!(matches!(
+            refused(vec![moon.clone()], &reference.ids),
+            ClientError::RailParent { .. }
+        ));
+        let planet = rail_entry(reference.ids[0], Some(&reference.rail(0)), pose);
+        assert!(matches!(
+            refused(vec![moon, planet], &reference.ids),
+            ClientError::RailParent { .. }
+        ));
+    }
+
+    #[test]
+    fn a_body_that_goes_round_a_ship_with_a_higher_number_is_refused_though_that_ship_has_a_rail() {
+        // The world makes a body that goes round another after it, so that the other is placed first: the client places in the order of the numbers and relies on it.
+        let mut reference = Reference::new(2, |ids: &[GridId]| {
+            vec![
+                Rail {
+                    spin: None,
+                    orbit: Some(
+                        Orbit::new(Centre::Grid(ids[1]), [0.0, 1.0, 0.0], 3.0e5, 900.0, 0.0)
+                            .unwrap(),
+                    ),
+                },
+                Rail {
+                    spin: Some(Spin::new([0.0, 1.0, 0.0], 3600.0, 0.5).unwrap()),
+                    orbit: None,
+                },
+            ]
+        });
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let held = reference.pose_at(1, clock_at(6));
+        spawn(&mut rig, reference.ids[0], pose_at(0));
+        spawn(&mut rig, reference.ids[1], held);
+        // The one with the higher number has its rail, and a place of the turn alone: all well.
+        rig.send(ServerMessage::GridRails(vec![rail_entry(
+            reference.ids[1],
+            Some(&reference.rail(1)),
+            held,
+        )]));
+        rig.tick(6);
+        rig.client.poll_tick().unwrap().unwrap();
+        // The one with the lower number goes round it: refused, though what it goes round has a rail.
+        rig.send(ServerMessage::GridRails(vec![rail_entry(
+            reference.ids[0],
+            Some(&reference.rail(0)),
+            pose_at(0),
+        )]));
+        rig.tick(7);
+        assert!(matches!(
+            rig.client.poll_tick(),
+            Err(ClientError::RailParent { .. })
+        ));
+    }
+
+    #[test]
+    fn a_body_that_only_turns_keeps_the_place_it_was_sent_and_turns() {
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let rails = |_: &[GridId]| {
+            vec![Rail {
+                spin: Some(Spin::new([0.0, 1.0, 0.0], 3600.0, 0.5).unwrap()),
+                orbit: None,
+            }]
+        };
+        let mut reference = Reference::new(1, rails);
+        let id = reference.ids[0];
+        let base = reference.pose_at(0, clock_at(6));
+        spawn(&mut rig, id, base);
+        rig.send(ServerMessage::GridRails(vec![rail_entry(
+            id,
+            Some(&reference.rail(0)),
+            base,
+        )]));
+        rig.tick(6);
+        rig.client.poll_tick().unwrap().unwrap();
+        for tick in 7..=12 {
+            rig.tick(tick);
+            rig.client.poll_tick().unwrap().unwrap();
+            let held = pose_of(&rig, id);
+            assert_eq!(held.position, base.position);
+            assert_eq!(
+                held.orientation,
+                reference.pose_at(0, clock_at(tick)).orientation
+            );
+        }
+        assert!(pose_of(&rig, id).orientation != base.orientation);
+    }
+
+    #[test]
+    fn a_ship_told_to_be_posed_again_is_the_servers_again() {
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let mut reference = Reference::new(2, planet_and_moon);
+        told_of_both(&mut rig, &mut reference, 6);
+        rig.client.poll_tick().unwrap().unwrap();
+        let moon = reference.ids[1];
+        let here = pose_at(9);
+        rig.send(ServerMessage::GridRails(vec![rail_entry(moon, None, here)]));
+        rig.tick(7);
+        rig.client.poll_tick().unwrap().unwrap();
+        assert_eq!(pose_of(&rig, moon), here);
+        // It stays where the server put it, and a pose is the server's to send.
+        rig.tick(8);
+        rig.client.poll_tick().unwrap().unwrap();
+        assert_eq!(pose_of(&rig, moon), here);
+        rig.send(ServerMessage::GridsChanged(vec![protocol::GridChange {
+            id: moon,
+            pose: pose_at(10),
+        }]));
+        rig.tick(9);
+        rig.client.poll_tick().unwrap().unwrap();
+        assert_eq!(pose_of(&rig, moon), pose_at(10));
+        assert!(rig.client.world().grids().get(moon).unwrap().rail.is_none());
+    }
+
+    #[test]
+    fn a_clock_the_server_sets_is_the_clock_of_the_end_of_the_tick_and_the_rails_go_by_it() {
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let mut reference = Reference::new(2, planet_and_moon);
+        told_of_both(&mut rig, &mut reference, 6);
+        rig.client.poll_tick().unwrap().unwrap();
+        // A jump of a year, in tick 7: the clock is told first, and what follows is of the new clock.
+        let jumped = clock_at(6) + 630_720_000;
+        rig.send(ServerMessage::WorldClockSet { clock: jumped });
+        rig.tick(7);
+        rig.client.poll_tick().unwrap().unwrap();
+        assert_eq!(rig.client.world().world_clock(), jumped);
+        for index in 0..2 {
+            assert_eq!(
+                pose_of(&rig, reference.ids[index]),
+                reference.pose_at(index, jumped)
+            );
+        }
+        // And the next tick goes on from it.
+        rig.tick(8);
+        rig.client.poll_tick().unwrap().unwrap();
+        assert_eq!(rig.client.world().world_clock(), jumped + 1);
+        assert_eq!(
+            pose_of(&rig, reference.ids[1]),
+            reference.pose_at(1, jumped + 1)
+        );
+        // A clock set in the same tick as a rail is what the check of the rail is made at.
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        rig.send(ServerMessage::WorldClockSet { clock: 5_000 });
+        let at_the_jump = reference.pose_at(0, 5_000);
+        spawn(&mut rig, reference.ids[0], at_the_jump);
+        rig.send(ServerMessage::GridRails(vec![rail_entry(
+            reference.ids[0],
+            Some(&reference.rail(0)),
+            at_the_jump,
+        )]));
+        rig.tick(6);
+        rig.client.poll_tick().unwrap().unwrap();
+        assert_eq!(rig.client.world().world_clock(), 5_000);
+    }
+
+    #[test]
+    fn a_moon_whose_planet_has_gone_is_an_error_at_the_end_of_the_tick() {
+        let mut rig = Rig::new();
+        rig.watch_origin(1);
+        let mut reference = Reference::new(2, planet_and_moon);
+        told_of_both(&mut rig, &mut reference, 6);
+        rig.client.poll_tick().unwrap().unwrap();
+        rig.send(ServerMessage::GridsDespawned(vec![reference.ids[0]]));
+        rig.tick(7);
+        assert!(matches!(
+            rig.client.poll_tick(),
+            Err(ClientError::RailParent { .. })
+        ));
+    }
+}
