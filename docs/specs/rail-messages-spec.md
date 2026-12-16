@@ -1,4 +1,4 @@
-# Rail messages and clock jumps (spec, 2026-12-15; **a design, nothing built**)
+# Rail messages and clock jumps (spec, 2026-12-15; **built the same day: section 11 says what, and where it differs from the text above it**)
 
 Step 4 of `many-bodies-options.md`: a client is told a body's rail **once**, and works the place out from the world's clock, instead of being sent the place every tick. This
 document says the two messages, what the server and the client must do with them, in what order to build them, and what it does not do. Labels: **[verified]** I ran it or read it
@@ -134,3 +134,24 @@ into `world_storage::rail`, which the server's loop calls for a ship that is alo
 2. **Keep the check pose in `GridRail`?** About 70 bytes **[belief]**, once a rail; it turns a silent drift into an error at the tick it happens. [mine: keep.]
 3. **Eager placing on the client first, lazy later?** [mine: yes; Cosmos has ten bodies.]
 4. **A time warp command**: wanted, and when? This spec builds the message and no command.
+
+## 11. Built (2026-12-15), measured, and where it differs from the text above
+
+Commits on `graphics-world-painting`: the probe (929c4fc), this spec (7186065), `place_on_a_rail` (86f4b19), the protocol and the client (d1a59a8, 7a2f2f0 for the golden pins), and the server with the end-to-end proof (the commit after them). Protocol 23.
+
+**Measured (verified, release, on the shared machine).**
+- **The proof of section 3** (`engine/end_to_end_tests/tests/rails_to_clients.rs`): a real server and real clients run the same scripted world twice, sending every place and telling the rails. The script has a planet and a moon on rails, a player that joins at tick 300, a rail set at 500, a clock that jumps by 123,456 at 700 and the moon taken off its rail at 900. **The views of both players are equal after every tick of 1,000**, and a replay of the recording rebuilds every view. Four mutants (the client a clock late, the client ignoring the clock the server sets, a changed rail not told, the server never sending the clock) are killed by it.
+- **Bytes**: one client, 1,000 ticks, two bodies: **154,090 bytes sending every place, 15,533 telling the rails** (138,557 fewer; about 10 times). With ten bodies of Cosmos the saving is about five times that, by the same arithmetic **[belief; not measured with Cosmos]**.
+- **The client's cost**: not measured on the client; the probe's 15 to 36 microseconds a body (section 1) is what it pays at the end of each tick, eagerly.
+
+**Where it differs from the text above.**
+1. **`GridRail::rail` is bytes** (`encode_rail`), not a `Rail`: `protocol` cannot depend on `world_storage`, which depends on it. The client decodes (`BadRail` if it cannot). At most `MAXIMUM_RAIL_LENGTH` (4,096) bytes; a longer rail is not told (the ship is posed as before).
+2. **A level whose rails were not put this tick is not told by rail** (`ServerWorld::rails_of_a_level_are_placed`, from the stamps). Section 5's list lacked it: a client watching a level with nothing in it would have worked out a place the server never put, and failed its own check. Such a ship is posed as before (and its place is as stale as it always was there).
+3. **The welcome's clock is `clock_told`**, as section 4 says, but section 4's claim that `world_tick() - 1` is wrong during a warp is **too strong**: when the clock jumps, `WorldClockSet` is sent in the same tick and reconciles a client either way. A mutant that puts the old formula back survives. `clock_told` is kept because it is the one number clients are told and is easier to reason about.
+4. **`ServerConfig::rails_to_clients`** (default on) is the oracle's switch; off, the server sends places as before. **`server::test_support::jump_the_clock`** is the only way to move the clock beyond a tick today (a time warp will use the same `advance_clock`).
+5. **The client checks the order twice** (when a rail is told, and at the end of each tick): either alone gives the same refusal in the tests, so a mutant of one survives; both together are killed.
+6. **The golden recordings** (the standard session, the three games') moved only by the protocol version in the welcome; for each, with the version set back to 22 the old pins passed.
+
+**Not verified**: Linux/WSL, the graphics tests, any window; the client's drawing and carrying code was not read for readers of a pose between messages (the end-to-end views are equal at every tick, which is the evidence that nothing sees a difference).
+
+**Left for what comes next**: time warp (the message exists; the command and what a planet carries when the clock jumps do not), the engaged set, the per-level index, lazy placing on the client for thousands of bodies.

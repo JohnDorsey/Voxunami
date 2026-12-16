@@ -13,8 +13,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use protocol::{GridChange, GridContent, GridState, GridTerrainState, ServerMessage};
+use protocol::{
+    GridChange, GridContent, GridRail, GridState, GridTerrainState, MAXIMUM_RAIL_LENGTH,
+    ServerMessage,
+};
 use voxel_space::{BRICK_EDGE_LENGTH, BrickBox, BrickCoordinate, GridId, GridPose, LevelIndex};
+
+use world_storage::rail::encode_rail;
 
 use crate::far_ship_settings::FarShipSettings;
 use crate::server_world::ServerWorld;
@@ -40,12 +45,30 @@ pub(crate) struct ShipView {
     terrain: Option<GridTerrainState>,
     /// The ship is in a file, not in memory: it has no brick to send, so it is never in a client's picture and can be told of as far only.
     in_a_file: bool,
+    /// How a client is told to place the ship itself, if it can be (see [`ViewRail`]).
+    rail: Option<ViewRail>,
+}
+
+/// A ship's rail as a client is sent it: the ship is one that a client may place from it, and its place at the end of this tick is the rail's at the clock (`docs/specs/rail-messages-spec.md`,
+/// section 5).
+#[derive(Debug)]
+pub(crate) struct ViewRail {
+    /// The rail as `encode_rail` writes it: what is sent, and what is compared with what a client was sent.
+    bytes: Vec<u8>,
+    /// The ship the rail goes round, if it goes round one.
+    parent: Option<GridId>,
+    /// Whether the rail moves the ship (a body that only turns stays where it is, and the client is told where).
+    has_orbit: bool,
 }
 
 /// The ships that have anything to show: those with bricks, and a place in the world; the ones in memory, and the ones in files that the world can place without reading
 /// them (not a planet, which is brought in whatever the distance, nor one that was on a rail, whose place is not where it was put away; and not one put away by a program
 /// that did not keep the box of its bricks). In order of id.
-pub(crate) fn ship_views(world: &ServerWorld, levels: &BTreeSet<LevelIndex>) -> Vec<ShipView> {
+pub(crate) fn ship_views(
+    world: &ServerWorld,
+    levels: &BTreeSet<LevelIndex>,
+    rails_to_clients: bool,
+) -> Vec<ShipView> {
     let in_memory = world
         .data()
         .grids()
@@ -64,6 +87,9 @@ pub(crate) fn ship_views(world: &ServerWorld, levels: &BTreeSet<LevelIndex>) -> 
                     extent: terrain.extent,
                 }),
                 in_a_file: false,
+                rail: rails_to_clients
+                    .then(|| view_rail(world, id, ship))
+                    .flatten(),
             })
         });
     let in_files = world
@@ -83,11 +109,51 @@ pub(crate) fn ship_views(world: &ServerWorld, levels: &BTreeSet<LevelIndex>) -> 
                 brick_count: 0,
                 terrain: None,
                 in_a_file: true,
+                rail: None,
             })
         });
     let mut views: Vec<ShipView> = in_memory.chain(in_files).collect();
     views.sort_by_key(|view| view.id);
+    // A ship that goes round another is told by its rail only if the other is, and has a lower number (the client places in the order of the numbers, a parent first).
+    let mut by_rail = BTreeSet::new();
+    for view in &mut views {
+        if let Some(rail) = &view.rail
+            && rail
+                .parent
+                .is_some_and(|parent| parent >= view.id || !by_rail.contains(&parent))
+        {
+            view.rail = None;
+        }
+        if view.rail.is_some() {
+            by_rail.insert(view.id);
+        }
+    }
     views
+}
+
+/// Whether a client may be told to place `ship` itself, and by what. A ship it may be for is one that the server's own placing puts at the place of its rail at the clock, and
+/// only that: in memory, on a rail, with terrain (a planet or a star: the ships that are known from anywhere in their level and whose rails change only when someone sets them), with
+/// its origin for its centre of mass, no partner of a coupling, and in a level whose rails were put at the end of this tick.
+fn view_rail(
+    world: &ServerWorld,
+    id: GridId,
+    ship: &world_storage::MovingGrid,
+) -> Option<ViewRail> {
+    let rail = ship.rail.as_ref()?;
+    if ship.terrain.is_none()
+        || ship.centre_of_mass != [0.0; 3]
+        || world.data().grids().has_partners(id)
+        || !world.rails_of_a_level_are_placed(ship.level)
+    {
+        return None;
+    }
+    let bytes = encode_rail(rail);
+    // (A rail too long to be sent is not one a client is told of: it is posed as before.)
+    (bytes.len() <= MAXIMUM_RAIL_LENGTH).then(|| ViewRail {
+        bytes,
+        parent: rail.goes_round(),
+        has_orbit: rail.orbit.is_some(),
+    })
 }
 
 /// The views of the ships of every level that has a ship, for a test.
@@ -106,7 +172,7 @@ pub(crate) fn ship_views_of_every_level(world: &ServerWorld) -> Vec<ShipView> {
                 .map(|(_, parked)| parked.level),
         )
         .collect();
-    ship_views(world, &levels)
+    ship_views(world, &levels, true)
 }
 
 /// How many ships a client is told of, and how.
@@ -119,10 +185,12 @@ pub(crate) struct ShipLimits {
 }
 
 /// What one client knows of a ship: where it was when it was last told, and whether it is known as far.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KnownGrid {
     pose: GridPose,
     pub far: bool,
+    /// The rail the client was told of for the ship, as `encode_rail` writes it: the client places the ship itself and is sent no pose of it.
+    rail: Option<Vec<u8>>,
     /// The box of the ship's own bricks it was told of with (what a far ship is drawn within): a far ship whose box changes is told of again.
     own_bounds: BrickBox,
 }
@@ -234,24 +302,61 @@ pub(crate) fn grid_messages(
         })
         .map(|(id, _)| *id)
         .collect();
+    // The ships this client places itself: those told by rail whose parent, if they go round one, it places too (it was wanted, and has a lower number, so it came before).
+    let mut railed: BTreeMap<GridId, &ViewRail> = BTreeMap::new();
+    for &(view, far) in &wanted {
+        if let Some(rail) = view.rail.as_ref().filter(|rail| {
+            !far && rail
+                .parent
+                .is_none_or(|parent| railed.contains_key(&parent))
+        }) {
+            railed.insert(view.id, rail);
+        }
+    }
     let mut spawned: Vec<(&ShipView, bool)> = Vec::new();
     let mut changed = Vec::new();
+    let mut rails = Vec::new();
     let mut kept = Vec::new();
     for &(view, far) in &wanted {
+        let rail = railed.get(&view.id).copied();
+        let told = |rail: Option<&ViewRail>| GridRail {
+            id: view.id,
+            rail: rail.map(|rail| rail.bytes.clone()),
+            pose: view.pose,
+        };
         match known.get(&view.id) {
             Some(before) if is_as_told(view, far, before) => {
                 // (A far ship has no bricks, so no edit of one is sent.)
                 if !far {
                     kept.push(view.id);
                 }
-                if before.pose != view.pose {
-                    changed.push(GridChange {
-                        id: view.id,
-                        pose: view.pose,
-                    });
+                match (rail, &before.rail) {
+                    // A ship the client places: told again if its rail changed, or if it only turns and its place was moved (the client keeps the place it was sent).
+                    (Some(rail), told_before) => {
+                        if told_before.as_ref() != Some(&rail.bytes)
+                            || (!rail.has_orbit && before.pose.position != view.pose.position)
+                        {
+                            rails.push(told(Some(rail)));
+                        }
+                    }
+                    // A ship the client placed and is the server's to pose again: told so, with its place.
+                    (None, Some(_)) => rails.push(told(None)),
+                    (None, None) => {
+                        if before.pose != view.pose {
+                            changed.push(GridChange {
+                                id: view.id,
+                                pose: view.pose,
+                            });
+                        }
+                    }
                 }
             }
-            _ => spawned.push((view, far)),
+            _ => {
+                spawned.push((view, far));
+                if let Some(rail) = rail {
+                    rails.push(told(Some(rail)));
+                }
+            }
         }
     }
 
@@ -295,6 +400,9 @@ pub(crate) fn grid_messages(
             }
         }
     }
+    if !rails.is_empty() {
+        messages.push(ServerMessage::GridRails(rails));
+    }
     if !changed.is_empty() {
         messages.push(ServerMessage::GridsChanged(changed));
     }
@@ -313,6 +421,7 @@ pub(crate) fn grid_messages(
                 KnownGrid {
                     pose: view.pose,
                     far,
+                    rail: railed.get(&view.id).map(|rail| rail.bytes.clone()),
                     own_bounds: view.own_bounds,
                 },
             )

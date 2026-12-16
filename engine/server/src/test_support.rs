@@ -214,3 +214,9 @@ pub fn log_in(
         .expect("the server is listening");
     server.step();
 }
+
+/// Moves the time of the world on by `ticks` more than a tick does of itself, as a time warp would: what a test uses to see that clients are told of a clock that jumps
+/// (`ServerMessage::WorldClockSet`).
+pub fn jump_the_clock(world: &mut ServerWorld, ticks: u64) {
+    world.data.advance_clock(ticks);
+}

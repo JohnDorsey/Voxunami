@@ -2709,6 +2709,16 @@ fn bricks_of_a_level_asked_for_ahead_are_made_by_a_worker_once_and_a_read_finds_
         );
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+    // (The worker counts a call when the generator starts and sends the brick when it has made it: wait for the two bricks to be in, and not for a time after the count. A worker that
+    // was not run for a while had one still to send, and the read below made that brick itself: calls 3, seen once in a gate run, 2026-12-15, `docs/test-flakes.md`.)
+    while world.prefetched.get() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker did not send the bricks"
+        );
+        world.take_prefetched();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     std::thread::sleep(std::time::Duration::from_millis(20));
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     let read = |world: &mut ServerWorld, block| -> Vec<u32> {

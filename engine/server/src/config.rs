@@ -25,6 +25,9 @@ pub struct ServerConfig {
     /// Whether, and how, ships that are not in the region a client watches are told of as far away (no bricks, only nodes of the game's plugins). `None`: they are
     /// not told of.
     pub far_ships: Option<FarShipSettings>,
+    /// Whether a client is told the rail of a planet once and works its place out itself, instead of being sent its place in every tick (`docs/specs/rail-messages-spec.md`). On by
+    /// default; off, a client is sent places as before, which is how a test compares the two ways.
+    pub rails_to_clients: bool,
     /// How near a client's body has to be to a planet, in voxels above the ground that is solid all round, to be told the planet's materials (`ServerMessage::PlanetMaterials`).
     /// The server's to say, whatever a client watches or draws; it should be farther than any client draws a planet's ground in bricks.
     pub material_set_distance: f64,
@@ -74,6 +77,7 @@ impl ServerConfig {
             maximum_free_bricks: 2 * 33 * 33 * 33,
             maximum_ship_bricks: 16 * 1024,
             far_ships: None,
+            rails_to_clients: true,
             material_set_distance: 16_384.0,
             handshake_timeout_ticks: 200,
             challenge_seed: None,

@@ -1846,6 +1846,12 @@ impl ServerWorld {
         busy
     }
 
+    /// Whether the ships on rails of `level` have been put where their rails say at the clock of this tick (the level had something in it when the rails were put at the end of the
+    /// tick), so that a client that works a place out from a rail and the clock finds the place the world has.
+    pub(crate) fn rails_of_a_level_are_placed(&self, level: LevelIndex) -> bool {
+        self.rail_stamps.get(&level) == Some(&self.data.clock())
+    }
+
     /// Adds to `levels` the levels of the planets that a ship on a rail in them goes round, and so on (a ship is put by the place of the one it goes round).
     fn add_the_levels_of_what_they_go_round(&self, levels: &mut BTreeSet<LevelIndex>) {
         let grids = self.data.grids();

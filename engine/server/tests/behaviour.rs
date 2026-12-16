@@ -4786,3 +4786,390 @@ fn a_game_can_read_the_nickname_of_a_client_it_has() {
         ]
     );
 }
+
+// ---- Rails told to clients once (`docs/specs/rail-messages-spec.md`) ----
+
+mod rails {
+    use super::*;
+    use protocol::{GridContent, GridRail};
+    use server::test_support::jump_the_clock;
+    use world_storage::GridTerrain;
+    use world_storage::rail::{Centre, Orbit, Rail, Spin, encode_rail};
+
+    fn a_planets_rail(radius: f64) -> Rail {
+        Rail {
+            spin: Some(Spin::new([0.0, 1.0, 0.0], 3600.0, 0.5).unwrap()),
+            orbit: Some(
+                Orbit::new(
+                    Centre::Point([1000.0, 0.0, -50.0]),
+                    [0.0, 1.0, 0.0],
+                    radius,
+                    40_000.0,
+                    1.0,
+                )
+                .unwrap(),
+            ),
+        }
+    }
+
+    /// A planet (a ship with terrain) of number `a_ship_id(0)` made at tick 3 and put on `rail`, in a world that puts the rails of every level.
+    fn make_planet(world: &mut server::ServerWorld, rail: Rail) {
+        world.set_placing_every_level(true);
+        let planet = world.create_grid(LevelIndex::MAIN, ship_pose(0)).unwrap();
+        let generator = world
+            .data()
+            .main()
+            .terrain
+            .generators()
+            .runtime_id(&id("base_terrain:flat_v1"))
+            .unwrap();
+        world
+            .set_grid_terrain(
+                planet,
+                GridTerrain {
+                    generator,
+                    extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
+                    mass: 1.0e20,
+                },
+            )
+            .unwrap();
+        world.set_grid_rail(planet, Some(rail)).unwrap();
+    }
+
+    /// What a client was sent of the ships over `ticks` ticks: the rails told, the places sent, and the ships told of.
+    #[derive(Default)]
+    struct Told {
+        rails: Vec<GridRail>,
+        poses: Vec<protocol::GridChange>,
+        spawned: Vec<protocol::GridState>,
+    }
+
+    fn collect(client: &mut TestClient, told: &mut Told) {
+        for message in client.received() {
+            match message {
+                ServerMessage::GridRails(rails) => told.rails.extend(rails),
+                ServerMessage::GridsChanged(changes) => told.poses.extend(changes),
+                ServerMessage::GridsSpawned(grids) => told.spawned.extend(grids),
+                _ => {}
+            }
+        }
+    }
+
+    fn run(config: ServerConfig, rail: Rail, ticks: u64) -> (Told, Harness) {
+        let (mut harness, mut client) = ship_harness(config, move |tick, world| {
+            if tick.get() == 3 {
+                make_planet(world, rail.clone());
+            }
+        });
+        client.watch(BrickCoordinate::ORIGIN, 3);
+        let mut told = Told::default();
+        for _ in 0..ticks {
+            harness.server.step();
+            collect(&mut client, &mut told);
+        }
+        (told, harness)
+    }
+
+    #[test]
+    fn a_planet_on_a_rail_is_told_once_with_its_rail_and_its_place_and_is_sent_no_place_again() {
+        let rail = a_planets_rail(2.0e6);
+        let (told, harness) = run(ServerConfig::new(game_id()), rail.clone(), 20);
+        assert_eq!(told.spawned.len(), 1);
+        assert!(matches!(told.spawned[0].content, GridContent::Generated(_)));
+        assert_eq!(told.rails.len(), 1, "told once");
+        assert_eq!(told.rails[0].id, a_ship_id(0));
+        assert_eq!(told.rails[0].rail, Some(encode_rail(&rail)));
+        // The place sent with it is the one the server had it at, when it was told: where the planet was put at the clock of that tick (it moves: this is not where it is now).
+        assert_eq!(told.rails[0].pose, told.spawned[0].pose);
+        assert!(
+            told.rails[0].pose
+                != harness
+                    .server
+                    .world()
+                    .grids()
+                    .get(a_ship_id(0))
+                    .unwrap()
+                    .pose
+        );
+        assert!(told.poses.is_empty(), "no place is sent: {:?}", told.poses);
+    }
+
+    #[test]
+    fn with_the_rails_not_told_the_places_are_sent_in_every_tick_as_before() {
+        let mut config = ServerConfig::new(game_id());
+        config.rails_to_clients = false;
+        let (told, _) = run(config, a_planets_rail(2.0e6), 20);
+        assert!(told.rails.is_empty());
+        // (The first tick it is told of is the one that spawned it, with its place; every tick after that its place moved.)
+        assert!(told.poses.len() >= 15, "{}", told.poses.len());
+    }
+
+    #[test]
+    fn a_ship_that_is_no_planet_is_sent_its_place_as_before_though_it_is_on_a_rail() {
+        // (A small circle, so that the ship stays in the region the client watches.)
+        let rail = Rail {
+            spin: None,
+            orbit: Some(
+                Orbit::new(Centre::Point([0.0; 3]), [0.0, 1.0, 0.0], 30.0, 100.0, 0.0).unwrap(),
+            ),
+        };
+        let (mut harness, mut client) =
+            ship_harness(ServerConfig::new(game_id()), move |tick, world| {
+                if tick.get() == 3 {
+                    world.set_placing_every_level(true);
+                    let ship = world.create_grid(LevelIndex::MAIN, ship_pose(0)).unwrap();
+                    build(world, ship, &[([1, 1, 1], 4)]);
+                    world.set_grid_rail(ship, Some(rail.clone())).unwrap();
+                }
+            });
+        client.watch(BrickCoordinate::ORIGIN, 3);
+        let mut told = Told::default();
+        for _ in 0..12 {
+            harness.server.step();
+            collect(&mut client, &mut told);
+        }
+        assert!(told.rails.is_empty());
+        assert!(told.poses.len() >= 6, "{}", told.poses.len());
+    }
+
+    /// Runs a world that `act` makes at tick 3, with a client watching, for `ticks` ticks.
+    fn run_with(
+        ticks: u64,
+        act: impl FnMut(Tick, &mut server::ServerWorld) + Send + 'static,
+    ) -> Told {
+        let (mut harness, mut client) = ship_harness(ServerConfig::new(game_id()), act);
+        client.watch(BrickCoordinate::ORIGIN, 3);
+        let mut told = Told::default();
+        for _ in 0..ticks {
+            harness.server.step();
+            collect(&mut client, &mut told);
+        }
+        told
+    }
+
+    #[test]
+    fn a_planet_whose_centre_of_mass_is_not_its_origin_is_sent_its_place_as_before() {
+        let rail = a_planets_rail(2.0e6);
+        let told = run_with(12, move |tick, world| {
+            if tick.get() == 3 {
+                make_planet(world, rail.clone());
+                world
+                    .set_grid_mass(a_ship_id(0), 1.0e20, [3.0, 0.0, 0.0])
+                    .unwrap();
+            }
+        });
+        assert!(told.rails.is_empty());
+        assert!(told.poses.len() >= 6, "{}", told.poses.len());
+    }
+
+    #[test]
+    fn a_planet_that_is_coupled_to_a_ship_is_sent_its_place_as_before() {
+        // A group of ships has one rail, on its anchor, and its members are put by the group's place: a client could not work a member's place out from a rail alone.
+        let rail = a_planets_rail(2.0e6);
+        let told = run_with(12, move |tick, world| {
+            if tick.get() == 3 {
+                make_planet(world, rail.clone());
+                let other = world.create_grid(LevelIndex::MAIN, ship_pose(0)).unwrap();
+                world.set_ships_coupled(a_ship_id(0), other, true);
+            }
+        });
+        assert!(told.rails.is_empty());
+        assert!(
+            told.poses.iter().any(|change| change.id == a_ship_id(0)),
+            "the planet's place is sent"
+        );
+    }
+
+    #[test]
+    fn a_planet_in_a_level_whose_rails_are_not_put_this_tick_is_sent_its_place_as_before() {
+        // Nothing is in the level and the world is not told to put every level: its rails are not put, so a place that a client worked out from the rail would not be the world's.
+        let rail = a_planets_rail(2.0e6);
+        let told = run_with(12, move |tick, world| {
+            if tick.get() == 3 {
+                make_planet(world, rail.clone());
+                world.set_placing_every_level(false);
+            }
+        });
+        assert!(told.rails.is_empty());
+    }
+
+    #[test]
+    fn a_moon_is_told_by_its_rail_only_when_what_it_goes_round_is() {
+        let planet_rail = a_planets_rail(2.0e6);
+        let moon_rail = |parent: GridId| Rail {
+            spin: None,
+            orbit: Some(
+                Orbit::new(Centre::Grid(parent), [0.0, 1.0, 0.0], 3.0e5, 900.0, 0.0).unwrap(),
+            ),
+        };
+        let make_moon = |world: &mut server::ServerWorld, rail: Rail| {
+            let moon = world.create_grid(LevelIndex::MAIN, ship_pose(0)).unwrap();
+            let generator = world
+                .data()
+                .main()
+                .terrain
+                .generators()
+                .runtime_id(&id("base_terrain:flat_v1"))
+                .unwrap();
+            world
+                .set_grid_terrain(
+                    moon,
+                    GridTerrain {
+                        generator,
+                        extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
+                        mass: 1.0e18,
+                    },
+                )
+                .unwrap();
+            world.set_grid_rail(moon, Some(rail)).unwrap();
+        };
+        // With the planet on a rail: both are told, the planet first.
+        let told = run_with(10, {
+            let (planet_rail, moon_rail) = (planet_rail.clone(), moon_rail(a_ship_id(0)));
+            move |tick, world| {
+                if tick.get() == 3 {
+                    make_planet(world, planet_rail.clone());
+                    make_moon(world, moon_rail.clone());
+                }
+            }
+        });
+        let ids: Vec<GridId> = told.rails.iter().map(|entry| entry.id).collect();
+        assert_eq!(ids, vec![a_ship_id(0), a_ship_id(1)]);
+        assert!(told.poses.is_empty(), "{:?}", told.poses);
+        // With the planet on no rail (a planet that stays where it is): the moon is sent its place, since a client could not place it.
+        let told = run_with(10, {
+            let moon_rail = moon_rail(a_ship_id(0));
+            move |tick, world| {
+                if tick.get() == 3 {
+                    make_planet(world, a_planets_rail(2.0e6));
+                    make_moon(world, moon_rail.clone());
+                    world.set_grid_rail(a_ship_id(0), None).unwrap();
+                }
+            }
+        });
+        assert!(told.rails.is_empty(), "{:?}", told.rails.len());
+        assert!(
+            told.poses.iter().any(|change| change.id == a_ship_id(1)),
+            "the moon's place is sent"
+        );
+    }
+
+    #[test]
+    fn a_changed_rail_is_told_again_and_a_rail_taken_away_says_the_server_poses_the_planet_again() {
+        let first = a_planets_rail(2.0e6);
+        let second = a_planets_rail(3.0e6);
+        let (mut harness, mut client) = ship_harness(ServerConfig::new(game_id()), {
+            let (first, second) = (first.clone(), second.clone());
+            move |tick, world| match tick.get() {
+                3 => make_planet(world, first.clone()),
+                8 => world
+                    .set_grid_rail(a_ship_id(0), Some(second.clone()))
+                    .unwrap(),
+                13 => world.set_grid_rail(a_ship_id(0), None).unwrap(),
+                _ => {}
+            }
+        });
+        client.watch(BrickCoordinate::ORIGIN, 3);
+        let mut told = Told::default();
+        for _ in 0..16 {
+            harness.server.step();
+            collect(&mut client, &mut told);
+        }
+        let rails: Vec<Option<Vec<u8>>> =
+            told.rails.iter().map(|entry| entry.rail.clone()).collect();
+        assert_eq!(
+            rails,
+            vec![Some(encode_rail(&first)), Some(encode_rail(&second)), None]
+        );
+        // After it is taken off its rail the planet stays where it was and no place is sent for it.
+        assert!(told.poses.is_empty(), "{:?}", told.poses);
+    }
+
+    #[test]
+    fn the_clock_of_the_world_is_told_only_when_it_does_not_go_a_tick_a_tick() {
+        let (mut harness, mut client) =
+            ship_harness(ServerConfig::new(game_id()), |tick, world| {
+                if tick.get() == 6 {
+                    jump_the_clock(world, 1_000);
+                }
+                if tick.get() == 8 {
+                    jump_the_clock(world, 5);
+                }
+            });
+        let mut sets = Vec::new();
+        for tick in 3..=10u64 {
+            harness.server.step();
+            let messages = client.received();
+            let expected_clock = harness.server.world().clock();
+            let set: Vec<u64> = messages
+                .iter()
+                .filter_map(|message| match message {
+                    ServerMessage::WorldClockSet { clock } => Some(*clock),
+                    _ => None,
+                })
+                .collect();
+            if !set.is_empty() {
+                assert_eq!(set, vec![expected_clock], "tick {tick}");
+                // The first message of the tick.
+                assert!(matches!(messages[0], ServerMessage::WorldClockSet { .. }));
+            }
+            sets.push((tick, set.len()));
+        }
+        let ticks_told: Vec<u64> = sets
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(tick, _)| *tick)
+            .collect();
+        assert_eq!(ticks_told, vec![6, 8]);
+    }
+
+    #[test]
+    fn a_client_that_joins_in_the_tick_of_a_jump_is_welcomed_with_the_clock_before_it_and_told_the_jump()
+     {
+        let game = Game::new(&ALL_PLUGINS);
+        let jump = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let logic = ScriptedLogic::new().on_tick({
+            let jump = Arc::clone(&jump);
+            move |_, world| {
+                if jump.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    jump_the_clock(world, 1_000);
+                }
+            }
+        });
+        let mut harness =
+            Harness::with_logic(&game, game.new_world(), ServerConfig::new(game_id()), logic);
+        let mut client = harness.connect();
+        client.hello();
+        harness.server.step();
+        client.prove();
+        // The clock at the end of the tick before the one that welcomes the client, and then the tick of the jump.
+        let before = harness.server.world().clock();
+        jump.store(true, std::sync::atomic::Ordering::SeqCst);
+        harness.server.step();
+        let messages = client.received();
+        let welcome = messages
+            .iter()
+            .find_map(|message| match message {
+                ServerMessage::Welcome(welcome) => Some(welcome),
+                _ => None,
+            })
+            .expect("welcomed");
+        assert_eq!(welcome.world_clock, before);
+        let set: Vec<u64> = messages
+            .iter()
+            .filter_map(|message| match message {
+                ServerMessage::WorldClockSet { clock } => Some(*clock),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(set, vec![before + 1 + 1_000]);
+        // And the tick after it goes on from there with nothing said.
+        harness.server.step();
+        assert!(
+            !client
+                .received()
+                .iter()
+                .any(|message| matches!(message, ServerMessage::WorldClockSet { .. }))
+        );
+    }
+}

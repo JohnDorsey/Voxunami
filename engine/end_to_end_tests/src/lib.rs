@@ -247,6 +247,30 @@ impl Fixture {
         fixture
     }
 
+    /// A server for `world` with this game logic and this configuration (a test that scripts what happens in the world tick by tick).
+    pub fn with_logic(
+        game: Game,
+        world: WorldData,
+        config: ServerConfig,
+        logic: ScriptedLogic,
+    ) -> Self {
+        let (listener, connector) = loopback_listener();
+        let server = Server::new(
+            config.with_counted_challenges(1),
+            world,
+            &game.registries(),
+            Box::new(logic),
+            Box::new(listener),
+        )
+        .expect("the pretend game's world can be described");
+        Self {
+            server,
+            game,
+            connector,
+            joined: 0,
+        }
+    }
+
     pub fn with_world(game: Game, world: WorldData) -> Self {
         Self::build(game, world, false, false)
     }
