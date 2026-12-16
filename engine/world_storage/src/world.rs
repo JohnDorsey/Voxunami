@@ -12,7 +12,7 @@ use terrain::{
     WorldTerrainError,
 };
 use voxel_grid::{Brick, ChannelDefinition, ChannelValueKind, Grid, GridLayout, GridLayoutError};
-use voxel_space::{BrickCoordinate, EntityPose, GridId, GridPose, LevelIndex, WorldPosition};
+use voxel_space::{BrickCoordinate, EntityPose, GridId, LevelIndex, WorldPosition};
 
 use crate::container::{ContainerError, Section, read_container, write_container};
 use crate::engine_sections::{
@@ -22,7 +22,7 @@ use crate::engine_sections::{
 use crate::moving_grids::{GridStore, MovingGrid, ParkedGrid};
 use crate::planet_materials::PlacedMaterials;
 use crate::private_world::{Fingerprint, PrivateFile, Secrets, private_file_beside};
-use crate::rail::{Centre, RailMemo, RailTime};
+use crate::rail::{ParentState, RailMemo, RailTime, origin_for_centre_of_mass, place_on_a_rail};
 use crate::ship_file::{ShipFileError, ShipFormat};
 use crate::ship_files::{ShipFileName, ShipFiles};
 use crate::translation::{SourceTranslator, TranslationError};
@@ -483,57 +483,36 @@ impl WorldData {
                 continue;
             }
             // (Looked at, not copied: the borrow of the rail ends with this block, before the ship is changed.)
-            let (centre, state, rail_spins) = {
+            let (placement, rail_spins) = {
                 let ship = self.grids.get(id).expect("the ship was just listed");
                 let rail = ship
                     .rail
                     .as_ref()
                     .expect("the ship was listed for its rail");
-                let (centre, centre_velocity) = match rail.orbit.as_ref().map(|orbit| orbit.around)
-                {
-                    Some(Centre::Point(point)) => (Some(Centre::Point(point)), [0.0; 3]),
-                    Some(Centre::Grid(parent)) => match self.grids.get(parent) {
-                        Some(parent_ship) => {
-                            (Some(Centre::Grid(parent)), parent_ship.linear_velocity)
-                        }
+                let parent = match rail.goes_round() {
+                    Some(parent) => match self.grids.get(parent) {
+                        Some(parent_ship) => Some(ParentState {
+                            position: parent_ship.pose.position,
+                            velocity: parent_ship.linear_velocity,
+                        }),
                         None => continue,
                     },
-                    None => (None, [0.0; 3]),
+                    None => None,
                 };
                 (
-                    centre,
-                    memory.state(id, rail, time, [0.0; 3], centre_velocity),
+                    place_on_a_rail(id, rail, time, memory, parent),
                     rail.spin.is_some(),
                 )
             };
-            let position = match (centre, state.offset) {
-                (Some(Centre::Point(point)), Some(offset)) => Some(
-                    WorldPosition::try_from_voxels(point).and_then(|centre_position| {
-                        centre_position.translated_by_bricks(offset.bricks, offset.rest)
-                    }),
-                ),
-                (Some(Centre::Grid(parent)), Some(offset)) => {
-                    let parent_position = self
-                        .grids
-                        .get(parent)
-                        .expect("the parent was just found")
-                        .pose
-                        .position;
-                    Some(parent_position.translated_by_bricks(offset.bricks, offset.rest))
-                }
-                _ => None,
+            // (A place the world cannot hold: the ship is left where it was.)
+            let Some(state) = placement else {
+                not_placed.push(id);
+                continue;
             };
-            let position = match position {
-                Some(None) => {
-                    not_placed.push(id);
-                    continue;
-                }
-                Some(Some(position)) => Some(position),
-                None => None,
-            };
+            let position = state.middle;
             if members.len() > 1 {
                 if let Some(middle) = position
-                    && !self.place_group(&members, middle, state.velocity)
+                    && !self.place_group(&members, middle, state.linear_velocity)
                 {
                     not_placed.push(id);
                 }
@@ -544,11 +523,8 @@ impl WorldData {
             // What a rail has is where the centre of mass goes: the origin of the ship's coordinates is that less the centre of mass, turned as the ship is. (A planet's
             // centre of mass is its origin, and a ship that is not turned has its origin as far from its middle as it was.)
             let position = match position {
-                Some(middle) if ship.centre_of_mass != [0.0; 3] => {
-                    let aside = GridPose::new(middle, orientation)
-                        .direction_to_world(ship.centre_of_mass)
-                        .map(|part| -part);
-                    match middle.translated_by_voxels(aside) {
+                Some(middle) => {
+                    match origin_for_centre_of_mass(middle, orientation, ship.centre_of_mass) {
                         Some(origin) => Some(origin),
                         None => {
                             not_placed.push(id);
@@ -556,13 +532,13 @@ impl WorldData {
                         }
                     }
                 }
-                other => other,
+                None => None,
             };
             if let Some(position) = position {
                 ship.pose.position = position;
             }
             ship.pose.orientation = orientation;
-            ship.linear_velocity = state.velocity;
+            ship.linear_velocity = state.linear_velocity;
             // A rail with no spin has no turn to give: a ship's own turn is left to whoever turns it (the bodies, for a ship), and a planet has none.
             if rail_spins || ship.terrain.is_some() {
                 ship.angular_velocity = state.angular_velocity;

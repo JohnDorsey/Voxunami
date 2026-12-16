@@ -30,6 +30,9 @@ pub use crate::hand_over::BITS_ADDED_BY_A_HAND_OVER;
 
 pub use crate::exact_offset::ExactOffset;
 
+mod placement;
+pub use placement::{ParentState, RailPlacement, origin_for_centre_of_mass, place_on_a_rail};
+
 /// The smallest ratio, 2^-64: an ellipse as thin as this is the sharpest `wide_kepler` solves (Kepler's equation has a slope as small as the ratio, which its guard bits are
 /// made for).
 pub const SMALLEST_RATIO: f64 = 1.0 / ((1u128 << 64) as f64);
