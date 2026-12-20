@@ -74,7 +74,7 @@ fn a_new_world_begins_on_a_morning_on_the_ground_of_the_planet_with_the_planet_i
     // The sun is where the world's clock puts it (how many ticks old the world is when the test looks depends on how fast the machine is, so the test says it by the clock),
     // and a world of clock 0 is at the start hour.
     let view = player.sun_view().expect("the level of space has a sun");
-    let clock = player.client().world().world_clock();
+    let clock = player.client().world().sky_date();
     assert_eq!(view.hours, sun.hours_at(clock, 20));
     assert_eq!(sun.hours_at(0, 20), sun.start_hour);
     // The morning, as a player who joins at the start of a world has it.

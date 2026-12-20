@@ -122,7 +122,7 @@ impl Rig {
                     nickname: protocol::Nickname::parse("player").unwrap(),
                     ticks_per_second: 20,
                     tick: Tick::new(4),
-                    world_clock: 1_004,
+                    sky_date: 1_004,
                     world_description: game.new_world().describe(&game.registries()).unwrap(),
                     package: Vec::new(),
                 })

@@ -70,7 +70,7 @@ fn the_sun_is_where_the_world_s_clock_puts_it_and_goes_on_with_each_tick() {
     let mut player = rig.join(1);
     rig.run(&mut player, 0);
     let sun = ExampleSunGame::the_sun();
-    let clock = player.client().world().world_clock();
+    let clock = player.client().world().sky_date();
     let view = player.sun_view().expect("the level has a sun");
     assert_eq!(view.hours, sun.hours_at(clock, 20));
     assert_eq!(view.direction, sun.direction_at(view.hours));
@@ -91,11 +91,11 @@ fn the_clock_the_client_counts_is_the_servers_however_old_the_world_is() {
     rig.run(&mut player, 40);
     let world = player.client().world();
     assert_eq!(
-        world.world_clock() - world.tick().get(),
-        rig.server.world().clock() - rig.server.tick().get(),
+        world.sky_date() - world.tick().get().cast_signed(),
+        rig.server.world().sky_date() - rig.server.tick().get().cast_signed(),
         "the client's clock is the server's, less the ticks it has not been told of"
     );
-    assert!(world.world_clock() >= 12_040);
+    assert!(world.sky_date() >= 12_040);
     let hours = player.sun_view().unwrap().hours;
     assert!((18.0..18.1).contains(&hours), "{hours}");
 }

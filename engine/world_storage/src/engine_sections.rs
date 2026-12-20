@@ -113,6 +113,9 @@ pub fn grids_id() -> NamespacedId {
 pub fn clock_id() -> NamespacedId {
     engine_id("clock")
 }
+pub fn universe_time_id() -> NamespacedId {
+    engine_id("universe_time")
+}
 pub fn generator_recipes_id() -> NamespacedId {
     engine_id("generator_recipes")
 }
@@ -208,6 +211,23 @@ pub fn decode_clock(payload: &[u8]) -> Result<u64, DecodeError> {
     let ticks = reader.read_varint()?;
     reader.finish()?;
     Ok(ticks)
+}
+
+/// The payload of `engine:universe_time`: how many ticks the elapsed time is ahead of play time, and the sky date ahead of the elapsed time.
+pub fn encode_universe_time(elapsed_ahead: i64, sky_ahead: i64) -> Vec<u8> {
+    let mut writer = ByteWriter::new();
+    writer.write_signed_varint(elapsed_ahead);
+    writer.write_signed_varint(sky_ahead);
+    writer.into_bytes()
+}
+
+/// `(elapsed_ahead, sky_ahead)`: see [`encode_universe_time`].
+pub fn decode_universe_time(payload: &[u8]) -> Result<(i64, i64), DecodeError> {
+    let mut reader = ByteReader::new(payload);
+    let elapsed_ahead = reader.read_signed_varint()?;
+    let sky_ahead = reader.read_signed_varint()?;
+    reader.finish()?;
+    Ok((elapsed_ahead, sky_ahead))
 }
 
 /// Whether a world's entities are worth a section: it has some, or has had some (the counter says so).

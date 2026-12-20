@@ -269,10 +269,7 @@ fn a_joining_client_is_challenged_then_welcomed_with_a_description_it_can_load()
         "the last tick completed before joining"
     );
     // (The world's clock goes on a tick at the start of each, from 0, so it was 1 when tick 1 was completed.)
-    assert_eq!(
-        welcome.world_clock, 1,
-        "the clock of the world at that tick"
-    );
+    assert_eq!(welcome.sky_date, 1, "the clock of the world at that tick");
     assert_eq!(
         harness.server.player_key(ClientId::new(1)),
         Some(Identity::from_secret([1; 32]).player_key())
@@ -308,7 +305,7 @@ fn a_world_that_has_run_before_welcomes_with_its_own_clock_not_the_count_of_tick
         panic!("expected a welcome first, got {messages:?}");
     };
     assert_eq!(welcome.tick, Tick::new(1));
-    assert_eq!(welcome.world_clock, 5_001);
+    assert_eq!(welcome.sky_date, 5_001);
     // And the clock minus the tick is what a client adds to a tick to know the time of the world: it is the same at every later tick.
     harness.server.step();
     harness.server.step();
@@ -4792,7 +4789,7 @@ fn a_game_can_read_the_nickname_of_a_client_it_has() {
 mod rails {
     use super::*;
     use protocol::{GridContent, GridRail};
-    use server::test_support::jump_the_clock;
+    use server::test_support::jump_the_date;
     use world_storage::GridTerrain;
     use world_storage::rail::{Centre, Orbit, Rail, Spin, encode_rail};
 
@@ -5090,28 +5087,28 @@ mod rails {
         let (mut harness, mut client) =
             ship_harness(ServerConfig::new(game_id()), |tick, world| {
                 if tick.get() == 6 {
-                    jump_the_clock(world, 1_000);
+                    jump_the_date(world, 1_000);
                 }
                 if tick.get() == 8 {
-                    jump_the_clock(world, 5);
+                    jump_the_date(world, 5);
                 }
             });
         let mut sets = Vec::new();
         for tick in 3..=10u64 {
             harness.server.step();
             let messages = client.received();
-            let expected_clock = harness.server.world().clock();
-            let set: Vec<u64> = messages
+            let expected_date = harness.server.world().sky_date();
+            let set: Vec<i64> = messages
                 .iter()
                 .filter_map(|message| match message {
-                    ServerMessage::WorldClockSet { clock } => Some(*clock),
+                    ServerMessage::SkyDateSet { sky_date } => Some(*sky_date),
                     _ => None,
                 })
                 .collect();
             if !set.is_empty() {
-                assert_eq!(set, vec![expected_clock], "tick {tick}");
+                assert_eq!(set, vec![expected_date], "tick {tick}");
                 // The first message of the tick.
-                assert!(matches!(messages[0], ServerMessage::WorldClockSet { .. }));
+                assert!(matches!(messages[0], ServerMessage::SkyDateSet { .. }));
             }
             sets.push((tick, set.len()));
         }
@@ -5132,7 +5129,7 @@ mod rails {
             let jump = Arc::clone(&jump);
             move |_, world| {
                 if jump.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    jump_the_clock(world, 1_000);
+                    jump_the_date(world, 1_000);
                 }
             }
         });
@@ -5143,7 +5140,7 @@ mod rails {
         harness.server.step();
         client.prove();
         // The clock at the end of the tick before the one that welcomes the client, and then the tick of the jump.
-        let before = harness.server.world().clock();
+        let before = harness.server.world().sky_date();
         jump.store(true, std::sync::atomic::Ordering::SeqCst);
         harness.server.step();
         let messages = client.received();
@@ -5154,11 +5151,11 @@ mod rails {
                 _ => None,
             })
             .expect("welcomed");
-        assert_eq!(welcome.world_clock, before);
-        let set: Vec<u64> = messages
+        assert_eq!(welcome.sky_date, before);
+        let set: Vec<i64> = messages
             .iter()
             .filter_map(|message| match message {
-                ServerMessage::WorldClockSet { clock } => Some(*clock),
+                ServerMessage::SkyDateSet { sky_date } => Some(*sky_date),
                 _ => None,
             })
             .collect();
@@ -5169,7 +5166,7 @@ mod rails {
             !client
                 .received()
                 .iter()
-                .any(|message| matches!(message, ServerMessage::WorldClockSet { .. }))
+                .any(|message| matches!(message, ServerMessage::SkyDateSet { .. }))
         );
     }
 }

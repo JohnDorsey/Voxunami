@@ -129,8 +129,8 @@ pub struct ClientWorld {
     /// Edit digests can only be checked when the server and this program number content alike.
     verifies_edit_digests: bool,
     tick: Tick,
-    /// The time of the world at `tick`.
-    world_clock: u64,
+    /// The sky date at `tick`.
+    sky_date: i64,
     watched: Option<(LevelIndex, BrickBox)>,
     /// The regions of the watched level that are watched besides `watched`, for viewpoints that have no body.
     watched_free: Vec<BrickBox>,
@@ -138,8 +138,8 @@ pub struct ClientWorld {
     grids: ClientGrids,
     /// What the orbits of the ships placed by their rails say, kept (it never changes an answer).
     rail_memory: RailMemo,
-    /// The clock of the end of this tick if the server set it (`ServerMessage::WorldClockSet`), instead of the tick before plus one.
-    pending_clock: Option<u64>,
+    /// The sky date of the end of this tick if the server set it (`ServerMessage::SkyDateSet`), instead of the tick before plus one.
+    pending_date: Option<i64>,
     /// The places the server sent with the rails of this tick, to be checked against the client's own when it has placed the ships at the end of the tick.
     rail_checks: Vec<(GridId, GridPose)>,
 }
@@ -173,13 +173,13 @@ impl ClientWorld {
                 translator,
                 verifies_edit_digests,
                 tick: welcome.tick,
-                world_clock: welcome.world_clock,
+                sky_date: welcome.sky_date,
                 watched: None,
                 watched_free: Vec::new(),
                 entities: ClientEntities::default(),
                 grids: ClientGrids::default(),
                 rail_memory: RailMemo::default(),
-                pending_clock: None,
+                pending_date: None,
                 rail_checks: Vec::new(),
             },
             report,
@@ -201,10 +201,10 @@ impl ClientWorld {
         self.tick
     }
 
-    /// The time of the world at [`ClientWorld::tick`]: whole ticks (a twentieth of a second each, at the rate the server says) since the world was made. It is the
-    /// server's clock, which is saved with the world, and not the count of ticks since this program connected.
-    pub fn world_clock(&self) -> u64 {
-        self.world_clock
+    /// The sky date at [`ClientWorld::tick`] (`world_storage::WorldTimes::sky_date`): where the planets and the sun are, in ticks (a twentieth of a second each, at the rate
+    /// the server says). It is the server's, saved with the world and settable, and not the count of ticks since this program connected.
+    pub fn sky_date(&self) -> i64 {
+        self.sky_date
     }
 
     /// The entities the server has told this client of.
@@ -382,14 +382,14 @@ impl ClientWorld {
                     });
                 }
                 self.tick = tick;
-                // (The clock goes on a tick, unless the server said what it is: a jump, or a clock that runs faster.)
-                self.world_clock = self
-                    .pending_clock
+                // (The sky date goes on a tick, unless the server said what it is: a date that was set, or a time warp.)
+                self.sky_date = self
+                    .pending_date
                     .take()
-                    .unwrap_or_else(|| self.world_clock.saturating_add(1));
+                    .unwrap_or_else(|| self.sky_date.saturating_add(1));
                 // (And the ships that the server told this client the rails of are where their rails say at that time.)
                 let placed = self.grids.place_railed(
-                    self.world_clock,
+                    self.sky_date,
                     self.info.ticks_per_second,
                     &mut self.rail_memory,
                     &mut self.rail_checks,
@@ -400,8 +400,8 @@ impl ClientWorld {
                 self.grids.set_rails(entries, &mut self.rail_checks)?;
                 Ok(Some(ClientEvent::GridsChanged))
             }
-            ServerMessage::WorldClockSet { clock } => {
-                self.pending_clock = Some(clock);
+            ServerMessage::SkyDateSet { sky_date } => {
+                self.pending_date = Some(sky_date);
                 Ok(None)
             }
             ServerMessage::GameMessage { kind, payload } => {

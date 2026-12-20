@@ -43,7 +43,7 @@ const KIND_PLANET_MATERIALS: u8 = 19;
 const KIND_MATERIALS_MET: u8 = 20;
 const KIND_CHAT: u8 = 21;
 const KIND_GRID_RAILS: u8 = 22;
-const KIND_WORLD_CLOCK_SET: u8 = 23;
+const KIND_SKY_DATE_SET: u8 = 23;
 
 /// The most slots a planet's set of materials may have: a message with more is malformed.
 pub const MAXIMUM_MATERIAL_SLOTS: usize = 256;
@@ -73,9 +73,9 @@ pub struct Welcome {
     pub ticks_per_second: u32,
     /// The last tick the server completed before this client joined.
     pub tick: Tick,
-    /// The time of the world at that tick: whole ticks since the world was made, which unlike the tick is saved with the world and goes on across a restart. The client
-    /// adds one for each tick it is told of, and has what everything that depends on the time of the world (the sun, a planet on its rail) is a function of.
-    pub world_clock: u64,
+    /// The sky date at that tick (`world_storage::WorldTimes::sky_date`): where the planets and the sun are, a tick of the world's clock that is saved with the world and
+    /// goes on across a restart, and that may have been set. The client adds one for each tick it is told of, and places the planets on their rails and the sun by it.
+    pub sky_date: i64,
     /// A world file holding the world's shape without its contents (`WorldData::describe`): seed,
     /// registry tables, channels, and each level's name and generator setup. Loading it is how a
     /// client learns the numbering every brick and edit below uses, and which level each level
@@ -265,10 +265,9 @@ pub enum ServerMessage {
     GridsDespawned(Vec<GridId>),
     /// Ships whose rail the client is told, or no longer told, in order of id; sent after the `GridsSpawned` of the same tick. (Protocol version 23.)
     GridRails(Vec<GridRail>),
-    /// The time of the world at the end of this tick is `clock` (whole ticks since the world was made, as `Welcome::world_clock`): sent as the first message of a tick whenever it is not
-    /// the clock of the last tick plus one (a jump of the clock, or a clock that runs faster). The client sets its clock to it at `TickCompleted` in place of adding one. (Protocol
-    /// version 23.)
-    WorldClockSet { clock: u64 },
+    /// The sky date at the end of this tick (as `Welcome::sky_date`): sent as the first message of a tick whenever it is not the date of the last tick plus one (a date that
+    /// was set, or a time warp). The client sets its date to it at `TickCompleted` in place of adding one. (Protocol version 23.)
+    SkyDateSet { sky_date: i64 },
     /// The package the client holds is replaced by this one, from this tick on, and the registries have the entries appended that are listed (registries in order of
     /// their kinds, none empty, no entry twice). The first message of a tick, so that what follows it in the tick is read with the new tables. A server swaps its own
     /// content at the start of the same tick (`docs/specs/package-replacement-spec.md`). (Protocol version 12.)
@@ -335,7 +334,7 @@ impl ServerMessage {
                 writer.write_string(welcome.nickname.as_str());
                 writer.write_u32(welcome.ticks_per_second);
                 writer.write_u64(welcome.tick.get());
-                writer.write_u64(welcome.world_clock);
+                writer.write_u64(welcome.sky_date.cast_unsigned());
                 writer.write_bytes(&welcome.world_description);
                 writer.write_bytes(&welcome.package);
             }
@@ -495,9 +494,9 @@ impl ServerMessage {
                     }
                 }
             }
-            Self::WorldClockSet { clock } => {
-                writer.write_u8(KIND_WORLD_CLOCK_SET);
-                writer.write_u64(*clock);
+            Self::SkyDateSet { sky_date } => {
+                writer.write_u8(KIND_SKY_DATE_SET);
+                writer.write_u64(sky_date.cast_unsigned());
             }
             Self::GridsDespawned(ids) => {
                 writer.write_u8(KIND_GRIDS_DESPAWNED);
@@ -565,7 +564,7 @@ impl ServerMessage {
                 nickname: read_nickname(&mut reader)?,
                 ticks_per_second: reader.read_u32()?,
                 tick: Tick::new(reader.read_u64()?),
-                world_clock: reader.read_u64()?,
+                sky_date: reader.read_u64()?.cast_signed(),
                 world_description: reader.read_bytes()?.to_vec(),
                 package: reader.read_bytes()?.to_vec(),
             }),
@@ -803,8 +802,8 @@ impl ServerMessage {
                 }
                 Self::GridRails(rails)
             }
-            KIND_WORLD_CLOCK_SET => Self::WorldClockSet {
-                clock: reader.read_u64()?,
+            KIND_SKY_DATE_SET => Self::SkyDateSet {
+                sky_date: reader.read_u64()?.cast_signed(),
             },
             KIND_GRIDS_DESPAWNED => {
                 let count = reader.read_count(1)?;
@@ -1059,7 +1058,7 @@ mod tests {
                 nickname: Nickname::parse("Alex").unwrap(),
                 ticks_per_second: 20,
                 tick: Tick::new(12_345),
-                world_clock: 9_876_543_210,
+                sky_date: 9_876_543_210,
                 world_description: vec![5; 40],
                 package: vec![6; 25],
             }),
@@ -1269,8 +1268,8 @@ mod tests {
                 },
             ]),
             ServerMessage::GridRails(Vec::new()),
-            ServerMessage::WorldClockSet { clock: 0 },
-            ServerMessage::WorldClockSet { clock: u64::MAX },
+            ServerMessage::SkyDateSet { sky_date: i64::MIN },
+            ServerMessage::SkyDateSet { sky_date: i64::MAX },
             ServerMessage::PackageReplaced {
                 appended: vec![
                     RegistryAdditions {
@@ -1351,7 +1350,7 @@ mod tests {
             nickname: Nickname::parse("Alex").unwrap(),
             ticks_per_second: 20,
             tick: Tick::new(0x0102),
-            world_clock: 0x1112_1314_1516_1718,
+            sky_date: 0x1112_1314_1516_1718,
             world_description: vec![0xDE],
             package: vec![0xAD],
         });
@@ -1970,8 +1969,8 @@ mod tests {
         let mut clock = vec![23];
         clock.extend(0x0102_0304_0506_0708u64.to_le_bytes());
         assert_eq!(
-            ServerMessage::WorldClockSet {
-                clock: 0x0102_0304_0506_0708
+            ServerMessage::SkyDateSet {
+                sky_date: 0x0102_0304_0506_0708
             }
             .encode(),
             clock

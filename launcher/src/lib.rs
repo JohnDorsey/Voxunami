@@ -170,7 +170,7 @@ mod tests {
             nickname: Nickname::sanitized("player"),
             ticks_per_second: 20,
             tick: Tick::ZERO,
-            world_clock: 0,
+            sky_date: 0,
             world_description: Vec::new(),
             package: Vec::new(),
         });

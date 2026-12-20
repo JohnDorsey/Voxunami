@@ -15,7 +15,7 @@ use voxel_space::{
     LatticeTransform, LevelIndex, LocalVoxelIndex, MassPull, Orientation, VoxelCoordinate,
     WorldPosition, gravity_at,
 };
-use world_storage::rail::{Centre, Rail, RailMemo, RailTime};
+use world_storage::rail::{Centre, Rail, RailMemo, RailTime, RailTimes};
 use world_storage::{
     GridTerrain, HullBox, MovingGrid, PilotLogout, ShipFiles, ShipFormat, ShipLoadError,
     ShipParkError, WorldData,
@@ -140,6 +140,17 @@ pub(crate) struct OutgoingGameMessage {
     pub audience: Audience,
     pub kind: NamespacedId,
     pub payload: Vec<u8>,
+}
+
+/// The elapsed time and the sky date ([`world_storage::WorldTimes`]) that rails were put at.
+type RailStamp = (u64, i64);
+
+/// The times of the rails of a world at `(elapsed, sky_date)`, at `ticks_per_second`.
+fn rail_times((elapsed, sky_date): RailStamp, ticks_per_second: u32) -> RailTimes {
+    RailTimes {
+        natural: RailTime::of_date(sky_date, ticks_per_second),
+        ships: RailTime::of_tick(elapsed, ticks_per_second),
+    }
 }
 
 /// How far from the middle of a planet on a rail it carries what is near it, as a multiple of the reach of its ground.
@@ -309,9 +320,9 @@ pub struct ServerWorld {
     /// `docs/decisions/scale-charter.md`: it is the oracle that a test compares a world with), or only a level with something in it (`false`, which is what a server does: see
     /// [`ServerWorld::levels_with_something_in_them`]).
     place_every_level: bool,
-    /// For each level, the tick of the world's clock that its rails were last all put at (by the end of a tick, or by [`ServerWorld::wake_level`]); a level that is not there, or whose
-    /// tick is not the one the rails of every level are at now (see [`ServerWorld::rails_are_at`]), has been left alone.
-    rail_stamps: BTreeMap<LevelIndex, u64>,
+    /// For each level, the times of the world that its rails were last all put at (by the end of a tick, or by [`ServerWorld::wake_level`]); a level that is not there, or whose
+    /// times are not the ones the rails of every level are at now (see [`ServerWorld::rails_are_at`]), has been left alone.
+    rail_stamps: BTreeMap<LevelIndex, RailStamp>,
     /// How many orbits were made from a state (see [`ServerWorld::rail_work`]).
     orbit_fits: Cell<u64>,
     /// How many pairs of ships were asked whether one is in the way of the other (see [`ServerWorld::rail_work`]).
@@ -762,6 +773,11 @@ impl ServerWorld {
     /// across a restart; planets on rails are a function of it, and nothing that depends on time may read any other.
     pub fn world_tick(&self) -> u64 {
         self.data.clock()
+    }
+
+    /// Sets the sky to `date`, a tick of the sky date ([`WorldData::set_date`]): every planet is where its rail has it then, from the next placing of the rails.
+    pub fn set_date(&mut self, date: i64) {
+        self.data.set_date(date);
     }
 
     pub(crate) fn set_tick(&mut self, tick: Tick) {
@@ -1801,14 +1817,21 @@ impl ServerWorld {
         self.place_every_level = every_level;
     }
 
-    /// The tick of the world's clock that the rails of every level that has something in it are at now: in the middle of a tick (between the placing at its start and the placing
-    /// after the bodies' step) the planets are where the end of the last tick left them, and between ticks they are where the end of the tick that was last put them.
-    fn rails_are_at(&self) -> u64 {
+    /// The times of the world that the rails of every level that has something in it are at now: in the middle of a tick (between the placing at its start and the placing
+    /// after the bodies' step) the planets are where the end of the last tick left them, and between ticks they are where the end of the tick that was last put them. (A tick
+    /// that has begun has taken each time on by one.)
+    fn rails_are_at(&self) -> RailStamp {
+        let (elapsed, sky_date) = self.times_for_rails();
         if self.rails_placed_at_the_start.is_some() {
-            self.data.clock().saturating_sub(1)
+            (elapsed.saturating_sub(1), sky_date.saturating_sub(1))
         } else {
-            self.data.clock()
+            (elapsed, sky_date)
         }
+    }
+
+    /// The elapsed time and the sky date: what rails are a function of.
+    fn times_for_rails(&self) -> RailStamp {
+        (self.data.elapsed_time(), self.data.sky_date())
     }
 
     /// The level that a frame is in: a level's own frame, or the level of a ship that is in memory.
@@ -1849,7 +1872,7 @@ impl ServerWorld {
     /// Whether the ships on rails of `level` have been put where their rails say at the clock of this tick (the level had something in it when the rails were put at the end of the
     /// tick), so that a client that works a place out from a rail and the clock finds the place the world has.
     pub(crate) fn rails_of_a_level_are_placed(&self, level: LevelIndex) -> bool {
-        self.rail_stamps.get(&level) == Some(&self.data.clock())
+        self.rail_stamps.get(&level) == Some(&self.times_for_rails())
     }
 
     /// Adds to `levels` the levels of the planets that a ship on a rail in them goes round, and so on (a ship is put by the place of the one it goes round).
@@ -1916,9 +1939,9 @@ impl ServerWorld {
         }
     }
 
-    /// Puts the rails of these levels where the clock's tick `at` says, and keeps that.
-    fn put_the_rails_of(&mut self, levels: &BTreeSet<LevelIndex>, at: u64) {
-        let time = RailTime::of_tick(at, self.rail_ticks_per_second);
+    /// Puts the rails of these levels where the times `at` say, and keeps that.
+    fn put_the_rails_of(&mut self, levels: &BTreeSet<LevelIndex>, at: RailStamp) {
+        let time = rail_times(at, self.rail_ticks_per_second);
         let _ = self.data.put_ships_on_their_rails_selected(
             time,
             &mut self.rail_memo,
@@ -2036,7 +2059,7 @@ impl ServerWorld {
         let Some(placed) = self.rails_placed_at_the_start.take() else {
             return;
         };
-        let time = RailTime::of_tick(self.data.clock(), self.rail_ticks_per_second);
+        let time = rail_times(self.times_for_rails(), self.rail_ticks_per_second);
         let busy = self.levels_with_something_in_them();
         let _ = self.data.put_ships_on_their_rails_selected(
             time,
@@ -2045,7 +2068,7 @@ impl ServerWorld {
             Some(&busy),
         );
         for level in &busy {
-            self.rail_stamps.insert(*level, self.data.clock());
+            self.rail_stamps.insert(*level, self.times_for_rails());
         }
         // (And what the planets that were put now carry goes by their displacements, which are from where they were at the start of the tick.)
         if let Some(carriage) = self.pending_carriage.take() {
@@ -2120,7 +2143,8 @@ impl ServerWorld {
     }
 
     fn place_rails(&mut self, ticks_per_second: u32) {
-        let time = RailTime::of_tick(self.data.clock(), ticks_per_second);
+        self.rail_ticks_per_second = ticks_per_second;
+        let time = rail_times(self.times_for_rails(), ticks_per_second);
         self.carried_entities.clear();
         if !self
             .data
@@ -2135,7 +2159,7 @@ impl ServerWorld {
             return;
         }
         // (A ship that has left the sphere of influence of its planet is on the orbit round what the planet goes round before anything puts it, or looks at it.)
-        self.hand_over_what_has_left_its_sphere(time);
+        self.hand_over_what_has_left_its_sphere(time.ships);
         // Who is carried by which planet, by where the planets are before they move. (Only the planets of the levels that have something in them: the rest are not put.)
         let busy = self.levels_with_something_in_them();
         let mut carriers = self.carriers();
@@ -2198,7 +2222,7 @@ impl ServerWorld {
         );
         if placed.is_none() {
             for level in &busy {
-                self.rail_stamps.insert(*level, self.data.clock());
+                self.rail_stamps.insert(*level, self.times_for_rails());
             }
         }
         // (What the planets put now carry goes with them now; what the others carry waits for them: `place_the_rails_that_waited`.)

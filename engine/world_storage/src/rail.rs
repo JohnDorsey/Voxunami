@@ -200,6 +200,30 @@ impl RailTime {
 }
 
 impl RailTime {
+    /// The time of a sky date ([`crate::WorldTimes::sky_date`]): a tick of the clock, which may be before the world began.
+    pub fn of_date(tick: i64, ticks_per_second: u32) -> Self {
+        assert!(ticks_per_second > 0, "a clock makes ticks");
+        Self {
+            units: i128::from(tick),
+            units_per_second: ticks_per_second,
+        }
+    }
+
+    /// This time and `ticks` ticks of a clock of `ticks_per_second` later (earlier, if negative), in the units this time is in, rounded down to one of them: exact for a time
+    /// in ticks, and to under half a nanosecond for an instant of the grid bodies leave spheres at. No ticks change nothing.
+    pub fn moved_by_ticks(self, ticks: i64, ticks_per_second: u32) -> Self {
+        assert!(ticks_per_second > 0, "a clock makes ticks");
+        let moved = (i128::from(ticks) * i128::from(self.units_per_second))
+            .div_euclid(i128::from(ticks_per_second));
+        Self {
+            units: self
+                .units
+                .saturating_add(moved)
+                .clamp(-MOST_UNITS, MOST_UNITS),
+            units_per_second: self.units_per_second,
+        }
+    }
+
     /// The time `half_ticks` half ticks into a clock that makes `ticks_per_second` ticks a second: an even number is a tick, an odd one halfway between two. For asking where a body is
     /// in its orbit at the middle of the stretch of time that a tick stands for.
     pub fn of_half_ticks(half_ticks: u64, ticks_per_second: u32) -> Self {
@@ -274,6 +298,40 @@ impl RailTime {
             units: self.units,
             units_per_second: self.units_per_second,
         }
+    }
+}
+
+/// The two times that rails are a function of (`docs/specs/time-warp-spec.md`, section 3): **a natural body** (a ship with terrain: a planet, a moon, a star) goes by the sky
+/// date, and **a ship** by the elapsed time, so that setting the date back does not drag a ship back along its orbit. A single time is both, which they are until a date is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RailTimes {
+    pub natural: RailTime,
+    pub ships: RailTime,
+}
+
+impl RailTimes {
+    /// The times of a world's rails, in a world that makes `ticks_per_second` ticks a second.
+    pub fn of(times: crate::WorldTimes, ticks_per_second: u32) -> Self {
+        Self {
+            natural: RailTime::of_date(times.sky_date, ticks_per_second),
+            ships: RailTime::of_tick(times.elapsed, ticks_per_second),
+        }
+    }
+}
+
+impl From<RailTime> for RailTimes {
+    fn from(time: RailTime) -> Self {
+        Self {
+            natural: time,
+            ships: time,
+        }
+    }
+}
+
+/// As [`RailTime`] is made from seconds (for data and tests).
+impl From<f64> for RailTimes {
+    fn from(seconds: f64) -> Self {
+        Self::from(RailTime::from(seconds))
     }
 }
 

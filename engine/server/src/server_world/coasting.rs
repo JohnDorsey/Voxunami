@@ -937,9 +937,17 @@ impl ServerWorld {
             .grids()
             .get(grand_parent)
             .ok_or(NotCoasting::NoPlanetPulls)?;
+        // (The planet goes by the sky date, and the ship, and so the instant it leaves at, by the elapsed time: the planet's time at that instant is as far from it as the
+        // sky date is from the elapsed time.)
+        let sky_ahead = i128::from(self.data.sky_date()) - i128::from(self.data.elapsed_time());
+        let planets_time = instant.moved_by_ticks(
+            sky_ahead.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
+            self.rail_ticks_per_second,
+        );
         let handed_over = orbit
-            .handed_over_to(
+            .handed_over_between(
                 centre,
+                planets_time,
                 self.mass_parameter_of(grand),
                 instant,
                 self.rail_settings.widest_rail_bits,
@@ -1042,7 +1050,7 @@ impl ServerWorld {
     /// nearest tick to it. A ship that is on no ellipse with the new mass (it would escape, or the planet pulls nothing, or the orbit would be in the ground) is taken off its rail,
     /// as it is, to go on as the bodies have it.
     fn answer_a_change_of_mass(&mut self, grid: GridId, ticks_per_second: u32) {
-        let now = self.data.clock();
+        let now = self.data.elapsed_time();
         let Some(ship) = self.data.grids().get(grid) else {
             return;
         };
@@ -1113,7 +1121,7 @@ impl ServerWorld {
     /// round nothing is taken off, as it is, at the place and the speed the rail gave it.
     /// The orbit is made from the state of a ship (the costly part) only when its second is up: see the notes at the top of this module.
     pub(crate) fn update_coasting(&mut self, ticks_per_second: u32) {
-        let now = self.data.clock();
+        let now = self.data.elapsed_time();
         let time = RailTime::of_tick(now, ticks_per_second);
         self.kick_rails_by_forces(time, ticks_per_second);
         let wait = QUIET_SECONDS * u64::from(ticks_per_second);

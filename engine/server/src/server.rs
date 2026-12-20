@@ -134,9 +134,9 @@ pub struct Server {
     package_replaced: bool,
     /// The list of packs, and whether it is the whole of what the server runs, as the clients that are playing were last told: told again when it is not this.
     told_packs: (Vec<protocol::PackListing>, bool),
-    /// The time of the world at the end of the last tick, as the clients were told it: it goes a tick a tick, and a client is told when it does not (`WorldClockSet`). What a
+    /// The sky date at the end of the last tick, as the clients were told it: it goes a tick a tick, and a client is told when it does not (`SkyDateSet`). What a
     /// client that joins is welcomed with.
-    clock_told: u64,
+    sky_date_told: i64,
 }
 
 /// The list of packs the config has and whether it is the whole of what the server runs, as clients are told them.
@@ -207,7 +207,7 @@ impl Server {
         // (A server keeps the files of its ships in memory until it is told where; see `Server::with_ship_files`.)
         world.set_ship_storage(format, Box::new(MemoryShipFiles::new()));
         let told_packs = told_packs_of(&config);
-        let clock_told = world.world_tick();
+        let sky_date_told = world.data().sky_date();
         Ok(Self {
             config,
             world,
@@ -222,7 +222,7 @@ impl Server {
             described_tables,
             package_replaced: false,
             told_packs,
-            clock_told,
+            sky_date_told,
         })
     }
 
@@ -300,6 +300,11 @@ impl Server {
 
     pub fn world(&self) -> &WorldData {
         self.world.data()
+    }
+
+    /// Sets the sky to `date` (see [`ServerWorld::set_date`]), between ticks.
+    pub fn set_date(&mut self, date: i64) {
+        self.world.set_date(date);
     }
 
     /// Whether every level has its rails placed in every tick (see [`ServerWorld::set_placing_every_level`]). For a test that compares a world with the oracle.
@@ -783,7 +788,7 @@ impl Server {
             ticks_per_second: self.config.ticks_per_second,
             tick: Tick::new(self.world.tick().get() - 1),
             // (The clock went on at the start of this tick, which has not completed: the welcome has it as it was at the end of the last that did, as the others were told.)
-            world_clock: self.clock_told,
+            sky_date: self.sky_date_told,
             world_description: self.world_description.clone(),
             package: self.config.package.clone(),
         });
@@ -872,12 +877,12 @@ impl Server {
         // The package replaced since the last tick comes first for those who were playing then (and the list of packs, if it changed, after it): the rest of this
         // tick is read with it. Those who were welcomed in this tick have them in the welcome.
         let replacement = self.take_replacement();
-        // The clock of the world goes a tick a tick; when it does not (a jump, or a clock that runs faster) every client is told what it is at the end of this tick, those that
-        // joined in it too (their welcome has the clock of the end of the last).
-        let clock_now = self.world.world_tick();
-        let clock_set = (clock_now != self.clock_told.saturating_add(1))
-            .then(|| ServerMessage::WorldClockSet { clock: clock_now }.encode());
-        self.clock_told = clock_now;
+        // The sky date goes a tick a tick; when it does not (a date that is set, or a time warp) every client is told what it is at the end of this tick, those that joined
+        // in it too (their welcome has the date of the end of the last).
+        let date_now = self.world.data().sky_date();
+        let date_set = (date_now != self.sky_date_told.saturating_add(1))
+            .then(|| ServerMessage::SkyDateSet { sky_date: date_now }.encode());
+        self.sky_date_told = date_now;
         let pack_bytes = self.config.pack_bytes_per_tick;
         let mut closed = Vec::new();
         for id in ids {
@@ -889,7 +894,7 @@ impl Server {
                 let end = frames.len().saturating_sub(1);
                 frames.splice(end..end, pieces);
             }
-            if let Some(frame) = &clock_set {
+            if let Some(frame) = &date_set {
                 frames.insert(0, frame.clone());
             }
             if !report.joined.contains(&id) {

@@ -22,7 +22,7 @@ use crate::engine_sections::{
 use crate::moving_grids::{GridStore, MovingGrid, ParkedGrid};
 use crate::planet_materials::PlacedMaterials;
 use crate::private_world::{Fingerprint, PrivateFile, Secrets, private_file_beside};
-use crate::rail::{ParentState, RailMemo, RailTime, origin_for_centre_of_mass, place_on_a_rail};
+use crate::rail::{ParentState, RailMemo, RailTimes, origin_for_centre_of_mass, place_on_a_rail};
 use crate::ship_file::{ShipFileError, ShipFormat};
 use crate::ship_files::{ShipFileName, ShipFiles};
 use crate::translation::{SourceTranslator, TranslationError};
@@ -37,6 +37,33 @@ pub struct LevelData {
     pub overrides: Grid,
     /// The default generator the level asked for, which may be unavailable right now.
     preferred_default_generator: NamespacedId,
+}
+
+/// The three times of a world, in whole ticks (`docs/specs/time-warp-spec.md`, section 3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldTimes {
+    /// Ticks the world has run: never set, never faster. What bans, timers and expiry are counted in.
+    pub play: u64,
+    /// Time that only goes forward, faster than play time in a time warp: what grows and burns, and what ships go round their orbits by.
+    pub elapsed: u64,
+    /// Where the planets, moons and sun are: set to any date, forward or back.
+    pub sky_date: i64,
+}
+
+impl WorldTimes {
+    /// All three at `ticks`, as a world is that has never had its date set.
+    pub fn starting_at(ticks: u64) -> Self {
+        Self {
+            play: ticks,
+            elapsed: ticks,
+            sky_date: clamped(i128::from(ticks)),
+        }
+    }
+}
+
+/// The nearest `i64` to a number.
+fn clamped(value: i128) -> i64 {
+    value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
 /// Everything about a world that is saved: its levels, and the sections of plugins that are not
@@ -56,8 +83,12 @@ pub struct WorldData {
     entities: EntityStore,
     /// The ships: in memory, or in files of their own that the world file lists.
     grids: GridStore,
-    /// Whole ticks since the world was made: the time that planets on rails are a function of (see `engine:clock`).
+    /// Play time: whole ticks the world has run (see `engine:clock` and [`WorldTimes::play`]).
     clock: u64,
+    /// See [`WorldTimes::elapsed`] (see `engine:universe_time`).
+    elapsed_time: u64,
+    /// See [`WorldTimes::sky_date`] (see `engine:universe_time`).
+    sky_date: i64,
     /// The terrain generators that are data, in the order they were added (see `engine:generator_recipes`). Each is in the table of generators of every level.
     recipes: Vec<GeneratorRecipe>,
     /// What the world has of the secrets of its materials (see `private_world`).
@@ -425,6 +456,8 @@ impl WorldData {
             entities: EntityStore::new(),
             grids: GridStore::new(),
             clock: 0,
+            elapsed_time: 0,
+            sky_date: 0,
             recipes: Vec::new(),
             secrets: Secrets::default(),
             placed: PlacedMaterials::default(),
@@ -432,13 +465,14 @@ impl WorldData {
         }
     }
 
-    /// Puts every ship that is on a rail where its rail says at `time` into the life of the world (see [`crate::rail`]): its place, its turn, how fast it moves
+    /// Puts every ship that is on a rail where its rail says at `time` (a planet, a ship with terrain, at the time of natural bodies, and any other at that of ships: see
+    /// [`RailTimes`]) into the life of the world (see [`crate::rail`]): its place, its turn, how fast it moves
     /// and how fast it turns. Ships are taken in order of their numbers, so what a ship goes round (a ship with a lower number) has been put in its place already,
     /// and its place and speed are what the ship that goes round it starts from. A ship that goes round another is put at the other's place and its offset from it
     /// added to the place itself (exact in bricks, and the offset itself exact to a small fraction of a voxel: see [`crate::rail::ExactOffset`]), not to the other's place as plain
     /// numbers, which at a hundred thousand times the distance of the Sun is not enough to say where a moon is. A ship that only turns stays where it is. What the rail places is the ship's **centre of mass**, so the origin of its coordinates is put at the rail's place less the centre of mass turned as the ship is turned (the same for a planet, whose centre of mass is its origin). Returns the ships whose place the world cannot hold (an orbit past the end of the
     /// coordinates), which are left where they were; and ships that go round one that is not there stay as they are.
-    pub fn put_ships_on_their_rails(&mut self, time: impl Into<RailTime>) -> Vec<GridId> {
+    pub fn put_ships_on_their_rails(&mut self, time: impl Into<RailTimes>) -> Vec<GridId> {
         self.put_ships_on_their_rails_remembering(time, &mut RailMemo::default())
     }
 
@@ -446,7 +480,7 @@ impl WorldData {
     /// tick), nothing is worked out twice, and every ship is put where the rails say, as before.
     pub fn put_ships_on_their_rails_remembering(
         &mut self,
-        time: impl Into<RailTime>,
+        time: impl Into<RailTimes>,
         memory: &mut RailMemo,
     ) -> Vec<GridId> {
         self.put_ships_on_their_rails_selected(time, memory, |_| true, None)
@@ -458,12 +492,12 @@ impl WorldData {
     /// a ship must be in a level that is in it with what it goes round).
     pub fn put_ships_on_their_rails_selected(
         &mut self,
-        time: impl Into<RailTime>,
+        time: impl Into<RailTimes>,
         memory: &mut RailMemo,
         selected: impl Fn(GridId) -> bool,
         levels: Option<&std::collections::BTreeSet<voxel_space::LevelIndex>>,
     ) -> Vec<GridId> {
-        let time = time.into();
+        let times = time.into();
         let on_rails: Vec<GridId> = self
             .grids
             .iter()
@@ -489,6 +523,11 @@ impl WorldData {
                     .rail
                     .as_ref()
                     .expect("the ship was listed for its rail");
+                let time = if ship.terrain.is_some() {
+                    times.natural
+                } else {
+                    times.ships
+                };
                 let parent = match rail.goes_round() {
                     Some(parent) => match self.grids.get(parent) {
                         Some(parent_ship) => Some(ParentState {
@@ -747,18 +786,59 @@ impl WorldData {
     }
 
     /// Sections of plugins, in file order. Never interpreted here.
-    /// Whole ticks since the world was made, a twentieth of a second each.
+    /// Play time ([`WorldTimes::play`]): whole ticks the world has run, a twentieth of a second each. What bans, timers and expiry are counted in: **nothing that is a
+    /// function of the date reads this** (see [`WorldData::elapsed_time`] and [`WorldData::sky_date`]).
     pub fn clock(&self) -> u64 {
         self.clock
     }
 
-    pub fn set_clock(&mut self, ticks: u64) {
-        self.clock = ticks;
+    /// See [`WorldTimes::elapsed`].
+    pub fn elapsed_time(&self) -> u64 {
+        self.elapsed_time
     }
 
-    /// Lets time pass: a tick, or many at once in a time warp. The clock stops at the greatest number it can hold.
+    /// See [`WorldTimes::sky_date`].
+    pub fn sky_date(&self) -> i64 {
+        self.sky_date
+    }
+
+    /// The three times of the world.
+    pub fn times(&self) -> WorldTimes {
+        WorldTimes {
+            play: self.clock,
+            elapsed: self.elapsed_time,
+            sky_date: self.sky_date,
+        }
+    }
+
+    /// Puts the three times where they are said to be: for a world that is prepared, and for tests. A game that changes the date uses [`WorldData::set_date`].
+    pub fn set_times(&mut self, times: WorldTimes) {
+        self.clock = times.play;
+        self.elapsed_time = times.elapsed;
+        self.sky_date = times.sky_date;
+    }
+
+    /// Begins the world at `ticks`: all three times are there.
+    pub fn set_clock(&mut self, ticks: u64) {
+        self.set_times(WorldTimes::starting_at(ticks));
+    }
+
+    /// Lets time pass: all three times go on by `ticks`. A time stops at the greatest number it can hold.
     pub fn advance_clock(&mut self, ticks: u64) {
         self.clock = self.clock.saturating_add(ticks);
+        self.elapsed_time = self.elapsed_time.saturating_add(ticks);
+        self.sky_date = self.sky_date.saturating_add_unsigned(ticks);
+    }
+
+    /// Sets the sky to `date` (a tick of the sky date). **Forward**, the elapsed time goes on by as much, so what grows has grown; **back**, only the sky moves, so that
+    /// nothing un-grows (the owner, 2026-12-20). Play time is not touched.
+    pub fn set_date(&mut self, date: i64) {
+        if date > self.sky_date {
+            self.elapsed_time = self
+                .elapsed_time
+                .saturating_add(date.abs_diff(self.sky_date));
+        }
+        self.sky_date = date;
     }
 
     pub fn opaque_sections(&self) -> &[Section] {
@@ -1233,6 +1313,17 @@ impl WorldData {
                 sections::encode_clock(self.clock),
             ));
         }
+        // And the two other times only of a world whose date has been set (or warped): as how far each is from the one before it, so that a build that does not know the
+        // section keeps it as it is and the times stay as far apart as they were.
+        if with_contents && self.times() != WorldTimes::starting_at(self.clock) {
+            written.push(Self::section(
+                sections::universe_time_id(),
+                sections::encode_universe_time(
+                    clamped(i128::from(self.elapsed_time) - i128::from(self.clock)),
+                    clamped(i128::from(self.sky_date) - i128::from(self.elapsed_time)),
+                ),
+            ));
+        }
         // The fingerprints of the world's secrets are contents (a client is told nothing of them), and a world that never had materials does
         // not write the section.
         let fingerprints = self.secrets.fingerprints();
@@ -1413,6 +1504,8 @@ pub struct ParsedWorld {
     entity_fallbacks: BTreeMap<EntityId, EntityPose>,
     grids: Option<GridsRecord>,
     clock: u64,
+    /// How far the elapsed time is from play time, and the sky date from the elapsed time.
+    time_offsets: Option<(i64, i64)>,
     recipes: Vec<GeneratorRecipe>,
     secret_fingerprints: Vec<Fingerprint>,
     opaque_sections: Vec<Section>,
@@ -1430,6 +1523,7 @@ impl ParsedWorld {
         let mut entity_fallbacks = BTreeMap::new();
         let mut grids = None;
         let mut clock = 0;
+        let mut time_offsets = None;
         let mut recipes = Vec::new();
         let mut secret_fingerprints = Vec::new();
         let mut opaque_sections = Vec::new();
@@ -1444,6 +1538,7 @@ impl ParsedWorld {
                 sections::entities_id(),
                 sections::grids_id(),
                 sections::clock_id(),
+                sections::universe_time_id(),
                 sections::generator_recipes_id(),
                 sections::secret_fingerprints_id(),
             ]
@@ -1478,6 +1573,8 @@ impl ParsedWorld {
                 grids = Some(sections::decode_grids(payload).map_err(wrap)?);
             } else if section.identifier == sections::clock_id() {
                 clock = sections::decode_clock(payload).map_err(wrap)?;
+            } else if section.identifier == sections::universe_time_id() {
+                time_offsets = Some(sections::decode_universe_time(payload).map_err(wrap)?);
             } else if section.identifier == sections::generator_recipes_id() {
                 recipes = sections::decode_generator_recipes(payload).map_err(wrap)?;
             } else if section.identifier == sections::secret_fingerprints_id() {
@@ -1510,6 +1607,7 @@ impl ParsedWorld {
             entity_fallbacks,
             grids,
             clock,
+            time_offsets,
             recipes,
             secret_fingerprints,
             opaque_sections,
@@ -1870,6 +1968,17 @@ impl ParsedWorld {
             .iter()
             .map(|s| s.identifier.clone())
             .collect();
+        let times = match self.time_offsets {
+            None => WorldTimes::starting_at(self.clock),
+            Some((elapsed_ahead, sky_ahead)) => {
+                let elapsed = self.clock.saturating_add_signed(elapsed_ahead);
+                WorldTimes {
+                    play: self.clock,
+                    elapsed,
+                    sky_date: clamped(i128::from(elapsed) + i128::from(sky_ahead)),
+                }
+            }
+        };
         let world = WorldData {
             world_seed: self.header.world_seed,
             levels,
@@ -1877,7 +1986,9 @@ impl ParsedWorld {
             opaque_sections: self.opaque_sections,
             entities,
             grids,
-            clock: self.clock,
+            clock: times.play,
+            elapsed_time: times.elapsed,
+            sky_date: times.sky_date,
             recipes: self.recipes,
             // (Until its private file is opened, a world with materials makes none.)
             secrets: Secrets::from_world_file(self.secret_fingerprints),

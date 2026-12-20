@@ -211,7 +211,7 @@ fn shown_by(
         | ServerMessage::GridsChanged(_)
         | ServerMessage::GridsDespawned(_)
         | ServerMessage::GridRails(_)
-        | ServerMessage::WorldClockSet { .. }
+        | ServerMessage::SkyDateSet { .. }
         | ServerMessage::PackageReplaced { .. }
         | ServerMessage::Packs { .. }
         | ServerMessage::PackChunk { .. }

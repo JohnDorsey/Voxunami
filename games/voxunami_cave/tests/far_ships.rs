@@ -273,8 +273,11 @@ fn a_world_saved_before_ships_were_kept_ready_is_made_ready_by_preparing_it_and_
     let mut content = voxunami_cave::content::CaveContent::new();
     let mut world = open_world(&mut content, Some(&path), 1).unwrap();
     world.grids_mut().get_parked_mut(ship).unwrap().extent = None;
+    // (A world whose date has been set: ahead, and then back, so that no two of its three times are the same.)
+    world.set_date(world.sky_date() + 5_000_000);
+    world.set_date(-7);
     save_world(&content, &mut world, &path).unwrap();
-    let (clock, pose) = (world.clock(), world.grids().get_parked(ship).unwrap().pose);
+    let (times, pose) = (world.times(), world.grids().get_parked(ship).unwrap().pose);
     {
         let mut content = voxunami_cave::content::CaveContent::new();
         let old = open_world(&mut content, Some(&path), 1).unwrap();
@@ -304,10 +307,10 @@ fn a_world_saved_before_ships_were_kept_ready_is_made_ready_by_preparing_it_and_
     assert!(!holding.nodes.is_empty(), "the ship is seen from afar");
     assert!(holding.bricks.is_empty());
 
-    // And nothing in the world moved: the clock is as it was, and the ship is where it was.
+    // And nothing in the world moved: its times are as they were, and the ship is where it was.
     let mut content = voxunami_cave::content::CaveContent::new();
     let prepared = open_world(&mut content, Some(&path), 1).unwrap();
-    assert_eq!(prepared.clock(), clock);
+    assert_eq!(prepared.times(), times);
     let record = prepared.grids().get_parked(ship).unwrap();
     assert_eq!(record.pose, pose);
     assert!(record.extent.is_some());

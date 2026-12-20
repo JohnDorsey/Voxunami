@@ -4,7 +4,7 @@
 
 use end_to_end_tests::{Fixture, game_id, replay_player};
 use protocol::{GridRail, ServerMessage};
-use server::test_support::{ScriptedLogic, jump_the_clock};
+use server::test_support::{ScriptedLogic, jump_the_date};
 use server::{ServerConfig, ServerWorld};
 use voxel_space::{
     BrickBox, BrickCoordinate, GridId, GridPose, LevelIndex, Orientation, WorldPosition,
@@ -17,6 +17,7 @@ const TICKS: u64 = 1_000;
 const JOINS_AT: u64 = 300;
 const RAIL_SET_AT: u64 = 500;
 const CLOCK_JUMPS_AT: u64 = 700;
+const DATE_SET_BACK_AT: u64 = 800;
 const MOON_LEAVES_ITS_RAIL_AT: u64 = 900;
 
 fn planet() -> GridId {
@@ -90,7 +91,8 @@ fn script() -> ScriptedLogic {
         RAIL_SET_AT => world
             .set_grid_rail(planet(), Some(planet_rail(3.0e6)))
             .unwrap(),
-        CLOCK_JUMPS_AT => jump_the_clock(world, 123_456),
+        CLOCK_JUMPS_AT => jump_the_date(world, 123_456),
+        DATE_SET_BACK_AT => world.set_date(-5_000_000),
         MOON_LEAVES_ITS_RAIL_AT => world.set_grid_rail(moon(), None).unwrap(),
         _ => {}
     })
@@ -103,7 +105,7 @@ struct Run {
     second: Vec<client::ViewSummary>,
     /// What the first player's connection carried, as a recording of it.
     recording: Vec<u8>,
-    clocks: Vec<u64>,
+    clocks: Vec<i64>,
 }
 
 fn run(rails_to_clients: bool) -> Run {
@@ -127,7 +129,7 @@ fn run(rails_to_clients: bool) -> Run {
         if let Some(player) = second.as_mut() {
             player.catch_up().unwrap();
         }
-        clocks.push(first.client.world().world_clock());
+        clocks.push(first.client.world().sky_date());
     }
     Run {
         first: first.summaries,
@@ -157,7 +159,8 @@ fn clients_told_the_rails_hold_every_tick_the_places_clients_sent_every_place_ho
         poses(&sent.first[10]) != poses(&sent.first[60]),
         "the planet moves"
     );
-    // The clock is the same on both, and it jumped.
+    // The date is the same on both, it jumped, and it was set to before the world began.
+    assert!(told.clocks.iter().any(|date| *date < -4_000_000));
     assert_eq!(sent.clocks, told.clocks);
     assert!(
         told.clocks

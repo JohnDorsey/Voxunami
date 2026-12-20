@@ -912,7 +912,7 @@ impl<G: GameDefinition> Viewer<G> {
 
     /// When the newest tick the picture has seen is taken to have come (see [`TickClock`]).
     fn tick_seen(&mut self, now: Instant) -> Instant {
-        let tick = self.session.client().world().world_clock();
+        let tick = self.session.client().world().tick().get();
         self.tick_clock.seen(tick, now)
     }
 

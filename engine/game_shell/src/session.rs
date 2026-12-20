@@ -1938,7 +1938,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
     fn sun_by_the_clock(&self) -> Option<(crate::sun::Sun, f64)> {
         let world = self.client.world();
         let sun = G::sun(world.world().level_id(self.level())?)?;
-        let hours = sun.hours_at(world.world_clock(), world.server_info().ticks_per_second);
+        let hours = sun.hours_at(world.sky_date(), world.server_info().ticks_per_second);
         Some((sun, hours))
     }
 
@@ -2597,7 +2597,7 @@ mod package_tests {
             nickname: protocol::Nickname::parse("player").unwrap(),
             ticks_per_second: 20,
             tick: Tick::new(0),
-            world_clock: 0,
+            sky_date: 0,
             world_description: description,
             package: package.encode(),
         })

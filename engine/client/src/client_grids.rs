@@ -159,11 +159,11 @@ impl ClientGrids {
         Ok(())
     }
 
-    /// Puts every ship that has a rail where it says at `clock` (whole ticks, `ticks_per_second` of them to a second), in order of id, so that what a ship goes round is in place
-    /// before it. Then checks the places the server sent with the rails of this tick against these. Whether any ship was placed.
+    /// Puts every ship that has a rail where it says at the sky date `date` (in ticks, `ticks_per_second` of them to a second), in order of id, so that what a ship goes round is
+    /// in place before it. (The server tells a client the rails of natural bodies only, which go by the sky date.) Then checks the places the server sent with the rails of this tick against these. Whether any ship was placed.
     pub(crate) fn place_railed(
         &mut self,
-        clock: u64,
+        date: i64,
         ticks_per_second: u32,
         memory: &mut RailMemo,
         checks: &mut Vec<(GridId, GridPose)>,
@@ -174,7 +174,7 @@ impl ClientGrids {
             .filter(|(_, grid)| grid.rail.is_some())
             .map(|(id, _)| *id)
             .collect();
-        let time = RailTime::of_tick(clock, ticks_per_second);
+        let time = RailTime::of_date(date, ticks_per_second);
         for &id in &railed {
             let rail = self.grids[&id].rail.as_ref().expect("it was just listed");
             let parent = match rail.goes_round() {

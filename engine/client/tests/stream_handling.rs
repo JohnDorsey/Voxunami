@@ -36,7 +36,7 @@ fn welcome(game: &Game, tick: u64) -> ServerMessage {
         nickname: Nickname::parse("Alex_Smith").unwrap(),
         ticks_per_second: 20,
         tick: Tick::new(tick),
-        world_clock: 1_000 + tick,
+        sky_date: (1_000 + tick).cast_signed(),
         world_description: game
             .new_world()
             .describe(&game.registries())
@@ -136,20 +136,20 @@ fn assignment_everywhere(generator: u32) -> GeneratorAssignment {
 fn the_client_knows_the_clock_of_the_world_from_the_welcome_and_counts_it_a_tick_at_a_time() {
     let mut rig = Rig::new();
     // (The welcome of the rig is at tick 4, when the world's clock was 1,004.)
-    assert_eq!(rig.client.world().world_clock(), 1_004);
+    assert_eq!(rig.client.world().sky_date(), 1_004);
     assert_eq!(rig.client.world().tick(), Tick::new(4));
     rig.tick(5);
     rig.client.poll_tick().unwrap().unwrap();
-    assert_eq!(rig.client.world().world_clock(), 1_005);
+    assert_eq!(rig.client.world().sky_date(), 1_005);
     for number in 6..=9 {
         rig.tick(number);
         rig.client.poll_tick().unwrap().unwrap();
     }
-    assert_eq!(rig.client.world().world_clock(), 1_009);
+    assert_eq!(rig.client.world().sky_date(), 1_009);
     // A tick out of order is refused and does not move the clock.
     rig.tick(12);
     assert!(rig.client.poll_tick().is_err());
-    assert_eq!(rig.client.world().world_clock(), 1_009);
+    assert_eq!(rig.client.world().sky_date(), 1_009);
 }
 
 #[test]
@@ -974,7 +974,7 @@ impl Rig {
                     nickname: Nickname::parse("Alex_Smith").unwrap(),
                     ticks_per_second: 20,
                     tick: Tick::new(4),
-                    world_clock: 1_004,
+                    sky_date: 1_004,
                     world_description: world.describe(&server_game.registries()).unwrap(),
                     package: Vec::new(),
                 })
@@ -2061,7 +2061,7 @@ mod rails {
         }
         // The planet moved (the check is no proof if nothing did).
         assert!(pose_of(&rig, reference.ids[0]) != reference.pose_at(0, clock_at(6) - 1000));
-        assert_eq!(rig.client.world().world_clock(), clock_at(40));
+        assert_eq!(rig.client.world().sky_date(), clock_at(40).cast_signed());
     }
 
     #[test]
@@ -2263,10 +2263,12 @@ mod rails {
         rig.client.poll_tick().unwrap().unwrap();
         // A jump of a year, in tick 7: the clock is told first, and what follows is of the new clock.
         let jumped = clock_at(6) + 630_720_000;
-        rig.send(ServerMessage::WorldClockSet { clock: jumped });
+        rig.send(ServerMessage::SkyDateSet {
+            sky_date: jumped.cast_signed(),
+        });
         rig.tick(7);
         rig.client.poll_tick().unwrap().unwrap();
-        assert_eq!(rig.client.world().world_clock(), jumped);
+        assert_eq!(rig.client.world().sky_date(), jumped.cast_signed());
         for index in 0..2 {
             assert_eq!(
                 pose_of(&rig, reference.ids[index]),
@@ -2276,7 +2278,7 @@ mod rails {
         // And the next tick goes on from it.
         rig.tick(8);
         rig.client.poll_tick().unwrap().unwrap();
-        assert_eq!(rig.client.world().world_clock(), jumped + 1);
+        assert_eq!(rig.client.world().sky_date(), (jumped + 1).cast_signed());
         assert_eq!(
             pose_of(&rig, reference.ids[1]),
             reference.pose_at(1, jumped + 1)
@@ -2284,7 +2286,7 @@ mod rails {
         // A clock set in the same tick as a rail is what the check of the rail is made at.
         let mut rig = Rig::new();
         rig.watch_origin(1);
-        rig.send(ServerMessage::WorldClockSet { clock: 5_000 });
+        rig.send(ServerMessage::SkyDateSet { sky_date: 5_000 });
         let at_the_jump = reference.pose_at(0, 5_000);
         spawn(&mut rig, reference.ids[0], at_the_jump);
         rig.send(ServerMessage::GridRails(vec![rail_entry(
@@ -2294,7 +2296,7 @@ mod rails {
         )]));
         rig.tick(6);
         rig.client.poll_tick().unwrap().unwrap();
-        assert_eq!(rig.client.world().world_clock(), 5_000);
+        assert_eq!(rig.client.world().sky_date(), 5_000);
     }
 
     #[test]

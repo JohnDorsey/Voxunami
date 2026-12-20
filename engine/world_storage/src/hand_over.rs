@@ -48,6 +48,19 @@ impl Orbit {
         at: RailTime,
         widest_bits: u64,
     ) -> Result<Orbit, RailError> {
+        self.handed_over_between(centre, at, mu, at, widest_bits)
+    }
+
+    /// As [`Orbit::handed_over_to`], for an orbit whose centre goes by another time than the body (a ship goes by the elapsed time and a planet by the sky date, see
+    /// [`crate::rail::RailTimes`]): `centre_at` is the centre's time at the instant `at` of the body.
+    pub fn handed_over_between(
+        &self,
+        centre: &Orbit,
+        centre_at: RailTime,
+        mu: f64,
+        at: RailTime,
+        widest_bits: u64,
+    ) -> Result<Orbit, RailError> {
         let mu = WideFloat::from_f64(mu, Precision::MINIMUM)
             .ok()
             .filter(WideFloat::is_positive)
@@ -60,7 +73,7 @@ impl Orbit {
             .map_err(|_| RailError::Invalid("the width of a rail is a number of bits"))?;
         let working = precision.widened_by(BITS_OF_THE_STATE_OVER_THE_ORBIT);
         let own = self.elements.place_at(at.wide(), working)?;
-        let place_of_centre = centre.elements.place_at(at.wide(), working)?;
+        let place_of_centre = centre.elements.place_at(centre_at.wide(), working)?;
         let added = |first: &[WideFloat; 3], second: &[WideFloat; 3]| {
             [0, 1, 2].map(|axis| &first[axis] + &second[axis])
         };

@@ -1,4 +1,4 @@
-# Time warp (design, **nothing built**; drafted 2026-12-16, the owner's answers of 2026-12-20 written in, the last two included)
+# Time warp (design; **phase 1 of section 6 built 2026-12-20, the rest not**; drafted 2026-12-16, the owner's answers of 2026-12-20 written in, the last two included)
 
 Step after step 4 of `many-bodies-options.md` (rails told to clients once, `rail-messages-spec.md`). The owner wants the date set to anything, the rate at which time advances for rails
 changed, and ships in atmospheres or landed **not** to have their motion affected; crops to grow quickly before a player's eyes while dropped items do not vanish faster (item expiry is a
@@ -20,7 +20,7 @@ performance feature, not a copy of anything real). Labels: **[verified]** I read
 | Telling the player | The date and rate are on the screen while the rate is not 1; a chat line at each change names who made it. |
 | Who | A permission (`engine:time`), operators by default. |
 
-## 2. What is true in the code today
+## 2. What was true in the code before phase 1
 
 - **[verified] One clock does two jobs.** `WorldData::clock` (whole ticks since the world was made, saved as `engine:clock`) is what rails and the sun are a function of, **and** it is the `now` of the plugin host: bans and mutes, forms,
   shared commands, script timers (about 30 call sites in `engine/plugin_host`). A warp that moved it would expire every ban and timer at once.
@@ -84,7 +84,7 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 
 ## 6. Order of building [mine] (each: tests first, the checks, a commit)
 
-1. **Split the clocks with no change in behaviour**: play time stays the clock; elapsed time and sky date beside it, equal at rate 1; every rail, sun and client reader moves over. A test that a ban does not expire when the date jumps.
+1. **Split the clocks with no change in behaviour** — **built** (section 8). Play time stays the clock; elapsed time and sky date beside it, equal at rate 1; every rail, sun and client reader moves over. A test that a ban does not expire when the date jumps.
 2. **The turning carry** (before any rate: without it a warp throws standing players).
 3. **The atmosphere**: its height on a body; rails above it however low; entry into the air computed.
 4. **Rate and date**: messages (protocol 24), saving, the welcome, `/time`, settle and hold, the sky at high rates. The end-to-end test: a landed player and a jump of a year, the player's place against the ground the same bits before and after.
@@ -95,3 +95,12 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 ## 7. Open
 
 No question is open with the owner. To be measured before it is promised: that the computed series reach a tenth of a degree from 3000 BC to 3000 AD, and what they cost (section 5); how entry into a moon's sphere is found (section 4).
+
+## 8. Phase 1 as built (2026-12-20)
+
+- **Names.** `WorldData::clock` is play time (unchanged, so bans and timers are untouched); `elapsed_time()`, `sky_date()`, `times()` and `set_date()` are new (`WorldTimes`). `ServerWorld::set_date` and `Server::set_date` set the date; **no command does yet**.
+- **Saved** as `engine:universe_time`, only in a world whose date has been set: how far elapsed time is ahead of play time, and the sky date ahead of elapsed time, so that a build that does not know the section keeps them that far apart.
+- **Rails**: `RailTimes` gives natural bodies (ships with terrain) the sky date and other ships the elapsed time. A hand-over takes the planet at its own time at the instant the ship leaves (`Orbit::handed_over_between`).
+- **The wire**: what was `world_clock` and `WorldClockSet` is now `sky_date` and `SkyDateSet`, signed; the same bytes for a date after the world began, so the protocol stays 23 until the rate is added.
+- **The window** smoothed its frames by the world clock, which a jump of the date would upset; it counts ticks now.
+- **For phase 4**: `ServerWorld::rails_are_at` takes the times of the last tick to be one less than now, which holds at a rate of 1 only; with a rate, the step must keep what they were.

@@ -72,14 +72,16 @@ fn unit(vector: [f64; 3]) -> [f64; 3] {
 }
 
 impl Sun {
-    /// The time of day, in hours from 0 up to (not including) 24, when the world's clock is `clock` ticks and the server ticks `ticks_per_second` times a second.
-    pub fn hours_at(&self, clock: u64, ticks_per_second: u32) -> f64 {
+    /// The time of day, in hours from 0 up to (not including) 24, when the sky date is `date` ticks (before the world began, if negative) and the server ticks
+    /// `ticks_per_second` times a second.
+    pub fn hours_at(&self, date: i64, ticks_per_second: u32) -> f64 {
         let day_ticks = u64::from(self.day_seconds) * u64::from(ticks_per_second);
         if day_ticks == 0 {
             return self.start_hour.rem_euclid(24.0);
         }
         // (Whole ticks of the day, so the time is exact however old the world is.)
-        let into_the_day = (clock % day_ticks) as f64 / day_ticks as f64;
+        let into_the_day =
+            i128::from(date).rem_euclid(i128::from(day_ticks)) as f64 / day_ticks as f64;
         (self.start_hour + 24.0 * into_the_day).rem_euclid(24.0)
     }
 
@@ -312,6 +314,8 @@ mod tests {
         assert_eq!(sun.hours_at(18_000, 20), 0.0, "midnight is 0, not 24");
         assert_eq!(sun.hours_at(24_000, 20), 6.0, "a whole day later");
         assert_eq!(sun.hours_at(24_500, 20), 6.5);
+        assert_eq!(sun.hours_at(-1_000, 20), 5.0, "before the world began");
+        assert_eq!(sun.hours_at(-24_000 * 100_000_000_000, 20), 6.0);
         // A world a hundred billion days old is as exact as a new one.
         assert_eq!(sun.hours_at(24_000 * 100_000_000_000 + 3_000, 20), 9.0);
         // The rate of ticks matters: at 10 a second a day is 12,000 ticks.

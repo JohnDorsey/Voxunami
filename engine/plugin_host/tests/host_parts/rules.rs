@@ -854,6 +854,23 @@ fn the_end_of_a_rule_is_a_time_of_the_world_which_a_restart_does_not_set_back() 
 }
 
 #[test]
+fn a_date_that_is_set_a_thousand_years_ahead_ends_no_ban() {
+    let (mut rig, mut root, mut second, _third) = three();
+    say(&mut rig, &mut root, "/perm ban player_2 vault for 1h");
+    // (What the one banned was told of it is not what a command is answered with.)
+    rig.server.step();
+    let _ = second.replies();
+    let banned = say(&mut rig, &mut second, "/vault");
+    assert!(banned[0].contains("ban"), "{banned:?}");
+    let thousand_years = 20 * 60 * 60 * 24 * 365 * 1000;
+    let date = rig.server.world().sky_date() + thousand_years;
+    rig.server.set_date(date);
+    rig.server.step();
+    assert!(rig.server.world().elapsed_time() >= thousand_years.cast_unsigned());
+    assert_eq!(say(&mut rig, &mut second, "/vault"), banned);
+}
+
+#[test]
 fn a_timed_rule_or_ban_never_takes_the_place_of_one_that_lasts_longer() {
     let (mut rig, mut root, _second, _third) = three();
     let second_name = name(2);

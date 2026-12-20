@@ -50,7 +50,8 @@ pub fn prepare_ships<G: GameDefinition>(options: &PrepareOptions) -> Result<Prep
     }
     let mut content = crate::packs::content_with_packs::<G>(options.packs.as_deref())?;
     let mut world = open_world(&mut content, Some(path), 0)?;
-    let clock = world.clock();
+    // (The server runs some ticks to make the nodes, and the world is to be saved at the times it had.)
+    let times = world.times();
     let files = DirectoryShipFiles::beside(path);
     let format = world
         .ship_format(&content.registries())
@@ -98,7 +99,7 @@ pub fn prepare_ships<G: GameDefinition>(options: &PrepareOptions) -> Result<Prep
         }
     }
     let mut world = server.into_world();
-    world.set_clock(clock);
+    world.set_times(times);
     save_world(&content, &mut world, path)?;
     let far_files = {
         let mut files = files;
