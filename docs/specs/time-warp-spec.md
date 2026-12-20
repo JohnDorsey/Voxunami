@@ -1,4 +1,4 @@
-# Time warp (design, **nothing built**; drafted 2026-12-16, the owner's answers of 2026-12-20 written in)
+# Time warp (design, **nothing built**; drafted 2026-12-16, the owner's answers of 2026-12-20 written in, the last two included)
 
 Step after step 4 of `many-bodies-options.md` (rails told to clients once, `rail-messages-spec.md`). The owner wants the date set to anything, the rate at which time advances for rails
 changed, and ships in atmospheres or landed **not** to have their motion affected; crops to grow quickly before a player's eyes while dropped items do not vanish faster (item expiry is a
@@ -8,15 +8,15 @@ performance feature, not a copy of anything real). Labels: **[verified]** I read
 
 | | Decision |
 |---|---|
-| Nature and housekeeping | Processes of nature run in universe time, **a furnace among them**; a player's motion and actions and the server's housekeeping (expiry, bans, timers) run in play time. |
+| Nature and housekeeping | Processes of nature run in universe time (elapsed time and the sky date, section 3), **a furnace among them**; a player's motion and actions and the server's housekeeping (expiry, bans, timers) run in play time. |
 | Setting the date back | Changes **only the sky**: nothing that has grown or burnt goes back. |
 | Rates | Up to **a billion**: 0 (pause), 1, 10, 100, ... 1,000,000,000. Integers, no reverse, no slow motion. The cap is a server setting. |
 | Atmosphere and orbit | In the atmosphere a ship is **not** on a rail. **Anywhere above it** a ship can be on one, however low; a rail that stays inside the planet's sphere of influence is a stable orbit and **is** sped. Entering the atmosphere takes the ship off its rail. |
 | One universe | A player in an atmosphere plays at normal speed and watches the universe outside change fast. They see **the same** universe and the same progress of nature as everyone. Physics at normal speed beside a racing sky looks unrealistic, **and that is accepted**, so that **no multiple timelines and no merging of time is ever built**. |
-| What holds a warp back | A free thing carried by nothing and on no rail holds it at 1, and is named; a ship quiet for 1 s is settled onto a rail. (**But see question A.**) |
+| What holds a warp back | A free thing carried by nothing and on no rail (**a ship thrusting above the atmosphere**, a player outside one there) holds it at 1, and is named; a ship quiet for 1 s is settled onto a rail. **For a start**: letting such a ship carry on at normal speed while the universe races may be added later. |
 | Fast days | The picture never cycles fast: the sun is smeared into its arc, the sky holds a steady twilight, stars are trails; a client setting. |
 | Saving and joining | Universe time is saved, the rate is not; a joiner is told the rate. |
-| Dates | **Historical dates are promises.** |
+| Dates | **Historical dates are promises**: the planets and the Moon within a tenth of a degree from 3000 BC to 3000 AD; a date outside that may be set and is called approximate. |
 | Telling the player | The date and rate are on the screen while the rate is not 1; a chat line at each change names who made it. |
 | Who | A permission (`engine:time`), operators by default. |
 
@@ -92,8 +92,6 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 6. **Historical dates** (section 5), then the comparison of section 2 run again as its test. **Until then a date is a number, not a promise, and the game must not say otherwise.**
 7. Later, if wanted: the server setting that holds everyone at 1 while anyone is in an atmosphere.
 
-## 7. Open questions
+## 7. Open
 
-**A. A ship under thrust above the atmosphere (or a player outside one).** The decision "it holds the warp" means one player lighting an engine in space stops everyone's. The decision "one universe, and accept that it looks wrong" suggests another answer: **[mine now]** it is carried in the frame of the body whose sphere of influence it is in, at normal speed, like a ship in the air, and nothing is ever held. Which?
-
-**B. What do historical dates promise?** [mine: the planets and the Moon within a tenth of a degree, a fifth of the Moon's width, from 3000 BC to 3000 AD, by computed series; outside that range a date may be set and is called approximate.] Is the range or the accuracy wrong for what the owner has in mind (eclipses, a particular era, further back)?
+No question is open with the owner. To be measured before it is promised: that the computed series reach a tenth of a degree from 3000 BC to 3000 AD, and what they cost (section 5); how entry into a moon's sphere is found (section 4).
