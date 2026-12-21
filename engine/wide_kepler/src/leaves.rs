@@ -63,6 +63,160 @@ impl Elements {
         Ok(Some(instant))
     }
 
+    /// The first instant of the grid at or after `after` at which the body is **no farther** than `distance` from its centre, or `None` if there is none: an orbit whose
+    /// nearest point is at `distance` or beyond (touching it is not coming into it), a hyperbola that has passed and gone out again, a stretch too short for an instant of
+    /// the grid to be in it, or an instant too far off for the clock. It is [`Elements::leaves_at`] the other way: what a ship comes down into the air by.
+    ///
+    /// A body that is in at `after` is in at the first instant of the grid at or after it. Refused as `leaves_at` is.
+    pub fn falls_to(
+        &self,
+        distance: &WideFloat,
+        after: Time,
+        precision: Precision,
+    ) -> Result<Option<Time>, KeplerError> {
+        self.validate()?;
+        check_time(after)?;
+        if !distance.is_positive() {
+            return Err(KeplerError::Invalid(
+                "a body falls into a sphere that has a radius",
+            ));
+        }
+        let width = precision.widened_by(GUARD);
+        let at = |number: &WideFloat| number.rounded_to(width);
+        let seconds_after = WideFloat::from_i128(after.units, width).divide(
+            &WideFloat::from_i64(i64::from(after.units_per_second), width),
+        )?;
+        let crossing = if self.is_a_hyperbola() {
+            self.hyperbola_fall(&at(distance), after, &seconds_after, width)?
+        } else {
+            self.ellipse_fall(&at(distance), after, &seconds_after, width)?
+        };
+        let Some(crossing) = crossing else {
+            return Ok(None);
+        };
+        let Some(instant) = on_the_grid_after(&crossing.seconds)? else {
+            return Ok(None);
+        };
+        if !crossing.already_out && self.is_beyond(distance, instant, width)? {
+            return Ok(None);
+        }
+        Ok(Some(instant))
+    }
+
+    /// Whether the body is farther than `distance` from its centre at `time`.
+    fn is_beyond(
+        &self,
+        distance: &WideFloat,
+        time: Time,
+        width: Precision,
+    ) -> Result<bool, KeplerError> {
+        let place = self.place_at(time, width)?.position;
+        let squared = &(&place[0].square() + &place[1].square()) + &place[2].square();
+        Ok(squared.compare(&distance.rounded_to(width).square()) == Ordering::Greater)
+    }
+
+    /// The time an ellipse next comes within `distance`: the body is within it from `2 pi - M` round to `M` (see [`Elements::ellipse_crossing`] for `M`). `already_out`
+    /// says here that it was across already.
+    fn ellipse_fall(
+        &self,
+        distance: &WideFloat,
+        after: Time,
+        seconds_after: &WideFloat,
+        width: Precision,
+    ) -> Result<Option<Crossing>, KeplerError> {
+        let at = |number: &WideFloat| number.rounded_to(width);
+        let (radius, ratio) = (at(&self.radius), at(&self.ratio));
+        let one = WideFloat::from_i64(1, width);
+        let two = WideFloat::from_i64(2, width);
+        let already = || Crossing {
+            seconds: seconds_after.clone(),
+            already_out: true,
+        };
+        if distance.compare(&(&radius * &ratio)) != Ordering::Greater {
+            return Ok(None);
+        }
+        let eccentricity = &one - &ratio;
+        let in_radii = distance.divide(&radius)?;
+        let up = (&(&two - &ratio) - &in_radii).divide(&eccentricity)?;
+        // (The far end is at the distance or inside it: the body is never beyond it.)
+        if !up.is_positive() {
+            return Ok(Some(already()));
+        }
+        let down = (&in_radii - &ratio).divide(&eccentricity)?;
+        if !down.is_positive() {
+            return Ok(None);
+        }
+        let sine = (&down * &up).sqrt()?;
+        let cosine = (&one - &in_radii).divide(&eccentricity)?;
+        let eccentric = sine.atan2(&cosine)?;
+        let mean_at_crossing = &(&ratio * &eccentric) + &(&eccentricity * &(&eccentric - &sine));
+
+        let turns = self.mean_anomaly_in_turns(after, width)?;
+        let turns = if self.period.is_negative() {
+            fraction_of(&-&turns)?
+        } else {
+            turns
+        };
+        let two_pi = WideFloat::pi(width).times_power_of_two(1)?;
+        let now = &two_pi * &turns;
+        let comes_in = &two_pi - &mean_at_crossing;
+        if now.compare(&mean_at_crossing) != Ordering::Greater
+            || now.compare(&comes_in) != Ordering::Less
+        {
+            return Ok(Some(already()));
+        }
+        let seconds =
+            seconds_after + &(&(&comes_in - &now) * &at(&self.period).abs()).divide(&two_pi)?;
+        Ok(Some(Crossing {
+            seconds,
+            already_out: false,
+        }))
+    }
+
+    /// The time a hyperbola comes within `distance`, if it has not been and gone: its mean anomaly runs from the far past to the far future, and it is within while the
+    /// anomaly is no farther from nothing than at the crossing.
+    fn hyperbola_fall(
+        &self,
+        distance: &WideFloat,
+        after: Time,
+        seconds_after: &WideFloat,
+        width: Precision,
+    ) -> Result<Option<Crossing>, KeplerError> {
+        let at = |number: &WideFloat| number.rounded_to(width);
+        let (radius, size) = (at(&self.radius), at(&self.ratio).abs());
+        let one = WideFloat::from_i64(1, width);
+        let cosh = (&distance.divide(&radius)? + &one).divide(&(&one + &size))?;
+        if cosh.compare(&one) != Ordering::Greater {
+            return Ok(None);
+        }
+        let anomaly = cosh.acosh()?;
+        let sinh = anomaly.sinh()?;
+        let mean_at_crossing = &(&size * &sinh) + &(&sinh - &anomaly);
+        let mean = self.hyperbolic_mean_anomaly(after, width)?;
+        if mean.abs().compare(&mean_at_crossing) != Ordering::Greater {
+            return Ok(Some(Crossing {
+                seconds: seconds_after.clone(),
+                already_out: true,
+            }));
+        }
+        // (The anomaly grows with time when the period is above nothing: coming in is from the side it grows from.)
+        if mean.is_positive() != self.period.is_negative() {
+            return Ok(None);
+        }
+        let rate = WideFloat::pi(width)
+            .times_power_of_two(1)?
+            .divide(&at(&self.period))?;
+        let target = if self.period.is_negative() {
+            mean_at_crossing
+        } else {
+            -&mean_at_crossing
+        };
+        Ok(Some(Crossing {
+            seconds: seconds_after + &(&target - &mean).divide(&rate)?,
+            already_out: false,
+        }))
+    }
+
     /// Whether the body is at least `distance` from its centre at `time`.
     fn is_out_at(
         &self,

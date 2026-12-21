@@ -75,6 +75,7 @@ fn make_a_planet_that_reaches(scene: &mut Scene, pose: GridPose, reach: u32) {
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, reach),
                     mass: MASS,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -1043,6 +1044,7 @@ fn a_ship_rests_on_a_second_planet_two_hundred_kilometres_from_the_first_and_bot
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, 2000),
                     mass: MASS,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -1321,6 +1323,7 @@ fn a_planet_lists_the_players_who_name_it_and_the_level_lists_them_too() {
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, 2000),
                     mass: MASS,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();

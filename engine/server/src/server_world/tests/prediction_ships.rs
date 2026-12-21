@@ -200,6 +200,13 @@ fn a_ship_through_three_spheres() -> (ServerWorld, GridId) {
         }),
     );
     world.apply_rails(20);
+    // (The ship goes 20 voxels from the middle of it, where a ground of any size would be: it is a point that pulls, with no ground and no air to come down into.)
+    world
+        .data_mut()
+        .grids_mut()
+        .get_mut(moonlet)
+        .unwrap()
+        .terrain = None;
     let ship = a_ship_round(
         &mut world,
         moonlet,
@@ -317,7 +324,7 @@ fn a_prediction_says_where_the_ship_would_be_taken_off_its_rail() {
     assert_eq!(prediction.rails.len(), 1);
     assert!(matches!(
         prediction.end,
-        PredictionEnd::Lost(NotCoasting::TooLow { .. })
+        PredictionEnd::Lost(NotCoasting::InTheAir { .. })
     ));
     let _ = (PULL, STAR_MASS, PLANET_MASS);
 }

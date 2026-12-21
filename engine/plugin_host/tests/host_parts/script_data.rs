@@ -66,6 +66,7 @@ pub(super) fn plugin_with_things() -> Box<dyn Plugin> {
                                 // (a planet carries out to one and a half times the farthest brick its terrain makes)
                                 extent: BrickBox::around(brick, 4),
                                 mass: 9000.0,
+                                atmosphere_radius: 0.0,
                             },
                         )
                         .unwrap();

@@ -35,5 +35,6 @@
       "periapsis": -23.958372571,
       "phase": 19.39019754
     }
-  }
+  },
+  "atmosphere_radius": 3514500.0
 }

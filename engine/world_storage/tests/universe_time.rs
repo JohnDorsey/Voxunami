@@ -156,6 +156,7 @@ fn planet_and_ship(game: &Game) -> (WorldData, GridId, GridId) {
         generator: terrain::GeneratorId::from_raw(0),
         extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
         mass: 1.0e20,
+        atmosphere_radius: 0.0,
     });
     let planet = world.grids_mut().create(planet);
     let ship = game.sample_ship(&world, 0);

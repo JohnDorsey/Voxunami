@@ -16,10 +16,11 @@ use common::chains::{
     most_apart, origins_of,
 };
 use common::docking::make_all_going;
-use common::{Scene, length, pose_at, ship_id, top_of_the_ground};
+use common::{SEED, Scene, length, pose_at, ship_id, top_of_the_ground};
 use game_shell::GameDefinition;
 use grid_bodies::BodiesReport;
 use voxel_space::{GravitySettings, GridId};
+use voxunami_cave::content::CaveContent;
 use voxunami_cave::game::Cave;
 
 /// Where the chain is made: 25 voxels outside the room in which the ground is in the way, at rest.
@@ -61,7 +62,17 @@ fn a_chain_over_the_planet(weaker_pull: bool) -> Chain {
 
 /// The chain made `start` voxels from the middle of the planet going at `velocity` (all in one tick, and coupled by the bodies two ticks after).
 fn a_chain_going_over_the_planet(weaker_pull: bool, start: f64, velocity: [f64; 3]) -> Chain {
-    let (mut scene, report) = Scene::reporting_in_a_new_world();
+    // The planet of the new game, with air out past where the chain is made: in the air nothing goes on a rail, and these are about what the physics does with a chain
+    // that falls.
+    let content = CaveContent::new();
+    let mut world = content.new_world_without_the_solar_system(SEED);
+    let planet = world.grids_mut().get_mut(ship_id(0)).expect("the planet");
+    planet
+        .terrain
+        .as_mut()
+        .expect("its ground")
+        .atmosphere_radius = 70_000.0;
+    let (mut scene, report) = Scene::reporting_in(content, world);
     if weaker_pull {
         set_the_pull_to(&mut scene, 0.01);
     }

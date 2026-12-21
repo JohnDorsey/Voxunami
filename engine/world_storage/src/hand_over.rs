@@ -34,6 +34,17 @@ impl Orbit {
         Ok(found.map(RailTime::of_instant))
     }
 
+    /// The first instant of the grid of 2^-31 of a second, at or after `after`, at which the body is no farther than `radius` voxels from the centre of its orbit, or
+    /// `None` if it never is (an orbit whose nearest point is no nearer; a hyperbola that has passed): when it comes down into the air of what it goes round.
+    pub fn falls_to(&self, radius: f64, after: RailTime) -> Result<Option<RailTime>, RailError> {
+        let distance = WideFloat::from_f64(radius, Precision::MINIMUM)
+            .map_err(|_| RailError::Invalid("a sphere has a radius above nothing"))?;
+        let found = self
+            .elements
+            .falls_to(&distance, after.wide(), self.width())?;
+        Ok(found.map(RailTime::of_instant))
+    }
+
     /// The orbit round what `centre` goes round that a body on this orbit is on at `at`: this orbit is round the body whose orbit is `centre`, so the state of the body from what that
     /// goes round is the two states added. `mu` is `G M` of what `centre` goes round. The orbit has the width of the wider of the two plus [`BITS_ADDED_BY_A_HAND_OVER`], at most
     /// `widest_bits` (a server setting) and at least the 128 bits a rail has. It starts at `at`, is one change further along the path than this orbit ([`Orbit::changes`]) and has the same

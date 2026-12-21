@@ -3418,3 +3418,9 @@ What it built is in section 9 of `specs/time-warp-spec.md`. The plan had been to
 
 **Checked:** tests first: `server_world/tests/universe_time.rs` (4 more) and `games/voxunami_cave/tests/date_jumps.rs` (6: a walker on the ground, on a deck, falling, aboard a ship in orbit; a ship resting on the ground; a jointed chain), and a unit test of the physics frame. Nine deliberate breakages, each caught by a test. **Found:** a walker who floats just over an open deck is no longer aboard it a moment after the deck goes on its rail, with no jump at all (seen once while a test was being written, the deck set going by hand; not investigated).
 
+## Time warp, phase 3: air, and rails above it however low (2026-12-20)
+
+What it built is in section 10 of `specs/time-warp-spec.md`. The rule changed from "a path that comes too low is refused" to "a ship that is in the air is refused", which needed the instant a path comes into the air (`wide_kepler`'s `falls_to`).
+
+**Checked:** tests first where the piece stood alone (`wide_kepler/tests/leaves.rs`, `server_world/tests/air.rs`, `voxunami_cave/tests/atmosphere.rs`: a cabin with a walker coming down off its rail without a kink, a ship flown into a station on a low rail). Eleven deliberate breakages, each caught. The whole run: 5,870 passed and 4 failed, one a list of keys and three that watch the physics with something falling from high up, which now rode a rail; their planets were given air, their assertions unchanged, and they passed. **Found on the way:** the planet a ship goes round counted as something near it, because it carries what is in its sphere (the low-orbit test). Older server tests of "too low is refused" now say the new rule.
+

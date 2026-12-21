@@ -4827,6 +4827,7 @@ mod rails {
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -5015,6 +5016,7 @@ mod rails {
                         generator,
                         extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                         mass: 1.0e18,
+                        atmosphere_radius: 0.0,
                     },
                 )
                 .unwrap();

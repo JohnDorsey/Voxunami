@@ -5,7 +5,7 @@ mod common;
 
 use common::chains::a_chain;
 use common::docking::make_all_going;
-use common::moving_planet::{WANDERER, scene_with, wanderer_pack};
+use common::moving_planet::{WANDERER, in_air, scene_with, wanderer_pack};
 use common::{
     Player, Scene, carried_through, circular_speed, eyes_in_their_frame, length, make_ship, minus,
     player_pose, pose_at, put_aboard, ship_id, ship_over, ship_pose, tick_and_follow,
@@ -327,7 +327,8 @@ fn a_walker_aboard_a_ship_in_orbit_is_not_thrown_when_the_date_takes_the_ship_fa
 #[test]
 fn a_jointed_chain_that_a_planet_carries_stays_together_over_its_ground_when_the_date_jumps() {
     let run = |ticks: Option<i64>| {
-        let mut scene = a_scene_by_a_spinning_planet();
+        // (In air: a chain that falls there is carried, and is not put on a rail.)
+        let mut scene = scene_with(&wanderer_pack(&in_air(MOTION), 340, 8.0));
         scene.ticks(1);
         let wanderer = in_voxels(ship_pose(&scene, WANDERER).position);
         let mut made = Vec::new();

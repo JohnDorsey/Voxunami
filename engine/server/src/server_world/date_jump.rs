@@ -59,6 +59,10 @@ impl ServerWorld {
             self.data.set_date(date);
             return;
         }
+        self.data.set_date(date);
+        let at = self.rails_are_at();
+        // (Before anything is carried: a ship whose rail ends on the way to the new date is carried with its planet from there.)
+        self.hand_over_what_has_left_its_sphere(rail_times(at, self.rail_ticks_per_second).ships);
         let busy = self.levels_with_something_in_them();
         let mut carriers = self.carriers();
         carriers.retain(|carrier| busy.contains(&carrier.level));
@@ -70,9 +74,6 @@ impl ServerWorld {
             })
             .collect();
         let carriage = self.what_is_carried(carriers);
-        self.data.set_date(date);
-        let at = self.rails_are_at();
-        self.hand_over_what_has_left_its_sphere(rail_times(at, self.rail_ticks_per_second).ships);
         self.put_the_rails_of(&busy, at);
         self.jump_with_the_planets(&carriage, &turns);
         // (In the middle of a tick, what the planets that wait for the bodies' step carry goes with them from where the jump has put them.)

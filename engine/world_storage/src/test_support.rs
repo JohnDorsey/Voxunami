@@ -359,6 +359,7 @@ impl Game {
                 .unwrap(),
             extent: BrickBox::around(BrickCoordinate::ORIGIN, 20),
             mass: 6.07e20,
+            atmosphere_radius: 0.0,
         };
         ship.mass = terrain.mass;
         ship.centre_of_mass = [0.0; 3];

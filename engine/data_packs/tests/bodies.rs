@@ -54,6 +54,26 @@ fn a_body_has_a_level_a_place_a_terrain_a_size_and_a_weight() {
     assert_eq!(moon.parameters, json!({ "radius": 300, "seed": 99 }));
     assert_eq!(moon.extent_bricks, 12);
     assert_eq!(moon.weight, Weight::SurfaceGravity(1.6));
+    // It has no air unless it says how far the air reaches.
+    assert_eq!(moon.atmosphere_radius, 0.0);
+}
+
+#[test]
+fn a_body_may_say_how_far_its_air_reaches() {
+    let with = |radius: &str| {
+        MOON.replace(
+            "\"extent_bricks\": 12,",
+            &format!("\"extent_bricks\": 12, \"atmosphere_radius\": {radius},"),
+        )
+    };
+    assert_eq!(body(&with("350.5")).unwrap().1.atmosphere_radius, 350.5);
+    for wrong in ["0", "-1", "\"high\""] {
+        let found = errors(&with(wrong));
+        assert!(
+            found.len() == 1 && found[0].contains("/atmosphere_radius"),
+            "{wrong}: {found:?}"
+        );
+    }
 }
 
 // ---- rails ----
@@ -465,7 +485,7 @@ fn a_body_that_is_wrong_says_what_and_where() {
         errors(&with("\"extent_bricks\"", "\"extent_brick\"")),
         [
             format!(
-                "{file}: /extent_brick: unknown key \"extent_brick\" (did you mean \"extent_bricks\"?); the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"rail\""
+                "{file}: /extent_brick: unknown key \"extent_brick\" (did you mean \"extent_bricks\"?); the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"atmosphere_radius\", \"rail\""
             ),
             format!("{file}: missing \"extent_bricks\""),
         ]
@@ -556,7 +576,7 @@ fn a_body_that_is_wrong_says_what_and_where() {
         errors(&with("\"terrain\": {", "\"ground\": {")),
         [
             format!(
-                "{file}: /ground: unknown key \"ground\"; the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"rail\""
+                "{file}: /ground: unknown key \"ground\"; the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"atmosphere_radius\", \"rail\""
             ),
             format!("{file}: missing \"terrain\""),
         ]

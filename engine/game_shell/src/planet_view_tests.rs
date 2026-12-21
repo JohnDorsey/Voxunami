@@ -122,6 +122,7 @@ fn planet(world: &world_storage::WorldData, block: ChannelIndex, stone: u32) -> 
             generator,
             extent: BrickBox::around(BrickCoordinate::ORIGIN, 8),
             mass: 1.0e20,
+            atmosphere_radius: 0.0,
         }),
         rail: None,
         sections: Vec::new(),

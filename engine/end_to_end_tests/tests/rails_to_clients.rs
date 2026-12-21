@@ -75,6 +75,7 @@ fn make_body(world: &mut ServerWorld, rail: Rail) {
                 generator,
                 extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                 mass: 1.0e18,
+                atmosphere_radius: 0.0,
             },
         )
         .unwrap();

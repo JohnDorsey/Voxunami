@@ -86,7 +86,7 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 
 1. **Split the clocks with no change in behaviour** — **built** (section 8). Play time stays the clock; elapsed time and sky date beside it, equal at rate 1; every rail, sun and client reader moves over. A test that a ban does not expire when the date jumps.
 2. **The turning carry** — **built** (section 9): what is near a planet is turned with it by a jump of the date.
-3. **The atmosphere**: its height on a body; rails above it however low; entry into the air computed.
+3. **The atmosphere** — **built** (section 10): its height on a body; rails above it however low; entry into the air computed.
 4. **Rate and date**: messages (protocol 24), saving, the welcome, `/time`, settle and hold, the sky at high rates. The end-to-end test: a landed player and a jump of a year, the player's place against the ground the same bits before and after.
 5. **Encounters** (section 4).
 6. **Historical dates** (section 5), then the comparison of section 2 run again as its test. **Until then a date is a number, not a promise, and the game must not say otherwise.**
@@ -112,3 +112,17 @@ No question is open with the owner. To be measured before it is promised: that t
 - **Nothing is felt** across a jump: a body aboard a ship is moved in the tick of one as it was in the tick before (in the ship's axes), and a jointed group's physics frame begins to go with its planet again (`date_jumps`).
 - **Not yet, for phase 4** (a rate jumps every tick, not now and then): the ground must be met as turning at the pace of play while the world turns it faster (today the planet's spin in the physics is the rail's, which is the pace of play already, and a rate must keep it so); and a body aboard a ship on a rail would be moved by what it felt before the warp began, for as long as it lasts.
 - **Not looked at**: a player who is away when the date jumps comes back at the old place in the world, not the same place over the ground (as they do today when a planet has gone on while they were away).
+
+## 10. Phase 3 as built (2026-12-20)
+
+- **The air** is one number of a planet, how far from its middle it reaches (`GridTerrain::atmosphere_radius`, the `atmosphere_radius` of a body file; `server_world/coasting/air.rs`). Where a planet has none, or less than
+  its ground, the reach of its ground and 64 voxels stand for it. A planet carries at least as far as its air. Cosmos gives Venus, the Earth, Mars and the giants air; **the first planet of a new game has none**.
+- **Rails**: a ship may go on one anywhere above the air, also inside what the planet carries (a ship on a rail is carried by nothing). **What counts is where the ship is, not how low its path goes**: a path that drops
+  into the air is a rail until it does (`Orbit::falls_to`, the closed form beside `leaves_at`, on the same grid of 2^-31 of a second), and then the ship is off it.
+- **Coming down**: at the pace of play it is left where the last tick put it and goes on as the physics has it. Where the date has jumped past the instant, it is put where it came in and turned with the planet's ground
+  from then to now, so where it comes down does not depend on how the time went by.
+- **This changes play now, at the normal pace.** Before, nothing inside what a planet carries (one and a half times the reach of its ground) went on a rail: a ship or a chain falling freely high over the ground was the
+  physics'. Now, after a quiet second above the air, it rides a rail until it comes down into the air. Three tests that watch the physics with something falling from high up give their planet air for it.
+- **A prediction** of a path ends where it comes into the air (`PredictionEnd::ComesDown`).
+- **Not built**: anything in the air itself (no drag, no heat); the player is not told where the air begins.
+

@@ -355,6 +355,11 @@ fn body(context: &BodyContext<'_>) -> Value {
                 "exclusiveMinimum": 0,
                 "description": "as heavy as it must be to pull this hard at its surface, in metres a second a second (give this or mass)"
             },
+            "atmosphere_radius": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "how far from its middle its air reaches, in voxels: in it no ship goes round on a rail. Left out, it has no air"
+            },
             "rail": {
                 "type": "object",
                 "minProperties": 1,

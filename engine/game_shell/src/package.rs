@@ -415,6 +415,7 @@ impl ContentPackage {
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, body.extent_bricks),
                     mass,
+                    atmosphere_radius: body.atmosphere_radius,
                 }),
                 rail,
                 sections: Vec::new(),
@@ -1354,6 +1355,19 @@ mod tests {
     }
 
     #[test]
+    fn the_air_a_body_says_it_has_is_the_air_of_its_planet() {
+        let mut content = package();
+        content
+            .bodies
+            .iter_mut()
+            .for_each(|(_, body)| body.atmosphere_radius = 77.0);
+        let mut world = content.new_world(42);
+        content.add_bodies(&mut world).unwrap();
+        let (_, ship) = world.grids().iter().next().unwrap();
+        assert_eq!(ship.terrain.unwrap().atmosphere_radius, 77.0);
+    }
+
+    #[test]
     fn the_bodies_of_a_package_are_ships_in_a_new_world_with_a_generator_a_weight_and_a_place() {
         let content = package();
         let mut world = content.new_world(42);
@@ -1387,6 +1401,8 @@ mod tests {
         assert_eq!(ship.mass, mass);
         let terrain = ship.terrain.expect("a body has terrain");
         assert_eq!(terrain.mass, mass);
+        // The boulder says nothing of air.
+        assert_eq!(terrain.atmosphere_radius, 0.0);
         assert_eq!(
             terrain.extent,
             voxel_space::BrickBox::around(voxel_space::BrickCoordinate::ORIGIN, 3)

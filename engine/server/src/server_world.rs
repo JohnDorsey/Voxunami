@@ -193,8 +193,14 @@ struct Carriage {
 /// How far the sphere of a planet reaches, in voxels from its middle: one and a half times the reach of its ground (the farthest brick its
 /// terrain makes, from the middle), and no more than [`GREATEST_INFLUENCE`] past the ground. `None` for a ship that is no planet.
 fn sphere_of(planet: &MovingGrid) -> Option<f64> {
-    let reach = coasting::terrain_reach(planet.terrain?.extent);
-    Some((reach * INFLUENCE_PER_REACH).min(reach + GREATEST_INFLUENCE))
+    let terrain = planet.terrain?;
+    let reach = coasting::terrain_reach(terrain.extent);
+    // (And no less than its air: what is in the air goes with the planet.)
+    Some(
+        (reach * INFLUENCE_PER_REACH)
+            .min(reach + GREATEST_INFLUENCE)
+            .max(terrain.atmosphere_radius),
+    )
 }
 
 /// The planet among `carriers` that carries a place of a level: the one whose sphere the place is in, and if it is in several, the smallest (a moon's before its

@@ -3,11 +3,9 @@
 //! are said again where they do not: a periapsis that is behind the ship does not take it off its rail, and a change of the mass has no apoapsis to wait for.
 
 use super::coasting_ships::{
-    PULL, orbit_of, rail_of, refused, server_tick, ship_at, space, ticks_of_the_end,
-    until_the_rail_changes,
+    PULL, orbit_of, rail_of, server_tick, ship_at, space, ticks_of_the_end, until_the_rail_changes,
 };
 use super::*;
-use crate::server_world::NotCoasting;
 
 /// `G M` of the planet of `space`.
 const MU: f64 = PULL * 1.0e22;
@@ -77,7 +75,7 @@ fn a_ship_going_faster_than_it_would_to_escape_goes_on_a_hyperbola_and_keeps_its
 }
 
 #[test]
-fn a_ship_whose_periapsis_is_behind_it_is_not_too_low_and_one_whose_is_ahead_is() {
+fn a_ship_coming_in_is_on_a_rail_until_it_is_in_the_air_and_one_going_away_stays_on_its() {
     // Both go at 12,000 along the radius and 1,000 across it, 10,000 voxels out: the hyperbola comes within 75 voxels of the middle (the ground reaches 3,200). Going away, that point
     // was passed; coming in, it is still to come.
     // (Two worlds: two ships that close on each other this fast would be "something near" each other.)
@@ -98,11 +96,19 @@ fn a_ship_whose_periapsis_is_behind_it_is_not_too_low_and_one_whose_is_ahead_is(
             .coasting_rail(going_away, RailTime::of_tick(0, 20))
             .is_ok()
     );
-    assert!(matches!(
-        refused(&in_world, coming_in),
-        NotCoasting::TooLow { .. }
-    ));
+    assert!(
+        in_world
+            .coasting_rail(coming_in, RailTime::of_tick(0, 20))
+            .is_ok()
+    );
     for tick in 0..=21 {
+        server_tick(&mut away_world, tick);
+        server_tick(&mut in_world, tick);
+    }
+    assert!(rail_of(&away_world, going_away).is_some());
+    assert!(rail_of(&in_world, coming_in).is_some());
+    // At 12,000 voxels a second it is in the air, 6,700 voxels nearer, within a second of going on its rail; the other is still on its own.
+    for tick in 22..=45 {
         server_tick(&mut away_world, tick);
         server_tick(&mut in_world, tick);
     }

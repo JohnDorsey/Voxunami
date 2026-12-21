@@ -67,6 +67,10 @@ pub const POSES_VERSION: u32 = 4;
 /// the plain sections, [`SUPPORTED_VERSION`], then).
 pub const TERRAIN_VERSION: u32 = 3;
 
+/// The version of `engine:grid_terrain` for a planet that has air: [`TERRAIN_VERSION`] with the radius the air reaches to after the mass, an `f64`. A planet with none is
+/// written at [`TERRAIN_VERSION`], as before there was air.
+pub const TERRAIN_WITH_AIR_VERSION: u32 = 4;
+
 /// The version of a ship file's `engine:rail` that this program writes and reads: 3, in which the elements of an orbit (the normal's three numbers, the radius, the period, the
 /// phase, the ratio and the periapsis) are wide numbers of any width from 128 bits, each in the one saved form of `wide_float` (2 had them `f64`s, and 1 had circles only; neither
 /// is read: there is no upgrade, so when the first release makes this the first version the numbering can start again).

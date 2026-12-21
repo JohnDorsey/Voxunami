@@ -197,6 +197,8 @@ in this same format (`games/voxunami_cave/data/bodies/planet.json`).
   each half the one before; 0), `cave_wavelength_log2` (5) and `cave_half_thickness` (0 for no caves) make a smooth ball if left out.
 - **`extent_bricks`**: how many bricks (32 voxels) either way of its centre its ground reaches, from 1 to 100,000,000 (the Sun's is 21.7 million). Ground beyond is not made, so this wants to be the radius and the
   height of the hills, with a brick or two to spare.
+- **`atmosphere_radius`** (voxels from its middle, optional): how far out its air reaches. In the air no ship goes round on a rail; above it one may, however low, and a rail
+  whose path drops into the air is left at the instant it does. A body with none has the reach of its ground (`extent_bricks`) and 64 voxels in its place.
 - **`surface_gravity`** (metres a second a second) **or `mass`** (kilograms): one of them. A planet given its pull weighs what that takes at its radius with the
   game's gravity. (In Cave a body pulls at all only if it weighs at least 10^19 kilograms, which is a pull of ten at a radius of some eight kilometres.)
 
@@ -248,7 +250,8 @@ second in Cave; it is saved with the world, so a restart goes on from where it w
   carried stays so a quarter farther out than it was taken in. Blocks built in space, which stand still in the world, are not solid to what a planet carries (blocks built on
   the planet are). A ship made empty near a planet that moves starts at rest in the world, so it is going at the planet's speed against it; one carved from a planet or from
   another ship has the speed of the blocks it was carved from. There is no speed limit (Rapier's default of 400 metres a second is turned off); past some 380 voxels a second a tick can no longer be cut finely enough to keep a ship from going through thin ground, and the result is not promised to be the same on every machine.
-- *Not yet:* ships on rails of their own; time faster than real. `docs/specs/rails-and-recipes-spec.md`.
+- **Orbits.** A ship left alone for a second above the air goes on a rail round the planet that pulls it most, also inside what the planet carries; a ship on a rail is not carried.
+- *Not yet:* time faster than real. `docs/specs/rails-and-recipes-spec.md`.
 - **A solar system** is a few bodies that go round each other: `games/voxunami_cave/examples/packs/solar_system` has a star, a planet and a moon (the star is a large planet: a ball of ground, with no light of its own yet). Periods there are those the game's pull would keep, `T = 2 pi sqrt(r^3 / (G M))` with `G` 6.674e-11 and the mass the file's `surface_gravity` gives (`g r r / G`). Name the files so that what is gone round sorts first (`star`, `star_planet`, `star_planet_moon`).
 
 A body is made when a *world* is made: the planets of a world that exists are not changed by a pack added later, and do not go if the pack is taken away (the

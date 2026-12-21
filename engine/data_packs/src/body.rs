@@ -10,13 +10,14 @@ use crate::error::PackErrors;
 use crate::family::{FamilyData, FamilyParameters};
 use crate::walk::{Path, Walk, quoted};
 
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "level",
     "position",
     "terrain",
     "extent_bricks",
     "mass",
     "surface_gravity",
+    "atmosphere_radius",
     "rail",
 ];
 const TERRAIN_KEYS: [&str; 2] = ["family", "parameters"];
@@ -104,6 +105,8 @@ pub struct Body {
     /// How many bricks either way of its centre its ground reaches.
     pub extent_bricks: u32,
     pub weight: Weight,
+    /// How far from its middle its air reaches, in voxels, or nothing (0) for a body with none.
+    pub atmosphere_radius: f64,
     /// How it moves, if it does (a body with an orbit has its place from it, and the position above is where it stands only if it does not).
     pub rail: Option<BodyRail>,
 }
@@ -225,6 +228,10 @@ fn read_definition(
         })
         .map(|extent| extent as u32);
     let weight = read_weight(walk, object, path);
+    let atmosphere_radius = match object.get("atmosphere_radius") {
+        Some(radius) => walk.positive_number(radius, &path.key("atmosphere_radius")),
+        None => Some(0.0),
+    };
     let rail = match object.get("rail") {
         Some(rail) => read_rail(walk, rail, &path.key("rail")).map(Some),
         None => Some(None),
@@ -247,6 +254,7 @@ fn read_definition(
         parameters,
         extent_bricks: extent_bricks?,
         weight: weight?,
+        atmosphere_radius: atmosphere_radius?,
         rail: rail?,
     })
 }

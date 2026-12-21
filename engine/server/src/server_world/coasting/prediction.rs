@@ -19,15 +19,17 @@ pub struct PredictedRail {
     pub orbit: Orbit,
     /// The time the ship goes on it: the instant of the crossing that put it there (or, for the rail it is on now, the time it was put on it).
     pub from: RailTime,
-    /// The instant it leaves the sphere of what it goes round, on the grid of 2^-31 of a second, or `None` if it never does.
+    /// The instant it leaves the sphere of what it goes round, or comes down into its air, on the grid of 2^-31 of a second, or `None` if it never does either.
     pub until: Option<RailTime>,
 }
 
 /// Why a prediction stops where it does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PredictionEnd {
-    /// The last rail is the one the ship stays on for ever: it never leaves the sphere of what it goes round.
+    /// The last rail is the one the ship stays on for ever: it never leaves the sphere of what it goes round, nor comes into its air.
     ForEver,
+    /// The last rail comes down into the air of what it goes round (at its `until`), and the path is on no rail from then.
+    ComesDown,
     /// The last rail leaves its sphere (at its `until`) and the path goes on, but no further than the changes asked for are shown.
     AsFarAsShown,
     /// The orbit the ship would be on after the last rail is not one a rail may have (it comes lower than the ground it goes round, or what it goes round pulls nothing): the ship comes
@@ -72,12 +74,14 @@ impl ServerWorld {
         let mut rails = Vec::new();
         let mut orbit = first;
         let end = loop {
-            let until = match orbit.around {
-                Centre::Grid(parent) => self
-                    .sphere_of_influence(parent)
-                    .and_then(|sphere| search_for_exit(&orbit, sphere, now).0),
+            let ends = match orbit.around {
+                Centre::Grid(parent) => self.data.grids().get(parent).and_then(|planet| {
+                    let sphere = self.sphere_of_influence(parent);
+                    end_of_a_rail(&orbit, sphere, top_of_the_air(planet), now).0
+                }),
                 Centre::Point(_) => None,
             };
+            let until = ends.map(|(instant, _)| instant);
             rails.push(PredictedRail {
                 from: orbit.since.unwrap_or(now),
                 until,
@@ -86,6 +90,9 @@ impl ServerWorld {
             let Some(instant) = until else {
                 break PredictionEnd::ForEver;
             };
+            if ends.is_some_and(|(_, end)| end == RailEnd::ComesDown) {
+                break PredictionEnd::ComesDown;
+            }
             if rails.len() > to_show {
                 break PredictionEnd::AsFarAsShown;
             }

@@ -133,6 +133,7 @@ struct TerrainRecord {
     generator: NamespacedId,
     extent: BrickBox,
     mass: f64,
+    atmosphere_radius: f64,
 }
 
 fn encode_terrain(generator: &NamespacedId, terrain: &GridTerrain) -> Vec<u8> {
@@ -142,10 +143,13 @@ fn encode_terrain(generator: &NamespacedId, terrain: &GridTerrain) -> Vec<u8> {
         write_brick_coordinate(&mut writer, corner);
     }
     writer.write_u64(terrain.mass.to_bits());
+    if terrain.atmosphere_radius > 0.0 {
+        writer.write_u64(terrain.atmosphere_radius.to_bits());
+    }
     writer.into_bytes()
 }
 
-fn decode_terrain(payload: &[u8]) -> Result<TerrainRecord, DecodeError> {
+fn decode_terrain(payload: &[u8], version: u32) -> Result<TerrainRecord, DecodeError> {
     let mut reader = ByteReader::new(payload);
     let generator = reader.read_identifier()?;
     let corners = [
@@ -156,6 +160,15 @@ fn decode_terrain(payload: &[u8]) -> Result<TerrainRecord, DecodeError> {
     if !mass.is_finite() || mass < 0.0 {
         return Err(DecodeError::Invalid("a mass is not a weight"));
     }
+    let atmosphere_radius = if version == sections::TERRAIN_WITH_AIR_VERSION {
+        let radius = f64::from_bits(reader.read_u64()?);
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(DecodeError::Invalid("the air does not reach a distance"));
+        }
+        radius
+    } else {
+        0.0
+    };
     reader.finish()?;
     let extent = BrickBox::new(corners[0], corners[1]).ok_or(DecodeError::Invalid(
         "the extent has its corners the wrong way round",
@@ -164,6 +177,7 @@ fn decode_terrain(payload: &[u8]) -> Result<TerrainRecord, DecodeError> {
         generator,
         extent,
         mass,
+        atmosphere_radius,
     })
 }
 
@@ -264,6 +278,7 @@ impl ParsedShip {
                 section.version == sections::RAIL_VERSION
             } else if section.identifier == terrain_id() {
                 section.version == sections::TERRAIN_VERSION
+                    || section.version == sections::TERRAIN_WITH_AIR_VERSION
             } else {
                 section.version == sections::SUPPORTED_VERSION
             };
@@ -287,7 +302,7 @@ impl ParsedShip {
             } else if section.identifier == ship_id() {
                 ship = Some(decode_ship(payload).map_err(wrap)?);
             } else if section.identifier == terrain_id() {
-                terrain = Some(decode_terrain(payload).map_err(wrap)?);
+                terrain = Some(decode_terrain(payload, section.version).map_err(wrap)?);
             } else if section.identifier == rail_id() {
                 rail = Some(decode_rail(payload).map_err(wrap)?);
             } else {
@@ -428,6 +443,7 @@ impl ParsedShip {
                     generator: GeneratorId::from_raw(raw),
                     extent: record.extent,
                     mass: record.mass,
+                    atmosphere_radius: record.atmosphere_radius,
                 })
             })
             .transpose()?;
@@ -596,6 +612,10 @@ impl ShipFormat {
                 )
             })
             .collect();
+        let has_air = ship
+            .terrain
+            .as_ref()
+            .is_some_and(|terrain| terrain.atmosphere_radius > 0.0);
         let terrain = ship
             .terrain
             .as_ref()
@@ -612,6 +632,8 @@ impl ShipFormat {
                 sections::POSES_VERSION
             } else if identifier == rail_id() {
                 sections::RAIL_VERSION
+            } else if identifier == terrain_id() && has_air {
+                sections::TERRAIN_WITH_AIR_VERSION
             } else if identifier == terrain_id() {
                 sections::TERRAIN_VERSION
             } else {

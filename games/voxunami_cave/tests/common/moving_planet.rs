@@ -40,6 +40,12 @@ pub fn wanderer_pack(motion: &str, extent_bricks: u32, surface_gravity: f64) -> 
     }]
 }
 
+/// Lines of a body file after those of its motion that give the planet air out to what it carries: nothing there is put on a rail, so a test of what the physics does
+/// with a ship or a chain that falls or hangs there sees it do it.
+pub fn in_air(motion: &str) -> String {
+    format!(r#"{motion}, "atmosphere_radius": 16320"#)
+}
+
 /// The motion of the usual wanderer: it goes round the home planet at 400,000 voxels once in 20,000 seconds (125.7 metres a second, 6.3 voxels a tick), and turns
 /// once in `spin` seconds if it is given one (about its own y axis).
 pub fn orbit_of_the_home_planet(spin: Option<f64>) -> String {
