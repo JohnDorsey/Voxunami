@@ -1164,6 +1164,7 @@ fn ships_too_light_to_pull_add_nothing_to_gravity_to_the_last_bit_whatever_their
         [MassPull {
             position: at(0.0, 0.0, 0.0),
             mass: 6.0e20,
+            core_radius: 0.0,
         }],
         place,
     );
@@ -2028,6 +2029,7 @@ fn a_ship_that_weighs_enough_pulls_toward_its_centre_of_mass_and_not_itself_and_
     let big_alone = MassPull {
         position: at(28.0, 8.0, 8.0),
         mass: 4e6,
+        core_radius: 0.0,
     };
     let near_light = world.gravity_at(LevelIndex::MAIN, at(101.0, 1.0, 1.0));
     assert_eq!(

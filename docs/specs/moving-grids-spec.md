@@ -495,6 +495,8 @@ Three things I can say about it, with their confidence:
   point at the centre, not at the nearest hull). The existing decision to compute the direction "from coarse LOD mass" is the better answer
   and needs the coarse levels of section 2.10; the point mass is the placeholder with the right interface. (Confidence: high on the
   limitation, medium that a placeholder is worth building before the coarse levels.)
+- **Inside the solid core of a planet the pull is a ball's, not a point's** (found 2026-12-08, `MassPull::core_radius`, `decisions/players-and-ships.md`): a point's pull has no end toward its middle (2.9 million voxels a second a second at 117 voxels from the middle of the home planet, 300,000 times the surface's), and a ship
+  there went 100,000 voxels a second and stopped the server asking for the ground along its way. Past the core the pull is the point's to the bit.
 - For someone standing on a huge ship, the dominant pull is toward the ship's own centre of mass, which is a *fixed* vector in the ship's
   frame. So aboard such a ship gravity feels steady, not rotating, which is what a moon would feel like. This falls out of the design with no
   special case. (Confidence: high.)

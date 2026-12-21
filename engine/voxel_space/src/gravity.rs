@@ -7,6 +7,11 @@
 //!
 //! The pull of a body is a point mass at its centre of mass: exact far from it, and wrong near the surface of a long or flat one, where the
 //! pull points at the centre and not at the nearest hull. (The better answer is a sum over coarse cells of mass; this has the interface for it.)
+//!
+//! **Inside a body that has a core, the pull is a ball's** (`MassPull::core_radius`, found 2026-12-08): a point's pull grows without end toward its centre (the softening only
+//! stops it at a voxel), which for a planet 63,000 voxels across is 300,000 times the surface's at 117 voxels from the middle, and a body that fell there went a hundred thousand voxels
+//! a second, asked the ground for the whole way it went, and stopped the server. Inside an evenly heavy ball the pull falls in a straight line to nothing at its middle
+//! (`G m r / R^3`, the theorem of the shell), which is continuous with the point's at the radius, so nothing outside the core changes by a bit.
 
 use crate::{BRICK_EDGE_LENGTH, WorldPosition};
 
@@ -41,6 +46,9 @@ impl Default for GravitySettings {
 pub struct MassPull {
     pub position: WorldPosition,
     pub mass: f64,
+    /// The radius, in voxels, of the ball about `position` that the mass is taken to fill evenly, as a planet's solid core is, or `0.0` for a point mass (a ship). Within it the pull
+    /// is `G m r / R^3` toward `position`, a straight line from nothing at the middle to the point's pull at `R`; past it, a point's, to the bit. Not negative.
+    pub core_radius: f64,
 }
 
 /// The acceleration at a place, in the world's axes, in voxels per second per second: the level's and the sum of the pulls of the bodies
@@ -62,7 +70,10 @@ pub fn gravity_at(
         }
         let toward = vector_between(at, pull.position);
         let square: f64 = toward.iter().map(|component| component * component).sum();
-        let softened = square + softening * softening;
+        // Inside its core a body pulls as the ball it is: the square of the distance that the strength is worked out at is the core's, so the pull is the vector `toward` times a
+        // constant, which is a straight line in its length. (With no core the square is the distance's own, to the bit.)
+        let reach = square.max(pull.core_radius * pull.core_radius);
+        let softened = reach + softening * softening;
         // G m r / (r^2 + s^2)^(3/2): the unit vector toward the body, over the softened square of the distance.
         let scale = strength * pull.mass / (softened * softened.sqrt());
         for axis in 0..3 {
@@ -111,6 +122,7 @@ mod tests {
         let moon = MassPull {
             position: at(0.0, 0.0, 0.0),
             mass: 1e30,
+            core_radius: 0.0,
         };
         assert_eq!(
             gravity_at(&pulling(None), [moon], at(5.0, 5.0, 5.0)),
@@ -132,6 +144,7 @@ mod tests {
         let body = MassPull {
             position: at(0.0, 0.0, 0.0),
             mass: 1e6,
+            core_radius: 0.0,
         };
         // G m / d^2 at 100 and at 200: a quarter as much at twice the distance (the softening of one voxel is a ten thousandth).
         let near = gravity_at(&settings, [body], at(100.0, 0.0, 0.0));
@@ -155,6 +168,7 @@ mod tests {
         let body = MassPull {
             position: at(7.0, 7.0, 7.0),
             mass: 1e9,
+            core_radius: 0.0,
         };
         assert_eq!(gravity_at(&settings, [body], at(7.0, 7.0, 7.0)), [0.0; 3]);
         let near = gravity_at(&settings, [body], at(8.0, 7.0, 7.0));
@@ -166,17 +180,20 @@ mod tests {
         let light = MassPull {
             position: at(7.0, 7.0, 7.0),
             mass: 999.0,
+            core_radius: 0.0,
         };
         assert_eq!(gravity_at(&settings, [light], at(8.0, 7.0, 7.0)), [0.0; 3]);
         // A body with exactly the threshold mass pulls.
         let exact = MassPull {
             position: at(7.0, 7.0, 7.0),
             mass: 1000.0,
+            core_radius: 0.0,
         };
         assert!(gravity_at(&settings, [exact], at(8.0, 7.0, 7.0))[0] < 0.0);
         let none = MassPull {
             position: at(7.0, 7.0, 7.0),
             mass: 0.0,
+            core_radius: 0.0,
         };
         assert_eq!(
             gravity_at(&pulling(Some(0.0)), [none], at(8.0, 7.0, 7.0)),
@@ -194,10 +211,12 @@ mod tests {
             MassPull {
                 position: at(-50.0, 0.0, 0.0),
                 mass: 1e6,
+                core_radius: 0.0,
             },
             MassPull {
                 position: at(50.0, 0.0, 0.0),
                 mass: 3e6,
+                core_radius: 0.0,
             },
         );
         // Midway, the heavier one wins by the difference.
@@ -228,6 +247,127 @@ mod tests {
         assert!((far[0] - net[0]).abs() < 1e-4, "{far:?} {net:?}");
     }
 
+    /// A ball of a million kilograms and a core of 100 voxels, in a world with no pull of its own: the pull at a place `distance` voxels from the middle along `direction`.
+    fn ball_pull_at(core_radius: f64, direction: [f64; 3], distance: f64) -> [f64; 3] {
+        let settings = GravitySettings {
+            base: [0.0; 3],
+            ..pulling(Some(1.0))
+        };
+        let body = MassPull {
+            position: at(0.0, 0.0, 0.0),
+            mass: 1e6,
+            core_radius,
+        };
+        let [x, y, z] = direction.map(|part| part * distance);
+        gravity_at(&settings, [body], at(x, y, z))
+    }
+
+    #[test]
+    fn inside_its_core_a_body_pulls_as_a_ball_of_even_weight_a_straight_line_to_nothing_at_the_middle()
+     {
+        // At the edge of the core the pull is the point's: G m R / (R^2 + s^2)^(3/2), 1e-3 * 1e6 * 100 / 10001^1.5 = 0.09998
+        let edge = ball_pull_at(100.0, [1.0, 0.0, 0.0], 100.0);
+        let expected = 1e-3 * 1e6 * 100.0 / (10_001.0f64 * 10_001.0f64.sqrt());
+        assert!((edge[0] + expected).abs() < 1e-12, "{edge:?} {expected}");
+        // Inside it, the pull is in proportion to the distance: a half at half, a hundredth at a hundredth, and the same in every direction.
+        for (direction, distance) in [
+            ([1.0, 0.0, 0.0], 50.0),
+            ([0.0, -1.0, 0.0], 25.0),
+            ([0.0, 0.0, 1.0], 1.0),
+            ([-1.0, 0.0, 0.0], 99.0),
+        ] {
+            let pull = ball_pull_at(100.0, direction, distance);
+            for axis in 0..3 {
+                assert!(
+                    (pull[axis] + direction[axis] * edge[0].abs() * distance / 100.0).abs() < 1e-12,
+                    "{distance} along {direction:?}: {pull:?} and the edge's {edge:?}"
+                );
+            }
+        }
+        // A diagonal one (3, 4, 12 is 13 voxels from the middle): toward the middle in the same proportion.
+        let diagonal = ball_pull_at(100.0, [-3.0 / 13.0, -4.0 / 13.0, -12.0 / 13.0], 13.0);
+        let scale = edge[0].abs() * 13.0 / 100.0;
+        assert!(
+            (diagonal[0] - scale * 3.0 / 13.0).abs() < 1e-12,
+            "{diagonal:?}"
+        );
+        assert!(
+            (diagonal[1] - scale * 4.0 / 13.0).abs() < 1e-12,
+            "{diagonal:?}"
+        );
+        assert!(
+            (diagonal[2] - scale * 12.0 / 13.0).abs() < 1e-12,
+            "{diagonal:?}"
+        );
+        // At the middle there is none. A point's pull at 5 voxels, which a core of no size leaves as it was, is 1e-3 * 1e6 * 5 / 26^1.5 = 37.7: 7,544 times the ball's there (0.005).
+        assert_eq!(ball_pull_at(100.0, [1.0, 0.0, 0.0], 0.0), [0.0; 3]);
+        let point = ball_pull_at(0.0, [1.0, 0.0, 0.0], 5.0);
+        assert!((point[0] + 1e-3 * 1e6 * 5.0 / (26.0f64 * 26.0f64.sqrt())).abs() < 1e-12);
+        let ball = ball_pull_at(100.0, [1.0, 0.0, 0.0], 5.0);
+        assert!(
+            (point[0] / ball[0] / 7_544.0 - 1.0).abs() < 1e-3,
+            "{point:?} {ball:?}"
+        );
+    }
+
+    #[test]
+    fn past_its_core_a_body_pulls_as_a_point_to_the_bit_and_the_pull_has_no_step_at_the_edge() {
+        for direction in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, -0.8, 0.0]] {
+            for distance in [100.0, 100.000_001, 101.0, 250.0, 1.0e6] {
+                assert_eq!(
+                    ball_pull_at(100.0, direction, distance).map(f64::to_bits),
+                    ball_pull_at(0.0, direction, distance).map(f64::to_bits),
+                    "{distance} along {direction:?}"
+                );
+            }
+        }
+        // No step: a hair inside the edge is a hair less than the edge's.
+        let edge = ball_pull_at(100.0, [1.0, 0.0, 0.0], 100.0)[0];
+        let inside = ball_pull_at(100.0, [1.0, 0.0, 0.0], 99.999_999)[0];
+        assert!(
+            inside > edge && (inside - edge).abs() < 1e-9,
+            "{inside} {edge}"
+        );
+        // The pull of a body is greatest at the edge of its core: it grows to it from the middle in a straight line and falls from it as the inverse square.
+        let strongest_elsewhere = [10.0, 50.0, 99.0, 101.0, 200.0]
+            .map(|distance| ball_pull_at(100.0, [1.0, 0.0, 0.0], distance)[0].abs())
+            .into_iter()
+            .fold(f64::MIN, f64::max);
+        assert!(
+            strongest_elsewhere < edge.abs(),
+            "{strongest_elsewhere} {edge}"
+        );
+    }
+
+    #[test]
+    fn a_core_changes_nothing_of_the_pull_of_another_body_and_the_pulls_still_add_in_order() {
+        let settings = GravitySettings {
+            base: [0.0; 3],
+            ..pulling(Some(1.0))
+        };
+        let planet = MassPull {
+            position: at(0.0, 0.0, 0.0),
+            mass: 1e6,
+            core_radius: 100.0,
+        };
+        let moon = MassPull {
+            position: at(1000.0, 0.0, 0.0),
+            mass: 1e4,
+            core_radius: 0.0,
+        };
+        // A place inside the planet's core is pulled by the ball and by the moon as a point, added in the order given.
+        let place = at(40.0, 0.0, 0.0);
+        let together = gravity_at(&settings, [planet, moon], place);
+        let planet_alone = gravity_at(&settings, [planet], place);
+        let moon_alone = gravity_at(&settings, [moon], place);
+        assert_eq!(
+            together[0].to_bits(),
+            (planet_alone[0] + moon_alone[0]).to_bits()
+        );
+        // (The moon, which is a point, pulls as one inside the planet's core as it does anywhere: 1e-3 * 1e4 * 960 / 960^3 is 1e-2 / 960^2 toward it.)
+        assert!(moon_alone[0] > 0.0 && (moon_alone[0] - 1e-3 * 1e4 / (960.0 * 960.0)).abs() < 1e-9);
+    }
+
     #[test]
     fn the_same_inputs_give_the_same_bits() {
         let settings = pulling(Some(1.0));
@@ -235,10 +375,12 @@ mod tests {
             MassPull {
                 position: at(3.3, -4.4, 5.5),
                 mass: 123_456.7,
+                core_radius: 0.0,
             },
             MassPull {
                 position: at(-9.1, 8.2, 0.3),
                 mass: 7_654_321.0,
+                core_radius: 0.0,
             },
         ];
         let first = gravity_at(&settings, pulls, at(1.25, 2.5, -3.75));
