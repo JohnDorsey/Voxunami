@@ -302,6 +302,9 @@ pub struct ServerWorld {
     carried_ships: BTreeMap<GridId, GridId>,
     /// How far the world moved each entity in the last call of `apply_rails`, for those it did (see [`ServerWorld::carried_by_rails`]).
     carried_entities: BTreeMap<EntityId, Displacement>,
+    /// What jumps of the date did to entities that nobody has asked about yet, and how many jumps there have been (see [`date_jump`]).
+    jumped: BTreeMap<EntityId, DateJump>,
+    date_jumps: u64,
     /// The tick of the clock at which each free ship that could coast began to be left alone (see [`coasting`]).
     quiet_since: BTreeMap<GridId, u64>,
     /// The ships that are alone, ride a rail, and have another ship in the way of them as of the last `update_coasting` (see [`ServerWorld::has_a_stranger_near_on_its_rail`]).
@@ -394,6 +397,8 @@ impl ServerWorld {
             carried_by: BTreeMap::new(),
             carried_ships: BTreeMap::new(),
             carried_entities: BTreeMap::new(),
+            jumped: BTreeMap::new(),
+            date_jumps: 0,
             quiet_since: BTreeMap::new(),
             railed_with_a_stranger_near: BTreeSet::new(),
             rails_placed_at_the_start: None,
@@ -734,6 +739,7 @@ impl ServerWorld {
             self.wake_level(level);
         }
         self.carried_entities.remove(&id);
+        self.jumped.remove(&id);
         self.data.entities_mut().set_pose(id, pose)
     }
 
@@ -773,11 +779,6 @@ impl ServerWorld {
     /// across a restart; planets on rails are a function of it, and nothing that depends on time may read any other.
     pub fn world_tick(&self) -> u64 {
         self.data.clock()
-    }
-
-    /// Sets the sky to `date`, a tick of the sky date ([`WorldData::set_date`]): every planet is where its rail has it then, from the next placing of the rails.
-    pub fn set_date(&mut self, date: i64) {
-        self.data.set_date(date);
     }
 
     pub(crate) fn set_tick(&mut self, tick: Tick) {
@@ -2164,6 +2165,31 @@ impl ServerWorld {
         let busy = self.levels_with_something_in_them();
         let mut carriers = self.carriers();
         carriers.retain(|carrier| busy.contains(&carrier.level));
+        let carriage = self.what_is_carried(carriers);
+        let placed = self.rails_placed_at_the_start.take();
+        let _ = self.data.put_ships_on_their_rails_selected(
+            time,
+            &mut self.rail_memo,
+            |id| placed.as_ref().is_none_or(|placed| placed.contains(&id)),
+            Some(&busy),
+        );
+        if placed.is_none() {
+            for level in &busy {
+                self.rail_stamps.insert(*level, self.times_for_rails());
+            }
+        }
+        // (What the planets put now carry goes with them now; what the others carry waits for them: `place_the_rails_that_waited`.)
+        self.carry(&carriage, |planet| {
+            placed
+                .as_ref()
+                .is_none_or(|placed| placed.contains(&planet))
+        });
+        self.pending_carriage = placed.is_some().then_some(carriage);
+        self.rails_placed_at_the_start = placed;
+    }
+
+    /// Who each of `carriers` carries, by where the planets are now: the entities, which are remembered ([`ServerWorld::carrier_of_entity`]), and the ships.
+    fn what_is_carried(&mut self, carriers: Vec<Carrier>) -> Carriage {
         let mut now_carried: BTreeMap<EntityId, GridId> = BTreeMap::new();
         for entity in self.data.entities().iter() {
             let Some(level) = entity.pose.grid.root_level() else {
@@ -2209,30 +2235,10 @@ impl ServerWorld {
             }
         }
         self.carried_ships = carried_ships.iter().copied().collect();
-        let carriage = Carriage {
+        Carriage {
             carriers,
             ships: carried_ships,
-        };
-        let placed = self.rails_placed_at_the_start.take();
-        let _ = self.data.put_ships_on_their_rails_selected(
-            time,
-            &mut self.rail_memo,
-            |id| placed.as_ref().is_none_or(|placed| placed.contains(&id)),
-            Some(&busy),
-        );
-        if placed.is_none() {
-            for level in &busy {
-                self.rail_stamps.insert(*level, self.times_for_rails());
-            }
         }
-        // (What the planets put now carry goes with them now; what the others carry waits for them: `place_the_rails_that_waited`.)
-        self.carry(&carriage, |planet| {
-            placed
-                .as_ref()
-                .is_none_or(|placed| placed.contains(&planet))
-        });
-        self.pending_carriage = placed.is_some().then_some(carriage);
-        self.rails_placed_at_the_start = placed;
     }
 
     /// The planet that carried a ship in the last tick, if one did: the planet on a rail whose sphere of influence the ship was in (see
@@ -2717,7 +2723,9 @@ pub(super) mod contact_room;
 pub use contact_room::ContactRoom;
 
 mod coasting;
+mod date_jump;
 pub use coasting::{FlightState, NotCoasting, PredictedRail, Prediction, PredictionEnd, RailGroup};
+pub use date_jump::DateJump;
 
 #[cfg(test)]
 pub(crate) mod tests;

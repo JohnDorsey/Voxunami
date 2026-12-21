@@ -547,13 +547,17 @@ impl Plugin for MovementPlugin {
                     .filter_map(|&client| {
                         let entity = presence.entity_of(client)?;
                         let world = context.world();
+                        let jump = world.take_date_jump(entity);
+                        let in_the_tick =
+                            world.carried_by_rails(entity).unwrap_or(Displacement::NONE);
                         Some((
                             client,
                             Carried {
                                 by: world.carrier_of_entity(entity)?,
-                                displacement: world
-                                    .carried_by_rails(entity)
-                                    .unwrap_or(Displacement::NONE),
+                                displacement: jump.map_or(in_the_tick, |jump| {
+                                    jump.displacement.plus(in_the_tick)
+                                }),
+                                turn: jump.map_or(Orientation::IDENTITY, |jump| jump.turn),
                             },
                         ))
                     })

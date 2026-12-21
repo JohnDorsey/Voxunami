@@ -41,9 +41,9 @@ pub use packs::ServedPack;
 pub use rail_settings::{RailSettings, RailSettingsError};
 pub use server::{LeaveReason, PackageReplacementError, Server, ServerError, StepReport};
 pub use server_world::{
-    AccessError, Audience, ChannelChange, ContactRoom, DetachError, FlightState, GridForce,
-    GridTorque, MOST_BRICKS_MADE_TOGETHER, NotCoasting, PredictedRail, Prediction, PredictionEnd,
-    RailGroup, RailWork, ServerWorld, ShipStorageError, SplitError, SplitPart,
+    AccessError, Audience, ChannelChange, ContactRoom, DateJump, DetachError, FlightState,
+    GridForce, GridTorque, MOST_BRICKS_MADE_TOGETHER, NotCoasting, PredictedRail, Prediction,
+    PredictionEnd, RailGroup, RailWork, ServerWorld, ShipStorageError, SplitError, SplitPart,
 };
 pub use ship_settings::{LogoutPolicy, ShipSettings, ShipSettingsError};
 pub use structure_change::{StructureChange, VoxelsCarried};

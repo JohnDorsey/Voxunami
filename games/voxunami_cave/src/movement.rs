@@ -88,6 +88,8 @@ pub struct Carried {
     pub by: GridId,
     /// How far it moved them this tick, nothing if it did not move.
     pub displacement: Displacement,
+    /// The turn a jump of the date gave them with the planet's ground ([`server::DateJump`]), nothing at all in an ordinary tick.
+    pub turn: Orientation,
 }
 
 /// A speed in the world from a speed against a planet that goes at `carrier` (the same speed if no planet does).
@@ -164,6 +166,10 @@ struct Motion {
     acceleration: [f64; 3],
     /// Where the ship's centre of mass was, in the ship's own coordinates.
     centre: [f64; 3],
+    /// How many times the date of the world had jumped ([`ServerWorld::date_jumps`]): nothing is measured across a jump.
+    date_jumps: u64,
+    /// What the body was moved by in the last step, in the ship's axes, which it is moved by again in the tick of a jump. Nothing before a first step.
+    felt: Option<Felt>,
 }
 
 impl Motion {
@@ -172,8 +178,11 @@ impl Motion {
         id: GridId,
         ship: &world_storage::MovingGrid,
         carrier: Option<(GridId, [f64; 3])>,
+        date_jumps: u64,
     ) -> Self {
         Self {
+            date_jumps,
+            felt: None,
             ship: id,
             velocity: ship.linear_velocity,
             spin: ship.angular_velocity,
@@ -518,11 +527,7 @@ impl Movement {
             };
             let carried = carried_by_rails(client);
             follow_renamed_ships(player, world, &placement);
-            agree_with(
-                player,
-                &placement,
-                carried.map(|carried| carried.displacement),
-            );
+            agree_with(player, &placement, carried);
             player.carrier = carried.map(|carried| carried.by);
             // A buckled player stays where they are in the ship; one whose ship is gone, or who is not in it, is let go.
             if player.buckled.is_some_and(|ship| {
@@ -536,7 +541,7 @@ impl Movement {
                     .data()
                     .grids()
                     .get(player.frame)
-                    .map(|ship| Motion::of(player.frame, ship, None));
+                    .map(|ship| Motion::of(player.frame, ship, None, world.date_jumps()));
                 player.put = false;
                 moved.push(moved_pose(client, player));
                 continue;
@@ -632,13 +637,18 @@ fn follow_renamed_ships(player: &mut PlayerBody, world: &ServerWorld, placement:
 /// Makes the body agree with what the record of the player says, when it does not: the player was put in another level (the same place,
 /// another terrain, or the place the game sends players to in it), or a ship was taken from under them, or they came back aboard one. The record is where they are; the body is made to
 /// be there, in the frame the record names.
-fn agree_with(player: &mut PlayerBody, placement: &Placement, carried: Option<Displacement>) {
+fn agree_with(player: &mut PlayerBody, placement: &Placement, carried: Option<Carried>) {
     if placement.frame == player.frame && placement.level == player.level {
         // In a level, the world may have carried the record of the player this tick: a planet that goes round carries what is in the air near it (`apply_rails`, and
         // `ServerWorld::carried_by_rails` says by how much). The body is carried by the same, and keeps its velocity (which is against whatever carried it: see [`Carried`]). (A record
         // that is not the body's is not always the newer: a player who has just come in is where the body was put, and the record catches up when the body has stepped.)
         if let Some(carried) = carried {
-            player.body.displace(carried.in_voxels().map(|part| part));
+            player
+                .body
+                .displace(carried.displacement.in_voxels().map(|part| part));
+            if carried.turn != Orientation::IDENTITY {
+                turn_body(&mut player.body, carried.turn);
+            }
         }
         return;
     }
@@ -663,6 +673,15 @@ fn agree_with(player: &mut PlayerBody, placement: &Placement, carried: Option<Di
     player.level = placement.level;
     player.departure = None;
     player.put = true;
+}
+
+/// Turns a body in a level about its own eyes, with what it faces and what it goes at (against the planet that carries it): a jump of the date has turned the ground under it.
+fn turn_body(body: &mut CharacterBody, turn: Orientation) {
+    let velocity = GridPose::new(body.eye_position(), turn).direction_to_world(body.velocity());
+    let facing =
+        Orientation::from_components(body.frame_rotation()).unwrap_or(Orientation::IDENTITY);
+    let eyes = body.eye_position();
+    body.reframe(eyes, velocity, turn.compose(facing).components());
 }
 
 /// The input for this tick: the keys, with a jump that was asked for between two messages.
@@ -931,7 +950,7 @@ fn board(player: &mut PlayerBody, id: GridId, world: &ServerWorld) {
     // (Aboard, nothing carries the body but the ship.)
     player.carrier = None;
     // (What the ship does from here is measured against how it went as the body came aboard.)
-    player.motion = Some(Motion::of(id, ship, None));
+    player.motion = Some(Motion::of(id, ship, None, world.date_jumps()));
 }
 
 /// One tick of a body that is aboard a ship: the ship's blocks are its terrain, gravity is the world's in the ship's axes, and then
@@ -1055,6 +1074,7 @@ fn step_aboard(
 const FLOATING_BELOW: f64 = 0.05;
 
 /// What a body aboard a ship is moved by in a tick, in the ship's axes.
+#[derive(Clone, Copy, Debug)]
 struct Felt {
     /// What it is pulled by: the pull of the world where its eyes are, less the acceleration of the ship, less the centrifugal and the Euler pull of its turn.
     pull: [f64; 3],
@@ -1083,6 +1103,9 @@ fn felt_aboard(player: &mut PlayerBody, world: &ServerWorld, id: GridId) -> Felt
         return fallback;
     };
     let before = player.motion.filter(|motion| motion.ship == id);
+    // Nothing is measured across a jump of the date: where a rail has taken the ship in it, and where that has the pull of the world, are no push. In the tick of
+    // a jump the body is moved as it was in the tick before (in the ship's axes, which turn with a ship that the jump turns).
+    let jumped = before.filter(|before| before.date_jumps != world.date_jumps());
     let carrier = world.planet_carrying(
         ship.level,
         eyes,
@@ -1095,6 +1118,7 @@ fn felt_aboard(player: &mut PlayerBody, world: &ServerWorld, id: GridId) -> Felt
         id,
         ship,
         carrier.map(|planet| (planet, planet_speed)),
+        world.date_jumps(),
     ));
     let field = ship.pose.direction_to_local(match carrier {
         Some(planet) => world.gravity_in_the_free_fall_of(planet, eyes),
@@ -1129,18 +1153,29 @@ fn felt_aboard(player: &mut PlayerBody, world: &ServerWorld, id: GridId) -> Felt
         spin_before,
         TICK_SECONDS,
     );
+    if let Some((before, felt)) = jumped.and_then(|before| Some((before, before.felt?))) {
+        if let Some(stored) = player.motion.as_mut() {
+            stored.acceleration = before.acceleration;
+            stored.felt = Some(felt);
+        }
+        return felt;
+    }
     let felt = pull_in_a_frame(field, &motion, arm);
     // In free fall what is left is the tide and the rounding of the speeds, a ten-thousandth of a metre a second a second pointing anywhere, and a body takes the direction of any
     // pull for its down: its floor would turn from tick to tick and put it out of the ship. A pull that nobody could feel is none.
     let strength = (felt[0] * felt[0] + felt[1] * felt[1] + felt[2] * felt[2]).sqrt();
-    Felt {
+    let felt = Felt {
         pull: if strength < FLOATING_BELOW {
             [0.0; 3]
         } else {
             felt
         },
         spin: motion.spin,
+    };
+    if let Some(stored) = player.motion.as_mut() {
+        stored.felt = Some(felt);
     }
+    felt
 }
 
 /// Puts a body that is aboard a ship in the level the ship is in: the same place in the world, with the speed it has in the world,

@@ -64,7 +64,7 @@ A process that is a function of the time it was started at (a crop's `planted_at
 **Where a ship is.** *Landed or in the atmosphere*: in the planet's frame, play time, **turning with the planet**. *Above the atmosphere* (above the ground and a margin, for a body with none): on a rail if it is quiet, elapsed time; an orbit that dips into the air is a rail **until the instant it enters**, found in closed
 form as the hand-over is, so that it does not depend on the rate, and from then the ship is in the planet's frame. *A rail that leaves the sphere of influence* is handed over as today and goes on warping **[mine: the owner spoke of stable orbits; I take an escaping ship to be sped too]**.
 
-**The turning carry is needed [mine, from "landed motion is not affected"]**: without it the Earth's ground would go at 465 km/s under a standing player at 1,000. It changes 1x as well: what stands on a planet turns with it, and a launch to the east gets the Earth's 465 m/s, as in reality.
+**The turning carry [mine, corrected in phase 2]**: a jump of the date (and later a rate) turns a planet far more than a tick of play does, so what is near it must be turned with it, or a player is left in space and a ship inside the ground. **At the pace of play nothing changes.** My earlier text said nothing was carried by a spin today and that this would give an eastward launch the Earth's 465 m/s: that was wrong. What stands on the ground is carried by the ground (players are aboard the planet's frame, ships meet its turning surface), so it has that speed already. At a rate the ground must still be met as turning at the pace of play (phase 4).
 
 **Cost [belief]**: a rate costs no more than 1 (a rail is a function of the time). At a billion, 31.7 years pass each second of real time and a tick is 1.6 years: the Earth is somewhere else on its orbit every tick, so **the smoothing of the sky must cover every body drawn**, not the sun alone.
 
@@ -85,7 +85,7 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 ## 6. Order of building [mine] (each: tests first, the checks, a commit)
 
 1. **Split the clocks with no change in behaviour** — **built** (section 8). Play time stays the clock; elapsed time and sky date beside it, equal at rate 1; every rail, sun and client reader moves over. A test that a ban does not expire when the date jumps.
-2. **The turning carry** (before any rate: without it a warp throws standing players).
+2. **The turning carry** — **built** (section 9): what is near a planet is turned with it by a jump of the date.
 3. **The atmosphere**: its height on a body; rails above it however low; entry into the air computed.
 4. **Rate and date**: messages (protocol 24), saving, the welcome, `/time`, settle and hold, the sky at high rates. The end-to-end test: a landed player and a jump of a year, the player's place against the ground the same bits before and after.
 5. **Encounters** (section 4).
@@ -104,3 +104,11 @@ No question is open with the owner. To be measured before it is promised: that t
 - **The wire**: what was `world_clock` and `WorldClockSet` is now `sky_date` and `SkyDateSet`, signed; the same bytes for a date after the world began, so the protocol stays 23 until the rate is added.
 - **The window** smoothed its frames by the world clock, which a jump of the date would upset; it counts ticks now.
 - **For phase 4**: `ServerWorld::rails_are_at` takes the times of the last tick to be one less than now, which holds at a rate of 1 only; with a rate, the step must keep what they were.
+
+## 9. Phase 2 as built (2026-12-20)
+
+- **A jump is one rigid move** (`server_world/date_jump.rs`): `set_date` itself puts the planets of the levels that have something in them at the new date, and moves and turns everything each carries with it: entities, ships (place, facing, speed against the planet, spin). What is aboard is in its frame and needs nothing. Ticks carry by displacement alone, as before.
+- **Who keeps a state of their own** is told once (`take_date_jump`): a player's body in a level is moved and turned by it.
+- **Nothing is felt** across a jump: a body aboard a ship is moved in the tick of one as it was in the tick before (in the ship's axes), and a jointed group's physics frame begins to go with its planet again (`date_jumps`).
+- **Not yet, for phase 4** (a rate jumps every tick, not now and then): the ground must be met as turning at the pace of play while the world turns it faster (today the planet's spin in the physics is the rail's, which is the pace of play already, and a rate must keep it so); and a body aboard a ship on a rail would be moved by what it felt before the warp began, for as long as it lasts.
+- **Not looked at**: a player who is away when the date jumps comes back at the old place in the world, not the same place over the ground (as they do today when a planet has gone on while they were away).

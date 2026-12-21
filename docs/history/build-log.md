@@ -3411,3 +3411,10 @@ The owner chose the cost steps of `many-bodies-options.md` (and not the cheaper 
 The owner wants the date set to anything and the rails run at a rate (`specs/time-warp-spec.md`, their answers in section 1). The one world clock drove the rails, the sun **and** the plugin host's bans and timers, so a warp would have expired them. Phase 1 splits it, with no change in behaviour: play time (the old clock), elapsed time (forward only; ships' orbits, growth) and the sky date (planets and the sun; settable). What it built is in section 8 of the spec.
 
 **Checked:** tests first (`world_storage/tests/universe_time.rs`, `server_world/tests/universe_time.rs`, a ban that survives a thousand years, a date before the world began end to end with every view equal). Nine deliberate breakages, each caught by a test. Existing tests changed in names and types only, but for the server tests of a jump of the clock, which compare with the sky date now.
+
+## Time warp, phase 2: a jump of the date takes what is near a planet with its ground (2026-12-20)
+
+What it built is in section 9 of `specs/time-warp-spec.md`. The plan had been to carry by turning in every tick and to turn the physics frames; reading showed that a tick needs no change at all (the ground already carries what stands on it), so only the jump was built, inside `set_date`, and no ordinary tick runs a different line of arithmetic.
+
+**Checked:** tests first: `server_world/tests/universe_time.rs` (4 more) and `games/voxunami_cave/tests/date_jumps.rs` (6: a walker on the ground, on a deck, falling, aboard a ship in orbit; a ship resting on the ground; a jointed chain), and a unit test of the physics frame. Nine deliberate breakages, each caught by a test. **Found:** a walker who floats on an open deck drifts off it when the deck goes on its rail, with no jump at all (seen in a test being written; not investigated).
+

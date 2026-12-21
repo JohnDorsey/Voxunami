@@ -423,6 +423,8 @@ struct Follow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CarrierNow {
     planet: GridId,
+    /// How many times the date of the world has jumped ([`ServerWorld::date_jumps`]).
+    date_jumps: u64,
     position: WorldPosition,
     velocity: [f64; 3],
 }
@@ -436,6 +438,9 @@ struct CarrierNow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Carrying {
     planet: GridId,
+    /// How many times the date had jumped when the carrying began: a jump moves and turns the group with the planet's ground, which is not its displacement, so the
+    /// frame begins to go with the planet again from where the world has put the group.
+    date_jumps: u64,
     /// Where the planet was when the frame began to go with it: the planet's displacement since is `planet_at_the_start.displacement_to(now)`.
     planet_at_the_start: WorldPosition,
     /// The frame's shift without the planet's displacement since `planet_at_the_start`: where the group went by its own motion (and by whatever carried it before).
@@ -603,7 +608,9 @@ impl Follow {
         match (self.carrying, carrier) {
             (None, None) => {}
             (Some(_), None) => self.carrying = None,
-            (Some(carrying), Some(now)) if carrying.planet == now.planet => {
+            (Some(carrying), Some(now))
+                if carrying.planet == now.planet && carrying.date_jumps == now.date_jumps =>
+            {
                 self.shift = plus(
                     carrying.own_shift,
                     carrying.planet_at_the_start.displacement_to(now.position),
@@ -623,6 +630,7 @@ impl Follow {
                 self.velocity = velocity;
                 self.carrying = Some(Carrying {
                     planet: now.planet,
+                    date_jumps: now.date_jumps,
                     planet_at_the_start: now.position,
                     own_shift: self.shift,
                     velocity_against: [0, 1, 2].map(|axis| velocity[axis] - now.velocity[axis]),
@@ -826,6 +834,7 @@ fn carrier_now(world: &ServerWorld, group: GridId) -> Option<CarrierNow> {
     let grid = world.data().grids().get(planet)?;
     Some(CarrierNow {
         planet,
+        date_jumps: world.date_jumps(),
         position: grid.pose.position,
         velocity: grid.linear_velocity,
     })
@@ -5166,6 +5175,7 @@ mod tests {
     fn moon_after(anchor: WorldPosition, speed: f64, ticks: u32) -> CarrierNow {
         CarrierNow {
             planet: GridId::new(MOON),
+            date_jumps: 0,
             position: anchor.translated([-5_000.0, 0.0, speed * 0.05 * f64::from(ticks)]),
             velocity: [0.0, 0.0, speed],
         }
@@ -5363,6 +5373,7 @@ mod tests {
         let mut follow = carried_frame(anchor, 1_257.0);
         let other = CarrierNow {
             planet: GridId::new(MOON + 1),
+            date_jumps: 0,
             position: anchor.translated([3_000.0, 0.0, 0.0]),
             velocity: [10.0, 0.0, 0.0],
         };
@@ -5370,6 +5381,39 @@ mod tests {
         let carrying = follow.carrying.expect("carried by the second planet");
         assert_eq!(carrying.planet, other.planet);
         assert_eq!(carrying.velocity_against, [-10.0, -100.0, 1_257.0]);
+    }
+
+    #[test]
+    fn a_frame_whose_group_a_planet_carries_begins_again_from_where_the_group_is_after_a_jump_of_the_date()
+     {
+        let anchor = WorldPosition::new(BrickCoordinate::new(7, 8, 9), [1.0; 3]);
+        let mut follow = carried_frame(anchor, 1_257.0);
+        // The same planet, after a jump: the world has put the group far from where its displacement would have, and turned how it goes.
+        let jumped = CarrierNow {
+            date_jumps: 1,
+            ..moon_after(anchor, 1_257.0, 40)
+        };
+        let put = anchor.translated([80_000.0, -20_000.0, 5.0]);
+        follow.follow_the_carrier(Some(jumped), || Some((put, [100.0, 0.0, 1_257.0])));
+        assert_eq!(follow.shift, anchor.displacement_to(put));
+        assert_eq!(follow.velocity, [100.0, 0.0, 1_257.0]);
+        let carrying = follow.carrying.expect("carried still");
+        assert_eq!(carrying.date_jumps, 1);
+        assert_eq!(carrying.velocity_against, [100.0, 0.0, 0.0]);
+        // And from then on it goes by the planet's displacement again.
+        let next = CarrierNow {
+            date_jumps: 1,
+            ..moon_after(anchor, 1_257.0, 41)
+        };
+        follow.follow_the_carrier(Some(next), || panic!("nothing asked"));
+        assert!(
+            voxels_of(follow.shift)
+                .iter()
+                .zip([80_000.0, -20_000.0, 5.0 + 62.85])
+                .all(|(found, expected)| (found - expected).abs() < 1e-9),
+            "{:?}",
+            voxels_of(follow.shift)
+        );
     }
 
     #[test]

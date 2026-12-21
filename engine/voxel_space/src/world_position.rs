@@ -30,6 +30,14 @@ impl Displacement {
     pub fn in_voxels(self) -> [f64; 3] {
         [0, 1, 2].map(|axis| self.bricks[axis] as f64 * EDGE + self.offset[axis])
     }
+
+    /// This displacement and then `other`, the bricks added as whole numbers.
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            bricks: [0, 1, 2].map(|axis| self.bricks[axis] + other.bricks[axis]),
+            offset: [0, 1, 2].map(|axis| self.offset[axis] + other.offset[axis]),
+        }
+    }
 }
 
 /// A continuous position in a grid: a whole brick plus an `f64` offset inside it.
