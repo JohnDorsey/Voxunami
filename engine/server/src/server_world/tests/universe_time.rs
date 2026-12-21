@@ -7,6 +7,7 @@ use super::exit_ships::{
     a_star_and_a_planet, circular_speed, position_of, the_sphere_of,
 };
 use super::*;
+use crate::server_world::WarpHolder;
 use world_storage::rail::{Centre, Spin};
 
 /// Where the second grid is from the first, in voxels.
@@ -372,5 +373,234 @@ fn a_date_that_jumps_in_the_middle_of_a_tick_moves_what_is_carried_once() {
     // The tick's own carry is by displacement alone, so the turn of one tick of the planet's spin is between them: 1/20000 of a turn, a voxel at 3,000 from the middle.
     for (now, then) in turning.as_the_ground_sees_it().iter().zip(&seen) {
         assert!(difference(*now, *then) < 2.0, "{now:?} against {then:?}");
+    }
+}
+
+// ---- a rate ----
+
+/// A tick of the server at a rate: the times go on by it, the rails are put, and what a planet carries goes with it.
+fn tick_at_the_rate(turning: &mut Turning) {
+    turning.world.begin_tick();
+    turning.world.apply_rails(20);
+    // (The call a server makes again at the end of its tick moves nothing more.)
+    turning.world.apply_rails(20);
+}
+
+/// Brings the walker that was far from the planet into what it carries, so that nothing in the world holds a rate back.
+fn nothing_holds_the_rate(turning: &mut Turning) {
+    let near = voxels_from(&turning.world, turning.planet, [-300.0, 2_900.0, 70.0]);
+    turning
+        .world
+        .set_entity_pose(
+            turning.far,
+            EntityPose::new(GridId::MAIN, near, Orientation::IDENTITY),
+        )
+        .unwrap();
+    turning.world.apply_rails(20);
+}
+
+fn after_ticks_at(rate: u64, ticks: usize) -> (Turning, Vec<[f64; 3]>) {
+    let mut turning = a_turning_planet_with_things_near_it();
+    nothing_holds_the_rate(&mut turning);
+    turning.world.set_time_rate(rate);
+    for _ in 0..ticks {
+        tick_at_the_rate(&mut turning);
+        assert_eq!(turning.world.time_rate_in_force(), rate, "nothing holds it");
+    }
+    let seen = turning.as_the_ground_sees_it();
+    (turning, seen)
+}
+
+#[test]
+fn a_rate_takes_the_sky_and_the_elapsed_time_on_by_as_many_ticks_a_tick_and_play_time_by_one() {
+    for (rate, goes) in [(1, 1), (10, 10), (1_000_000_000, 1_000_000_000), (0, 0)] {
+        let mut turning = a_turning_planet_with_things_near_it();
+        nothing_holds_the_rate(&mut turning);
+        let before = turning.world.data().times();
+        turning.world.set_time_rate(rate);
+        for _ in 0..5 {
+            turning.world.begin_tick();
+        }
+        let after = turning.world.data().times();
+        assert_eq!(after.play, before.play + 5, "rate {rate}");
+        assert_eq!(after.elapsed, before.elapsed + 5 * goes, "rate {rate}");
+        assert_eq!(
+            after.sky_date,
+            before.sky_date + 5 * goes as i64,
+            "rate {rate}"
+        );
+    }
+}
+
+/// What is near a planet that turns is where it was against the ground whatever the rate: after a tick at a rate it is where it is after a tick at the pace of play, which
+/// is where the physics leaves it (the planet's turn of one tick is the physics' own, which these worlds do not have, so that it shows in both).
+#[test]
+fn what_a_planet_carries_is_where_it_would_be_at_the_pace_of_play_whatever_the_rate() {
+    let (_, play) = after_ticks_at(1, 5);
+    for rate in [0, 2, 10, 1_000, 1_000_000_000] {
+        let (_, seen) = after_ticks_at(rate, 5);
+        assert_the_same(&seen, &play, &format!("rate {rate}"));
+    }
+}
+
+#[test]
+fn a_rate_does_not_turn_what_a_planet_carries_twice_when_the_rails_are_put_again_in_a_tick() {
+    let once = {
+        let mut turning = a_turning_planet_with_things_near_it();
+        nothing_holds_the_rate(&mut turning);
+        turning.world.set_time_rate(1_000);
+        turning.world.begin_tick();
+        turning.world.apply_rails(20);
+        turning.as_the_ground_sees_it()
+    };
+    let mut turning = a_turning_planet_with_things_near_it();
+    nothing_holds_the_rate(&mut turning);
+    turning.world.set_time_rate(1_000);
+    turning.world.begin_tick();
+    for _ in 0..3 {
+        turning.world.apply_rails(20);
+    }
+    assert_eq!(turning.as_the_ground_sees_it(), once);
+}
+
+#[test]
+fn a_ship_on_a_rail_goes_round_by_the_elapsed_time_whatever_the_rate() {
+    let run = |rate: u64, ticks: u64| {
+        let (mut world, _, planet) = a_star_and_a_planet();
+        let ship = a_ship_round(
+            &mut world,
+            planet,
+            PLANET_MASS,
+            [9_000.0, 0.0, 0.0],
+            [0.0, 0.0, circular_speed(PULL * PLANET_MASS, 9_000.0)],
+        );
+        world.set_time_rate(rate);
+        for _ in 0..ticks {
+            world.begin_tick();
+            world.apply_rails(20);
+        }
+        (world.data().elapsed_time(), apart(&world, planet, ship))
+    };
+    // A hundred ticks at a rate of 50 is as far as five thousand at the pace of play.
+    let (elapsed, fast) = run(50, 100);
+    let (same, slow) = run(1, 5_000);
+    assert_eq!(elapsed, same);
+    assert!(difference(fast, slow) < 1.0e-6, "{fast:?} against {slow:?}");
+    // And at nothing it does not go.
+    let (still, at_rest) = run(0, 100);
+    let (start, begun) = run(1, 0);
+    assert_eq!(still, start);
+    assert!(difference(at_rest, begun) < 1.0e-9);
+}
+
+// ---- what holds a rate back ----
+
+/// A ship that nothing holds, 50,000 voxels from the origin of the level (far from the planet of these worlds, which is a million out).
+fn a_loose_ship(world: &mut ServerWorld) -> GridId {
+    world
+        .create_grid(
+            LevelIndex::MAIN,
+            GridPose::new(
+                WorldPosition::from_voxels([50_000.0, 0.0, 0.0]),
+                Orientation::IDENTITY,
+            ),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_free_thing_that_nothing_carries_holds_a_rate_at_the_pace_of_play_and_is_named() {
+    let mut turning = a_turning_planet_with_things_near_it();
+    turning.world.set_time_rate(1_000);
+    // The walker 30,000 voxels from the planet is out in the level and carried by nothing: it holds the rate.
+    turning.world.begin_tick();
+    assert_eq!(turning.world.time_rate_in_force(), 1);
+    assert_eq!(
+        turning.world.warp_held_by(),
+        Some(WarpHolder::Entity(turning.far))
+    );
+    // Near the planet, carried, it holds nothing; nor do the ships it carries, free or held.
+    let near = voxels_from(&turning.world, turning.planet, [100.0, 3_000.0, -50.0]);
+    turning
+        .world
+        .set_entity_pose(
+            turning.far,
+            EntityPose::new(GridId::MAIN, near, Orientation::IDENTITY),
+        )
+        .unwrap();
+    turning.world.apply_rails(20);
+    turning.world.begin_tick();
+    assert_eq!(turning.world.time_rate_in_force(), 1_000);
+    assert_eq!(turning.world.warp_held_by(), None);
+    // A ship far from the planet that nothing holds would be left behind.
+    let loose = a_loose_ship(&mut turning.world);
+    turning.world.begin_tick();
+    assert_eq!(turning.world.time_rate_in_force(), 1);
+    assert_eq!(turning.world.warp_held_by(), Some(WarpHolder::Ship(loose)));
+    // Held, it holds nothing.
+    turning.world.set_grid_held(loose, true).unwrap();
+    turning.world.begin_tick();
+    assert_eq!(turning.world.time_rate_in_force(), 1_000);
+    // At the pace of play nothing is looked at.
+    turning.world.set_grid_held(loose, false).unwrap();
+    turning.world.set_time_rate(1);
+    turning.world.begin_tick();
+    assert_eq!(turning.world.warp_held_by(), None);
+}
+
+#[test]
+fn a_ship_that_has_been_left_alone_a_second_settles_on_a_rail_and_stops_holding_the_rate() {
+    let (mut world, _, planet) = a_star_and_a_planet();
+    // A free ship in a circle round the planet, 9,000 voxels out (past what the planet carries), going as the planet does.
+    let (place, speed) = {
+        let grid = world.data().grids().get(planet).unwrap();
+        (grid.pose.position, grid.linear_velocity)
+    };
+    let ship = world
+        .create_grid(
+            LevelIndex::MAIN,
+            GridPose::new(place.translated([9_000.0, 0.0, 0.0]), Orientation::IDENTITY),
+        )
+        .unwrap();
+    let around = circular_speed(PULL * PLANET_MASS, 9_000.0);
+    world
+        .set_grid_velocity(ship, [speed[0], speed[1], speed[2] + around], [0.0; 3])
+        .unwrap();
+    world.set_time_rate(1_000);
+    let mut rates = Vec::new();
+    for _ in 0..60 {
+        world.begin_tick();
+        world.apply_rails(20);
+        world.update_coasting(20);
+        world.apply_rails(20);
+        rates.push(world.time_rate_in_force());
+    }
+    assert_eq!(rates[0], 1, "held at first");
+    assert_eq!(*rates.last().unwrap(), 1_000, "{rates:?}");
+    // A second of play, 20 ticks, and not a second of the elapsed time that the rate runs.
+    let held = rates.iter().filter(|rate| **rate == 1).count();
+    assert!((18..=24).contains(&held), "held for {held} ticks");
+    assert!(rail_of(&world, ship).is_some());
+}
+
+#[test]
+fn in_the_middle_of_a_tick_the_rails_are_where_the_last_tick_left_them_whatever_the_rate() {
+    for rate in [0, 1, 7, 1_000_000_000] {
+        let mut turning = a_turning_planet_with_things_near_it();
+        nothing_holds_the_rate(&mut turning);
+        turning.world.set_time_rate(rate);
+        turning.world.begin_tick();
+        let (elapsed, sky) = (
+            turning.world.data().elapsed_time(),
+            turning.world.data().sky_date(),
+        );
+        turning.world.apply_rails_before_the_step(20);
+        assert_eq!(
+            turning.world.rails_are_at(),
+            (elapsed - rate, sky - rate.cast_signed()),
+            "rate {rate}"
+        );
+        turning.world.place_the_rails_that_waited();
+        assert_eq!(turning.world.rails_are_at(), (elapsed, sky), "rate {rate}");
     }
 }

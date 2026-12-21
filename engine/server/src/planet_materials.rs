@@ -212,6 +212,7 @@ fn shown_by(
         | ServerMessage::GridsDespawned(_)
         | ServerMessage::GridRails(_)
         | ServerMessage::SkyDateSet { .. }
+        | ServerMessage::TimeRateSet { .. }
         | ServerMessage::PackageReplaced { .. }
         | ServerMessage::Packs { .. }
         | ServerMessage::PackChunk { .. }

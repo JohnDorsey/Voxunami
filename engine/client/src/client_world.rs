@@ -129,8 +129,11 @@ pub struct ClientWorld {
     /// Edit digests can only be checked when the server and this program number content alike.
     verifies_edit_digests: bool,
     tick: Tick,
-    /// The sky date at `tick`.
+    /// The sky date at `tick`, and how many ticks of it a tick brings (1 at the pace of play: `ServerMessage::TimeRateSet`).
     sky_date: i64,
+    sky_rate: u64,
+    /// The rate the server set in this tick, to take hold at its end.
+    pending_rate: Option<u64>,
     watched: Option<(LevelIndex, BrickBox)>,
     /// The regions of the watched level that are watched besides `watched`, for viewpoints that have no body.
     watched_free: Vec<BrickBox>,
@@ -174,6 +177,8 @@ impl ClientWorld {
                 verifies_edit_digests,
                 tick: welcome.tick,
                 sky_date: welcome.sky_date,
+                sky_rate: 1,
+                pending_rate: None,
                 watched: None,
                 watched_free: Vec::new(),
                 entities: ClientEntities::default(),
@@ -205,6 +210,11 @@ impl ClientWorld {
     /// the server says). It is the server's, saved with the world and settable, and not the count of ticks since this program connected.
     pub fn sky_date(&self) -> i64 {
         self.sky_date
+    }
+
+    /// How many ticks of the sky date a tick brings: 1 at the pace of play, more in a time warp, 0 while the sky stands (`ServerMessage::TimeRateSet`).
+    pub fn sky_rate(&self) -> u64 {
+        self.sky_rate
     }
 
     /// The entities the server has told this client of.
@@ -382,11 +392,14 @@ impl ClientWorld {
                     });
                 }
                 self.tick = tick;
-                // (The sky date goes on a tick, unless the server said what it is: a date that was set, or a time warp.)
+                // (The sky date goes on by the rate, unless the server said what it is: a date that was set.)
+                if let Some(rate) = self.pending_rate.take() {
+                    self.sky_rate = rate;
+                }
                 self.sky_date = self
                     .pending_date
                     .take()
-                    .unwrap_or_else(|| self.sky_date.saturating_add(1));
+                    .unwrap_or_else(|| self.sky_date.saturating_add_unsigned(self.sky_rate));
                 // (And the ships that the server told this client the rails of are where their rails say at that time.)
                 let placed = self.grids.place_railed(
                     self.sky_date,
@@ -402,6 +415,10 @@ impl ClientWorld {
             }
             ServerMessage::SkyDateSet { sky_date } => {
                 self.pending_date = Some(sky_date);
+                Ok(None)
+            }
+            ServerMessage::TimeRateSet { rate } => {
+                self.pending_rate = Some(rate);
                 Ok(None)
             }
             ServerMessage::GameMessage { kind, payload } => {

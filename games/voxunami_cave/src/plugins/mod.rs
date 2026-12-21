@@ -148,6 +148,7 @@ pub fn cave_plugins_with(
         Box::new(lifecycle),
         Box::new(commands),
         Box::new(ReloadPlugin),
+        Box::new(time_command::TimePlugin),
         Box::new(materials),
     ];
     (plugins, report)

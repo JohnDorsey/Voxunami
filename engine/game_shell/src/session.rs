@@ -2296,6 +2296,24 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         self.with_client_context(|host, context| host.hud(context))
     }
 
+    /// The line that says the sky is not going at the pace of play, while it is not: the rate and the date. It is on the screen so that no one is left to wonder why the
+    /// planets go round (`docs/specs/time-warp-spec.md`).
+    pub fn time_line(&self) -> Option<String> {
+        let world = self.client.world();
+        let rate = world.sky_rate();
+        if rate == 1 {
+            return None;
+        }
+        let date = world_storage::describe_sky_date(
+            world.sky_date(),
+            world.server_info().ticks_per_second,
+        );
+        Some(match rate {
+            0 => format!("the sky stands | {date}"),
+            _ => format!("time x{rate} | {date}"),
+        })
+    }
+
     /// Leaves the server politely.
     pub fn say_goodbye(&mut self) {
         let _ = self.client.say_goodbye();

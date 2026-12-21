@@ -28,6 +28,8 @@ pub struct ServerConfig {
     /// Whether a client is told the rail of a planet once and works its place out itself, instead of being sent its place in every tick (`docs/specs/rail-messages-spec.md`). On by
     /// default; off, a client is sent places as before, which is how a test compares the two ways.
     pub rails_to_clients: bool,
+    /// The most ticks of the sky a tick of play may bring (`/time rate`): a billion by default, which is 31.7 years of the sky in each second. 1 allows no time warp.
+    pub max_time_rate: u64,
     /// How near a client's body has to be to a planet, in voxels above the ground that is solid all round, to be told the planet's materials (`ServerMessage::PlanetMaterials`).
     /// The server's to say, whatever a client watches or draws; it should be farther than any client draws a planet's ground in bricks.
     pub material_set_distance: f64,
@@ -78,6 +80,7 @@ impl ServerConfig {
             maximum_ship_bricks: 16 * 1024,
             far_ships: None,
             rails_to_clients: true,
+            max_time_rate: 1_000_000_000,
             material_set_distance: 16_384.0,
             handshake_timeout_ticks: 200,
             challenge_seed: None,

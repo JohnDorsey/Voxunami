@@ -8,7 +8,7 @@ use common::docking::make_all_going;
 use common::moving_planet::{WANDERER, in_air, scene_with, wanderer_pack};
 use common::{
     Player, Scene, carried_through, circular_speed, eyes_in_their_frame, length, make_ship, minus,
-    player_pose, pose_at, put_aboard, ship_id, ship_over, ship_pose, tick_and_follow,
+    player_pose, pose_at, put_aboard, ship_id, ship_over, ship_pose, ship_voxels, tick_and_follow,
     top_of_the_ground,
 };
 use server::GridView;
@@ -207,12 +207,9 @@ fn a_walker_falling_over_a_planet_falls_on_as_they_were_when_the_date_jumps() {
     }
 }
 
-/// A raft of 4 by 1 by 4 that has come to rest on the ground of the wanderer is on the same spot of it after a jump, and stays there.
-#[test]
-fn a_loose_ship_resting_on_the_ground_rests_there_still_when_the_date_jumps() {
-    let mut scene = a_scene_by_a_spinning_planet();
-    scene.ticks(1);
-    let ground = the_ground(&mut scene) as f64;
+/// A raft of 4 by 4 stone put on the ground of the wanderer at rest against it (the speed of the planet, and of its turn there). Its number.
+fn a_raft_on_the_ground(scene: &mut Scene) -> u64 {
+    let ground = the_ground(scene) as f64;
     let raft = scene.rig.server.world().grids().iter().count() as u64;
     let content = CaveContent::new();
     scene.run(move |world| {
@@ -244,6 +241,15 @@ fn a_loose_ship_resting_on_the_ground_rests_there_still_when_the_date_jumps() {
             }
         }
     });
+    raft
+}
+
+/// A raft of 4 by 1 by 4 that has come to rest on the ground of the wanderer is on the same spot of it after a jump, and stays there.
+#[test]
+fn a_loose_ship_resting_on_the_ground_rests_there_still_when_the_date_jumps() {
+    let mut scene = a_scene_by_a_spinning_planet();
+    scene.ticks(1);
+    let raft = a_raft_on_the_ground(&mut scene);
     scene.ticks(100);
     let rests = |scene: &Scene| on_the_planet(scene, in_voxels(ship_pose(scene, raft).position));
     let rested = rests(&scene);
@@ -379,5 +385,77 @@ fn a_jointed_chain_that_a_planet_carries_stays_together_over_its_ground_when_the
                 apart(&still)
             );
         }
+    }
+}
+
+/// What a time warp does to what is on and near a planet: the same as the pace of play does, against the ground. The world goes on a thousand ticks of the sky for each tick of
+/// play, the planet goes a quarter of the way round the home planet in a hundred ticks, and the walker, the deck, the raft and the walker who falls are where they would be.
+#[test]
+fn what_is_on_and_near_a_planet_is_where_it_would_be_at_the_pace_of_play_when_time_is_warped() {
+    let run = |rate: u64| {
+        let mut scene = a_scene_by_a_spinning_planet();
+        scene.ticks(1);
+        let mut on_the_ground = a_walker_on_the_ground(&mut scene);
+        let ground_eyes = |scene: &Scene| eyes_in_their_frame(scene, 1);
+        let (mut on_a_deck, deck) = {
+            // (The second player: a deck of their own over the planet.)
+            let planet = ship_voxels(&scene, WANDERER);
+            let mut player = scene.rig.join_walking(
+                [planet[0] + 0.5, planet[1] + 12_040.0, planet[2] + 0.5],
+                0.0,
+                0.0,
+            );
+            tick_and_follow(&mut scene, &mut player, 40);
+            let deck = ship_over(
+                &mut scene,
+                WANDERER,
+                [-3.0, 12_000.0, -3.0],
+                true,
+                [0.0; 3],
+                [6, 1, 6],
+            );
+            (player, deck)
+        };
+        let raft = a_raft_on_the_ground(&mut scene);
+        scene.ticks(60);
+        let before = ground_eyes(&scene);
+        scene.run(move |world| world.set_time_rate(rate));
+        for _ in 0..100 {
+            scene.ticks(1);
+            on_the_ground.advance().unwrap();
+            on_a_deck.advance().unwrap();
+        }
+        assert_eq!(
+            scene.rig.server.time_rate_in_force(),
+            rate,
+            "nothing holds it back"
+        );
+        let sky = scene.rig.server.world().sky_date();
+        (
+            sky,
+            length(minus(ground_eyes(&scene), before)),
+            on_the_planet(&scene, in_voxels(ship_pose(&scene, deck).position)),
+            on_the_planet(&scene, in_voxels(ship_pose(&scene, raft).position)),
+        )
+    };
+    let (play_sky, play_walker, play_deck, play_raft) = run(1);
+    for rate in [100, 1_000] {
+        let (sky, walker, deck, raft) = run(rate);
+        assert!(
+            sky - play_sky > 99 * (rate.cast_signed() - 1),
+            "the sky went on at {rate}"
+        );
+        assert!(
+            walker < 0.2 && play_walker < 0.2,
+            "{rate}: the walker on the ground moved {walker}"
+        );
+        assert!(
+            length(minus(deck, play_deck)) < 6.0,
+            "{rate}: the deck {deck:?} against {play_deck:?}"
+        );
+        assert!(
+            length(minus(raft, play_raft)) < 2.0,
+            "{rate}: the raft {raft:?} against {play_raft:?}"
+        );
     }
 }

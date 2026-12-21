@@ -50,6 +50,26 @@ pub struct WorldTimes {
     pub sky_date: i64,
 }
 
+/// A sky date as an amount of time from the day the world began, in the unit that reads best ("3.0 years after the day the world began"). **It says nothing of a calendar**:
+/// until the sky has the real dates of history nothing says one.
+pub fn describe_sky_date(date: i64, ticks_per_second: u32) -> String {
+    if date == 0 {
+        return "the day the world began".to_owned();
+    }
+    let seconds = date as f64 / f64::from(ticks_per_second.max(1));
+    let (number, unit) = [
+        (31_557_600.0, "years"),
+        (86_400.0, "days"),
+        (3_600.0, "hours"),
+        (60.0, "minutes"),
+    ]
+    .into_iter()
+    .find(|(size, _)| seconds.abs() >= 2.0 * size)
+    .map_or((seconds, "seconds"), |(size, unit)| (seconds / size, unit));
+    let way = if number < 0.0 { "before" } else { "after" };
+    format!("{:.1} {unit} {way} the day the world began", number.abs())
+}
+
 impl WorldTimes {
     /// All three at `ticks`, as a world is that has never had its date set.
     pub fn starting_at(ticks: u64) -> Self {
@@ -828,6 +848,14 @@ impl WorldData {
         self.clock = self.clock.saturating_add(ticks);
         self.elapsed_time = self.elapsed_time.saturating_add(ticks);
         self.sky_date = self.sky_date.saturating_add_unsigned(ticks);
+    }
+
+    /// Lets a tick of play pass at a rate: play time goes on by one, and the elapsed time and the sky date by `rate` (a time warp; nothing at a rate of nothing). A time
+    /// stops at the greatest number it can hold.
+    pub fn advance_at_rate(&mut self, rate: u64) {
+        self.clock = self.clock.saturating_add(1);
+        self.elapsed_time = self.elapsed_time.saturating_add(rate);
+        self.sky_date = self.sky_date.saturating_add_unsigned(rate);
     }
 
     /// Sets the sky to `date` (a tick of the sky date). **Forward**, the elapsed time goes on by as much, so what grows has grown; **back**, only the sky moves, so that

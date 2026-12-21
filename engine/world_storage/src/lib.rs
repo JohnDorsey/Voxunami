@@ -56,5 +56,5 @@ pub use voxel_space::LevelIndex;
 pub use world::{
     BrickSource, FarFileMaker, LevelData, LevelError, LoadContext, LoadError, LoadReport,
     ParsedWorld, RecipeError, SaveError, SavedShip, ShipLoadError, ShipParkError, WorldData,
-    WorldSave, WorldTimes,
+    WorldSave, WorldTimes, describe_sky_date,
 };

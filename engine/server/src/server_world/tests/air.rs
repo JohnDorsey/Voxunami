@@ -239,6 +239,52 @@ fn a_low_orbit_round_a_planet_that_goes_round_is_a_rail_inside_what_the_planet_c
     assert_eq!(world.carrier_of(ship), None);
 }
 
+/// A ship that a planet carries is not held back by it, and is left alone for a second of play, not a second of the elapsed time that the rate runs, before it goes on a rail.
+#[test]
+fn a_ship_that_is_left_alone_goes_on_a_rail_after_a_second_of_play_at_any_rate() {
+    for rate in [1, 1_000] {
+        let (mut world, _) = space();
+        let rail = orbit_about(Centre::Point([0.0; 3]), 1.0e6, 1.0e5);
+        let planet = planet_on(&mut world, 100, MASS, Some(rail));
+        world.apply_rails(TICKS);
+        let at = voxels_from(&world, planet, [4_000.0, 0.0, 0.0]);
+        let carried_speed = world.data().grids().get(planet).unwrap().linear_velocity;
+        let ship = world
+            .create_grid(LevelIndex::MAIN, GridPose::new(at, Orientation::IDENTITY))
+            .unwrap();
+        let speed = libm::sqrt(PULL * MASS / 4_000.0);
+        world
+            .set_grid_velocity(
+                ship,
+                [carried_speed[0], carried_speed[1], carried_speed[2] + speed],
+                [0.0; 3],
+            )
+            .unwrap();
+        world.set_time_rate(rate);
+        let mut ticks = 0;
+        while rail_of(&world, ship).is_none() {
+            world.begin_tick();
+            world.apply_rails(TICKS);
+            world.update_coasting(TICKS);
+            world.apply_rails(TICKS);
+            ticks += 1;
+            assert!(ticks < 200, "rate {rate}: it never settled");
+            // (A ship that has only just come into the world holds it for the one tick before it is known to be carried.)
+            if ticks > 1 {
+                assert_eq!(
+                    world.time_rate_in_force(),
+                    rate,
+                    "a carried ship holds nothing"
+                );
+            }
+        }
+        assert!(
+            (18..=24).contains(&ticks),
+            "rate {rate}: settled after {ticks} ticks"
+        );
+    }
+}
+
 #[test]
 fn a_prediction_ends_where_the_path_comes_down_into_the_air() {
     let (mut world, planet) = space();

@@ -37,6 +37,7 @@ script_host = { path = "engine/script_host" }
 secret_derivation = { path = "engine/secret_derivation" }
 server = { path = "engine/server" }
 terrain = { path = "engine/terrain" }
+time_command = { path = "engine/time_command" }
 transport = { path = "engine/transport" }
 ui = { path = "engine/ui" }
 voxel_grid = { path = "engine/voxel_grid" }

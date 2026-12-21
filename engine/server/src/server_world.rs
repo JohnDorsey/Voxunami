@@ -311,6 +311,15 @@ pub struct ServerWorld {
     /// What jumps of the date did to entities that nobody has asked about yet, and how many jumps there have been (see [`date_jump`]).
     jumped: BTreeMap<EntityId, DateJump>,
     date_jumps: u64,
+    /// The rate of time that was asked for, the rate of the tick that is going on (the first, or 1 while something holds it back), and what holds it (see [`time_rate`]).
+    requested_rate: u64,
+    rate_in_force: u64,
+    warp_holder: Option<WarpHolder>,
+    /// Whether what holds a rate back is left unasked, and the most a rate may be.
+    holds_ignored: bool,
+    max_time_rate: u64,
+    /// The planets whose carrying has been turned in this tick (what they carry is not turned twice in a tick).
+    turned_this_tick: BTreeSet<GridId>,
     /// The tick of the clock at which each free ship that could coast began to be left alone (see [`coasting`]).
     quiet_since: BTreeMap<GridId, u64>,
     /// The ships that are alone, ride a rail, and have another ship in the way of them as of the last `update_coasting` (see [`ServerWorld::has_a_stranger_near_on_its_rail`]).
@@ -405,6 +414,12 @@ impl ServerWorld {
             carried_entities: BTreeMap::new(),
             jumped: BTreeMap::new(),
             date_jumps: 0,
+            requested_rate: 1,
+            rate_in_force: 1,
+            warp_holder: None,
+            holds_ignored: false,
+            max_time_rate: 1_000_000_000,
+            turned_this_tick: BTreeSet::new(),
             quiet_since: BTreeMap::new(),
             railed_with_a_stranger_near: BTreeSet::new(),
             rails_placed_at_the_start: None,
@@ -1830,7 +1845,12 @@ impl ServerWorld {
     fn rails_are_at(&self) -> RailStamp {
         let (elapsed, sky_date) = self.times_for_rails();
         if self.rails_placed_at_the_start.is_some() {
-            (elapsed.saturating_sub(1), sky_date.saturating_sub(1))
+            // (Where the last tick left them: the times went on by the rate of this tick, which is 1 at the pace of play.)
+            let went = self.rate_in_force;
+            (
+                elapsed.saturating_sub(went),
+                sky_date.saturating_sub_unsigned(went),
+            )
         } else {
             (elapsed, sky_date)
         }
@@ -2095,6 +2115,19 @@ impl ServerWorld {
             Some(from.displacement_to(to))
                 .filter(|displacement| *displacement != Displacement::NONE)
         };
+        // The planets that turn what they carry beyond the pace of play (at a rate other than 1), and how.
+        let mut turning: BTreeMap<GridId, date_jump::Went> = BTreeMap::new();
+        for carrier in carriage
+            .carriers
+            .iter()
+            .filter(|carrier| placed(carrier.id))
+        {
+            if let Some(went) = self.went_with(carrier)
+                && went.turn != Orientation::IDENTITY
+            {
+                turning.insert(carrier.id, went);
+            }
+        }
         let entities: Vec<(EntityId, GridId)> = self
             .data
             .entities()
@@ -2112,6 +2145,13 @@ impl ServerWorld {
             .filter(|(_, planet)| placed(*planet))
             .collect();
         for (entity, planet) in entities {
+            if let Some(went) = turning.get(&planet) {
+                // (The displacement is told with `carried_by_rails`; the turn goes with the jump the bodies are told of.)
+                if let Some(displacement) = self.turn_entity_with(entity, went, false) {
+                    self.carried_entities.insert(entity, displacement);
+                }
+                continue;
+            }
             let Some(displacement) = displacement_of(self, planet) else {
                 continue;
             };
@@ -2126,6 +2166,10 @@ impl ServerWorld {
             }
         }
         for (ship, planet) in carriage.ships.iter().copied().filter(|(_, p)| placed(*p)) {
+            if let Some(went) = turning.get(&planet) {
+                self.turn_ship_with(ship, went);
+                continue;
+            }
             let Some(displacement) = displacement_of(self, planet) else {
                 continue;
             };
@@ -2730,8 +2774,10 @@ pub use contact_room::ContactRoom;
 
 mod coasting;
 mod date_jump;
+mod time_rate;
 pub use coasting::{FlightState, NotCoasting, PredictedRail, Prediction, PredictionEnd, RailGroup};
 pub use date_jump::DateJump;
+pub use time_rate::WarpHolder;
 
 #[cfg(test)]
 pub(crate) mod tests;

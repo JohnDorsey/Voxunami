@@ -16,6 +16,9 @@ use world_storage::test_support::{ALL_PLUGINS, Game, brick, id};
 const TICKS: u64 = 1_000;
 const JOINS_AT: u64 = 300;
 const RAIL_SET_AT: u64 = 500;
+const RATE_SET_AT: u64 = 250;
+const RATE_ENDS_AT: u64 = 350;
+const A_MILLION: u64 = 1_000_000;
 const CLOCK_JUMPS_AT: u64 = 700;
 const DATE_SET_BACK_AT: u64 = 800;
 const MOON_LEAVES_ITS_RAIL_AT: u64 = 900;
@@ -86,12 +89,16 @@ fn script() -> ScriptedLogic {
     ScriptedLogic::new().on_tick(|tick, world| match tick.get() {
         3 => {
             world.set_placing_every_level(true);
+            // (The players are out in the level, which holds a rate back; this is about what the clients are told.)
+            world.set_ignoring_what_holds_the_rate(true);
             make_body(world, planet_rail(2.0e6));
             make_body(world, moon_rail());
         }
         RAIL_SET_AT => world
             .set_grid_rail(planet(), Some(planet_rail(3.0e6)))
             .unwrap(),
+        RATE_SET_AT => world.set_time_rate(A_MILLION),
+        RATE_ENDS_AT => world.set_time_rate(1),
         CLOCK_JUMPS_AT => jump_the_date(world, 123_456),
         DATE_SET_BACK_AT => world.set_date(-5_000_000),
         MOON_LEAVES_ITS_RAIL_AT => world.set_grid_rail(moon(), None).unwrap(),
@@ -163,6 +170,12 @@ fn clients_told_the_rails_hold_every_tick_the_places_clients_sent_every_place_ho
     // The date is the same on both, it jumped, and it was set to before the world began.
     assert!(told.clocks.iter().any(|date| *date < -4_000_000));
     assert_eq!(sent.clocks, told.clocks);
+    // In the time warp it goes a million ticks a tick (and nothing was said of the date, only of the rate: the clients counted).
+    let by = |clocks: &[i64], tick: usize| clocks[tick] - clocks[tick - 1];
+    assert_eq!(by(&told.clocks, 200), 1);
+    assert_eq!(by(&told.clocks, 260), A_MILLION.cast_signed());
+    assert_eq!(by(&told.clocks, 310), A_MILLION.cast_signed());
+    assert_eq!(by(&told.clocks, 360), 1);
     assert!(
         told.clocks
             .windows(2)

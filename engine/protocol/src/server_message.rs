@@ -44,6 +44,7 @@ const KIND_MATERIALS_MET: u8 = 20;
 const KIND_CHAT: u8 = 21;
 const KIND_GRID_RAILS: u8 = 22;
 const KIND_SKY_DATE_SET: u8 = 23;
+const KIND_TIME_RATE_SET: u8 = 24;
 
 /// The most slots a planet's set of materials may have: a message with more is malformed.
 pub const MAXIMUM_MATERIAL_SLOTS: usize = 256;
@@ -268,6 +269,10 @@ pub enum ServerMessage {
     /// The sky date at the end of this tick (as `Welcome::sky_date`): sent as the first message of a tick whenever it is not the date of the last tick plus one (a date that
     /// was set, or a time warp). The client sets its date to it at `TickCompleted` in place of adding one. (Protocol version 23.)
     SkyDateSet { sky_date: i64 },
+    /// How many ticks of the sky date a tick brings from now on (a time warp; 1 is the pace of play, 0 a stopped sky): the first message of the tick in which it changes, and
+    /// to a client that joins while it is not 1, right after the welcome. The client adds it at `TickCompleted` in place of one, unless `SkyDateSet` says the date. (Protocol
+    /// version 24.)
+    TimeRateSet { rate: u64 },
     /// The package the client holds is replaced by this one, from this tick on, and the registries have the entries appended that are listed (registries in order of
     /// their kinds, none empty, no entry twice). The first message of a tick, so that what follows it in the tick is read with the new tables. A server swaps its own
     /// content at the start of the same tick (`docs/specs/package-replacement-spec.md`). (Protocol version 12.)
@@ -497,6 +502,10 @@ impl ServerMessage {
             Self::SkyDateSet { sky_date } => {
                 writer.write_u8(KIND_SKY_DATE_SET);
                 writer.write_u64(sky_date.cast_unsigned());
+            }
+            Self::TimeRateSet { rate } => {
+                writer.write_u8(KIND_TIME_RATE_SET);
+                writer.write_u64(*rate);
             }
             Self::GridsDespawned(ids) => {
                 writer.write_u8(KIND_GRIDS_DESPAWNED);
@@ -804,6 +813,9 @@ impl ServerMessage {
             }
             KIND_SKY_DATE_SET => Self::SkyDateSet {
                 sky_date: reader.read_u64()?.cast_signed(),
+            },
+            KIND_TIME_RATE_SET => Self::TimeRateSet {
+                rate: reader.read_u64()?,
             },
             KIND_GRIDS_DESPAWNED => {
                 let count = reader.read_count(1)?;
@@ -1270,6 +1282,11 @@ mod tests {
             ServerMessage::GridRails(Vec::new()),
             ServerMessage::SkyDateSet { sky_date: i64::MIN },
             ServerMessage::SkyDateSet { sky_date: i64::MAX },
+            ServerMessage::TimeRateSet { rate: 0 },
+            ServerMessage::TimeRateSet {
+                rate: 1_000_000_000,
+            },
+            ServerMessage::TimeRateSet { rate: u64::MAX },
             ServerMessage::PackageReplaced {
                 appended: vec![
                     RegistryAdditions {
@@ -1974,6 +1991,15 @@ mod tests {
             }
             .encode(),
             clock
+        );
+        let mut rate = vec![24];
+        rate.extend(1_000_000_000u64.to_le_bytes());
+        assert_eq!(
+            ServerMessage::TimeRateSet {
+                rate: 1_000_000_000
+            }
+            .encode(),
+            rate
         );
     }
 

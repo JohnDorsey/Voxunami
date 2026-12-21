@@ -4397,6 +4397,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "time_command"
+version = "0.0.0"
+dependencies = [
+ "namespaced_id",
+ "plugin_host",
+ "server",
+ "world_storage",
+]
+
+[[package]]
 name = "tiny-skia"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4711,6 +4721,7 @@ dependencies = [
  "serde_json",
  "server",
  "terrain",
+ "time_command",
  "transport",
  "ui",
  "voxel_grid",

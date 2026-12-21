@@ -549,6 +549,7 @@ impl<G: GameDefinition> Viewer<G> {
                     ViewMode::Map => status.push("map".to_owned()),
                     ViewMode::Fly => status.push("camera detached".to_owned()),
                 }
+                status.extend(self.session.time_line());
                 status.extend(self.session.hud_lines());
             }
             Mode::Replaying => status.push(format!(

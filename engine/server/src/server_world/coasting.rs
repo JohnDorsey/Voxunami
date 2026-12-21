@@ -1084,6 +1084,8 @@ impl ServerWorld {
     /// as it is, to go on as the bodies have it.
     fn answer_a_change_of_mass(&mut self, grid: GridId, ticks_per_second: u32) {
         let now = self.data.elapsed_time();
+        // (The ticks of the elapsed time that this tick brought: one at the pace of play.)
+        let went = self.rate_in_force;
         let Some(ship) = self.data.grids().get(grid) else {
             return;
         };
@@ -1103,7 +1105,10 @@ impl ServerWorld {
         }
         let answers_now = orbit.eccentricity() < NEARLY_A_CIRCLE || {
             let passed = orbit.apsides_passed(
-                RailTime::of_half_ticks((2 * now).saturating_sub(1), ticks_per_second),
+                RailTime::of_half_ticks(
+                    (2 * now).saturating_sub(2 * went).saturating_add(1),
+                    ticks_per_second,
+                ),
                 RailTime::of_half_ticks(2 * now + 1, ticks_per_second),
             );
             if orbit.is_a_hyperbola() {
@@ -1155,6 +1160,7 @@ impl ServerWorld {
     /// The orbit is made from the state of a ship (the costly part) only when its second is up: see the notes at the top of this module.
     pub(crate) fn update_coasting(&mut self, ticks_per_second: u32) {
         let now = self.data.elapsed_time();
+        let play = self.data.clock();
         let time = RailTime::of_tick(now, ticks_per_second);
         self.kick_rails_by_forces(time, ticks_per_second);
         let wait = QUIET_SECONDS * u64::from(ticks_per_second);
@@ -1204,8 +1210,9 @@ impl ServerWorld {
                 Some(false) => {}
                 None => match self.may_be_put_on_a_rail(Some(&known), id) {
                     Ok(()) => {
-                        let since = *self.quiet_since.entry(id).or_insert(now);
-                        if now.saturating_sub(since) >= wait {
+                        // (A second of play, and not of the elapsed time: a ship settles in the same time at any rate.)
+                        let since = *self.quiet_since.entry(id).or_insert(play);
+                        if play.saturating_sub(since) >= wait {
                             // The second is up: only now is the orbit made from the state, to see whether it is one the ship may have. If it is not, the second begins again.
                             self.quiet_since.remove(&id);
                             if let Ok(rail) = self.coasting_rail_with(Some(&known), id, time) {

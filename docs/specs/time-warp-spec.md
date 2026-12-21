@@ -87,7 +87,7 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 1. **Split the clocks with no change in behaviour** — **built** (section 8). Play time stays the clock; elapsed time and sky date beside it, equal at rate 1; every rail, sun and client reader moves over. A test that a ban does not expire when the date jumps.
 2. **The turning carry** — **built** (section 9): what is near a planet is turned with it by a jump of the date.
 3. **The atmosphere** — **built** (section 10): its height on a body; rails above it however low; entry into the air computed.
-4. **Rate and date**: messages (protocol 24), saving, the welcome, `/time`, settle and hold, the sky at high rates. The end-to-end test: a landed player and a jump of a year, the player's place against the ground the same bits before and after.
+4. **Rate and date** — **built, but for the drawing of the sky at high rates** (section 11): messages (protocol 24), the welcome, `/time`, settle and hold. The end-to-end test: a landed player and a jump of a year, the player's place against the ground the same bits before and after.
 5. **Encounters** (section 4).
 6. **Historical dates** (section 5), then the comparison of section 2 run again as its test. **Until then a date is a number, not a promise, and the game must not say otherwise.**
 7. Later, if wanted: the server setting that holds everyone at 1 while anyone is in an atmosphere.
@@ -125,4 +125,21 @@ No question is open with the owner. To be measured before it is promised: that t
   physics'. Now, after a quiet second above the air, it rides a rail until it comes down into the air. Three tests that watch the physics with something falling from high up give their planet air for it.
 - **A prediction** of a path ends where it comes into the air (`PredictionEnd::ComesDown`).
 - **Not built**: anything in the air itself (no drag, no heat); the player is not told where the air begins.
+
+## 11. Phase 4 as built (2026-12-21)
+
+- **The rate** (`server_world/time_rate.rs`): a tick of play brings `rate` ticks of the elapsed time and the sky date (`WorldData::advance_at_rate`), and one of play time. It is a whole number from 0 to what the server allows
+  (`ServerConfig::max_time_rate`, a billion by default); 0 stops the sky. **Not saved** (a world starts at 1), told to a client that joins.
+- **What a planet carries is turned by what the physics does not**: the physics goes on seeing the planet turn at the pace of play, and the world turns what is carried by the rest (`rate - 1` ticks of the planet's spin, nothing at
+  a rate of 1, so that ordinary play runs the same arithmetic as before; it is turned once in a tick however often the rails are put). Players' bodies are told of the turn as of a jump of the date. A test compares what stands on, hangs over and falls
+  toward a planet after a hundred ticks at 1, 100 and 1,000: the same places against the ground.
+- **What holds a rate back**: a free ship, or a player out in a level, that nothing carries and no rail has, in a level with a planet on a rail: the rate is 1 while one exists, and everyone is told who (the first of them). A ship left alone
+  for a second **of play** goes on a rail and holds no more. A ship that has just come into the world holds it for the one tick before it is known to be carried. Held ships (held, frozen) hold nothing.
+- **The wire (protocol 24)**: `TimeRateSet { rate }`, the first message of the tick in which the rate changes, and to a joiner right after the welcome when it is not 1; the client adds the rate to the sky date at the end of each tick. A date that
+  is set is still told (`SkyDateSet`). (I did not change `Welcome`: a joiner is told the rate by the message, which kept the change small.)
+- **`/time`**: `/time` shows the date (counted from the day the world began, **with no calendar**: that is phase 6) and the rate; `/time rate N`, `/time set AMOUNT [UNIT]` and `/time skip AMOUNT [UNIT]` are for ops (`engine:time.rate` and the like).
+  The reply to a rate above 1 says that encounters are not computed (section 4). Everyone is told in chat who set what. The screen shows `time xN | date` while the rate is not 1.
+- **Not built**: **the drawing of the sky at a rate**: the sun and the planets are drawn at the date of the last tick, so at a high rate they jump each tick (the spec accepts a smeared sky; the smoothing it asks for, over every body drawn, is not there, and
+  I could not look at a window); **encounters** (phase 5); **the felt weight aboard a ship on a rail while a rate goes on** is what it was
+  in the tick before the rate began (a ship that thrusts during it is not felt: it holds the rate anyway).
 

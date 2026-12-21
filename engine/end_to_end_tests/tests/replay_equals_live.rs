@@ -245,7 +245,9 @@ fn the_scenario_exercises_every_kind_of_message() {
             | ServerMessage::GridsChanged(_)
             | ServerMessage::GridsDespawned(_)
             | ServerMessage::GridRails(_) => panic!("this scenario has no ships"),
-            ServerMessage::SkyDateSet { .. } => panic!("this scenario sets no clock"),
+            ServerMessage::SkyDateSet { .. } | ServerMessage::TimeRateSet { .. } => {
+                panic!("this scenario sets no clock")
+            }
             ServerMessage::PackageReplaced { .. } => panic!("this scenario replaces no package"),
             ServerMessage::Packs { .. } | ServerMessage::PackChunk { .. } => {
                 panic!("this scenario has no packs")
@@ -360,6 +362,7 @@ fn the_standard_session_makes_the_same_recording_on_every_platform() {
     );
 }
 
+// Time warp (2026-12-21; protocol 24): the checksum changed once, for the protocol version in the welcome; the length did not, and setting the version back to 23 gave the old checksum.
 const PINNED_RECORDING_LENGTH: usize = 84_932;
 // Phase 27c: the checksum changed once, for the protocol version in the welcome (3, was 2); the length did not, and
 // setting the version back to 2 gave the old checksum.
@@ -407,7 +410,7 @@ const PINNED_RECORDING_LENGTH: usize = 84_932;
 // The graphics branch merged into `main` (2026-12-08; protocol 21): the checksum is measured.
 // Looks by name (2026-12-08; protocol 22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
 // Rails told once (2026-12-15; protocol 23): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
-const PINNED_RECORDING_CHECKSUM: u32 = 2_318_971_288;
+const PINNED_RECORDING_CHECKSUM: u32 = 1_079_269_399;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

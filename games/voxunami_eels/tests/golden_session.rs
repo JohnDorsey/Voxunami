@@ -264,8 +264,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // 2026-12-11: the stream's hash (not its length, nor the saved world) moved from 1_781_355_069_077_658_226 by the description of `engine:squish_depth` (at most 900, was 500), which every game's package carries. Control, run: with the old text and depth put back, the old pins passed.
 // 2026-12-11 (squishy blocks, phase 5): the declarations of `engine:squish_slow_return`, `squish_firming` and `squish_crumple` make the package 440 bytes longer in every game and move the stream's hash; the saved world's hash did not move. Control, run: with the three taken out, the old pins passed.
 // Rails told once (2026-12-15; protocol 23): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
+// Time warp (2026-12-21; protocol 24): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 23, the old pins passed.
 const PINNED: (u64, usize, u64) = (
-    16_788_818_047_423_506_711,
+    12_473_079_097_756_922_083,
     90_878,
     9_505_268_344_403_703_823,
 );

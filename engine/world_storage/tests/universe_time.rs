@@ -229,3 +229,25 @@ fn a_rail_is_followed_back_before_the_world_began() {
         "a whole year apart: {apart:?}"
     );
 }
+
+#[test]
+fn a_sky_date_is_said_from_the_day_the_world_began_and_claims_no_calendar() {
+    use world_storage::describe_sky_date;
+    assert_eq!(describe_sky_date(0, 20), "the day the world began");
+    assert_eq!(
+        describe_sky_date(20, 20),
+        "1.0 seconds after the day the world began"
+    );
+    assert_eq!(
+        describe_sky_date(-20 * 3_600 * 5, 20),
+        "5.0 hours before the day the world began"
+    );
+    assert_eq!(
+        describe_sky_date(631_152_000 * 3, 20),
+        "3.0 years after the day the world began"
+    );
+    assert_eq!(
+        describe_sky_date(20 * 86_400 * 10, 20),
+        "10.0 days after the day the world began"
+    );
+}

@@ -44,6 +44,7 @@ pub use server_world::{
     AccessError, Audience, ChannelChange, ContactRoom, DateJump, DetachError, FlightState,
     GridForce, GridTorque, MOST_BRICKS_MADE_TOGETHER, NotCoasting, PredictedRail, Prediction,
     PredictionEnd, RailGroup, RailWork, ServerWorld, ShipStorageError, SplitError, SplitPart,
+    WarpHolder,
 };
 pub use ship_settings::{LogoutPolicy, ShipSettings, ShipSettingsError};
 pub use structure_change::{StructureChange, VoxelsCarried};
