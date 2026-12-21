@@ -2345,6 +2345,13 @@ impl ServerWorld {
         self.gravity_at_without(level, position, &self.what_it_goes_round(planet))
     }
 
+    /// The planet that the rail of a ship goes round, or the rail of its group (held by the first ship of it alone: see [`ServerWorld::rail_group_of`]): what the ship falls
+    /// round, wherever it is. `None` for a ship on no rail, or on one that goes round a point.
+    pub fn planet_its_rail_goes_round(&self, ship: GridId) -> Option<GridId> {
+        let holder = self.rail_group_of(ship).map_or(ship, |group| group.anchor);
+        self.what_it_goes_round(holder).first().copied()
+    }
+
     /// Removes a ship for good, as when it is destroyed, and returns it. Clients that watch it are told it is gone. What was aboard it
     /// (every entity whose frame it was, those of players who are away too) is put in the level the ship was in, where it was in the
     /// world and turned as it was, so it does not lose its place with the ship.

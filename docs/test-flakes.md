@@ -165,6 +165,9 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
   `cargo test --workspace --no-fail-fast` on **Windows**: `adapter 3: 1 pixels differ, such as [(157, 68)]` (`screen.rs:386`), **the same pixel as occurrences 3 to 7, on adapter 3 as occurrence 8 was** (occurrences 1 to 7 were adapter 1 or unrecorded). **Reruns: 1 alone and
   1 as the whole binary (5 tests), 0 failures in 2.** The same gate's first run (without `--no-fail-fast`) also had one unrelated GPU timeout in `renderer/tests/gpu_rendering.rs`
   (`the_pictures_of_coarse_nodes_are_the_same_to_the_pixel_...`, "the picture never settled", in a 1013 s binary with many tests over 60 s): it passed alone in 4 s and in the next whole run; not entered separately, noted here as load.
+- **Another failure of the same test, 2026-12-20**, `python tools/test_gate.py` on **Windows** with a walker fix in the tree (`server`, `voxunami_cave/src/movement.rs`: nothing that draws a form): not a pixel but
+  `index out of bounds: the len is 2 but the index is 2` (`screen.rs:383`). **Reruns: 3 alone and 1 as the whole binary (5 tests), 0 failures in 4.** **Read:** `contexts()` opens the adapters anew at each call and
+  `GraphicsContext::all_physical_adapters` drops one that does not open, so the live pictures were of two and the loop over a later call was of three. **Believed**: an adapter failed to open once, under load; which and why is not known.
 - **Beliefs.** **Checked, for a sister test** (`an_edit_changes_the_picture_and_a_replay_draws_exactly_what_the_player_saw`, explained below): on the integrated AMD GPU the first frames of a fresh renderer sometimes leave
   pixels out, never on the NVIDIA card, and the pictures compared to the pixel are now taken once a frame repeats them (`settled`). **Believed**: the same family of cause for this test (a pixel left out in a
   first frame on one adapter); not checked for this test. **A new fact against "any pixel the first frame left out":** occurrences 3, 4, 5 and 6 are the same pixel, (157, 68), on the same adapter: a first
@@ -218,6 +221,15 @@ A test that waits must wait for a condition with a deadline, never for a fixed t
   **Reruns:** the test alone, 3 of 3 passed; the whole `gpu_rendering` binary passed (204 tests, 0 failed, 793.66 s). Two occurrences in the gates since the test was written, the same probe and the same number each time; **still believed, not checked** (the entry's *What would settle it* is not done).
 - **Beliefs.** **Believed, not checked for this test:** the family of the two shadow tests under *Explained and fixed* (the same adapter, DX12, the same probe `[16, 1, 12]` at pixel (52, 41), the same 20.783 as the failure of 2026-11-14): the integrated AMD GPU leaves pixels out in the first frames of a fresh renderer, and these tests take the picture once. Another test of the family, not another cause, as far as the signature says.
 - **What would settle it.** The same as for the family: take the probe once two frames agree, and count failures in a loop of runs on that adapter.
+
+### `games/voxunami_cave/tests/materials.rs`: `the_host_of_a_running_server_makes_a_discovered_material`
+
+- **The test.** It starts a server thread (`ServerThread`) on a new overworld world, joins it and asks it to discover a material.
+- **Occurrence 1: 2026-12-20**, `python tools/test_gate.py` on **Windows** (the same run as the `screen.rs` failure of that date): `NoWelcome` from `Session::connect` (`materials.rs:356`).
+- **Reruns.** 3 alone and 1 as the whole binary (12 tests), 0 failures in 4.
+- **Depends on (read).** `Session::connect_with_packs` gives the server 15 seconds to welcome (`engine/game_shell/src/session.rs`).
+- **Beliefs about the cause.** **Believed, not tested**: the server thread had not made the world and answered in 15 seconds beside the other programs of the gate. **Not checked**: how long it takes there.
+- **What would settle it.** Print how long the welcome took, over a few gate runs.
 
 ## Explained and fixed
 ### `games/voxunami_cave/tests/script_cave_data.rs`: `a_walker_who_is_falling_is_going_down` (fixed 2026-12-08)
