@@ -110,10 +110,6 @@ pub fn ticks_of(amount: &str, unit: Option<&str>, ticks_per_second: u32) -> Resu
     Ok(ticks.round() as i64)
 }
 
-/// Said where a rate above 1 is set (the spec's rule while encounters are not computed, `docs/specs/time-warp-spec.md` section 4): at a high rate a tick is long, and a ship on a
-/// rail that goes through the reach of a moon between two ticks is not pulled by it, though it would be at another rate.
-pub const ENCOUNTERS_ARE_NOT_COMPUTED: &str = " (not yet built: a ship that passes through the reach of a moon between two ticks is not pulled by it, and what happens to it depends on the rate)";
-
 fn describe(world: &ServerWorld) -> String {
     let ticks_per_second = world.ticks_per_second();
     let date = describe_sky_date(world.data().sky_date(), ticks_per_second);
@@ -152,12 +148,7 @@ fn set_the_rate(world: &mut ServerWorld, word: &str, who: &str) -> Result<String
         ),
     };
     world.say_to_everyone(&line);
-    let warning = if rate > 1 {
-        ENCOUNTERS_ARE_NOT_COMPUTED
-    } else {
-        ""
-    };
-    Ok(format!("the rate is {rate} from the next tick{warning}"))
+    Ok(format!("the rate is {rate} from the next tick"))
 }
 
 fn move_the_date(

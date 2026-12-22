@@ -33,7 +33,7 @@ fn equation_in_f64(eccentric: f64, ratio: f64, e: f64) -> (f64, f64) {
 
 /// The eccentric anomaly for a mean anomaly in the first half turn, to about 1e-15 of itself: all in `f64`, with `libm` for what is not an operation of the machine, so
 /// the same on every machine.
-fn first_guess(ratio: f64, mean: f64) -> f64 {
+pub(crate) fn first_guess(ratio: f64, mean: f64) -> f64 {
     let e = 1.0 - ratio;
     let mut guess = if e < 0.3 {
         mean + e * libm::sin(mean)
@@ -152,7 +152,7 @@ fn hyperbolic_equation_in_f64(anomaly: f64, size: f64) -> (f64, f64) {
 
 /// The anomaly of the hyperbola of this `size` (e - 1) at this mean anomaly above nothing, to about 1e-15 of itself, in `f64` (with `libm`, so the same on every machine): Newton's
 /// method kept inside a bracket (the function is increasing and convex), which bisection takes over from when a step leaves it.
-fn first_hyperbolic_guess(size: f64, mean: f64) -> f64 {
+pub(crate) fn first_hyperbolic_guess(size: f64, mean: f64) -> f64 {
     let mut low = 0.0_f64;
     let mut high = bound_above_the_hyperbolic_root(mean);
     let mut guess = high.min(mean / size);

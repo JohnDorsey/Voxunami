@@ -12,6 +12,7 @@
 //!   verbatim.
 //! - Terrain the generator can reproduce is not stored; only bricks that differ from it are.
 
+mod approach;
 pub mod container;
 pub mod engine_sections;
 mod exact_offset;

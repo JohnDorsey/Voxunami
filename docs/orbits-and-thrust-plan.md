@@ -619,7 +619,7 @@ About twice for every doubling. A tick at 800 ships went from 46 ms to 10.7 ms (
 
 
 **Not done.**
-- **Entering a sphere.** Only leaving is at the crossing instant. A ship on a rail that goes into the sphere of a planet it does not go round is taken off its rail by `near`, as before; finding when two Keplerian motions come within a distance has no closed form and needs the certainty of the doubling loop of E4, which is not built.
+- **Entering a sphere**: built since (2026-12-22), `specs/time-warp-spec.md` section 12.
 - **The client.** There is no message in the protocol for a prediction, for "continue prediction", or for the map to go to the end of the path (the owner's wish); the server has the functions (`predicted_path`, `continue_prediction`) and nothing calls them yet.
 - **The settings are not in the game definition**, only in `ServerConfig`: a game cannot set them yet.
 - **A ship's `predicted` and `changes` are reset by a fit** (a manoeuvre, a push, a change of the mass of the planet it goes round, a ship put on a rail): that is the owner's "after the last manoeuvre", but nothing yet tells the player's prediction to survive a mass change that is not theirs.

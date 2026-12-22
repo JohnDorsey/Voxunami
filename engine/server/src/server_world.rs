@@ -352,6 +352,12 @@ pub struct ServerWorld {
     exit_searches: u64,
     /// How many hand-overs ships have made.
     hand_overs: u64,
+    /// For each ship on a rail, the searches for the instant it comes into the sphere of a body (see [`coasting`]).
+    approaches: BTreeMap<GridId, coasting::Watches>,
+    /// How many looks those searches have taken (see [`ServerWorld::rail_work`]).
+    approach_looks: u64,
+    /// The most looks one ship's searches take in one placing of the rails.
+    most_looks_at_once: u32,
 }
 
 /// How much work the rails have cost since the world was made, for measuring and for tests of the savings (see [`ServerWorld::rail_work`]).
@@ -371,8 +377,10 @@ pub struct RailWork {
     pub rails_remembered: usize,
     /// Times the instant a ship leaves a sphere of influence was worked out (about 100 microseconds each): once for an orbit that can leave one, however long it goes on.
     pub exit_searches: u64,
-    /// Hand-overs from one sphere of influence to the next that ships have made.
+    /// Hand-overs from one sphere of influence to the next that ships have made, out of one or into one.
     pub hand_overs: u64,
+    /// Looks at where a ship and a body are, taken to find the instant a ship comes into a sphere (some microseconds each).
+    pub approach_looks: u64,
 }
 
 impl ServerWorld {
@@ -434,6 +442,9 @@ impl ServerWorld {
             exits: BTreeMap::new(),
             exit_searches: 0,
             hand_overs: 0,
+            approaches: BTreeMap::new(),
+            approach_looks: 0,
+            most_looks_at_once: coasting::MOST_LOOKS_AT_ONCE,
         }
     }
 
@@ -448,6 +459,7 @@ impl ServerWorld {
             rails_remembered: self.rail_memo.remembered(),
             exit_searches: self.exit_searches,
             hand_overs: self.hand_overs,
+            approach_looks: self.approach_looks,
         }
     }
 
@@ -692,6 +704,7 @@ impl ServerWorld {
             self.carried_ships.insert(renumbered, carrier);
         }
         self.exits.remove(&ship);
+        self.approaches.remove(&ship);
         self.rail_memo.keep_only(|grid| grid != ship);
         for woken in &mut self.woken {
             if *woken == ship {

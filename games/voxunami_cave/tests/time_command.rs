@@ -49,15 +49,7 @@ fn anyone_may_ask_the_time_and_only_an_op_may_set_it() {
     // The root may; a player the root makes an op may too.
     let set = say(&mut rig, &mut root, "/time rate 10");
     assert_eq!(set.len(), 1);
-    assert!(
-        set[0].starts_with("the rate is 10 from the next tick"),
-        "{set:?}"
-    );
-    // It is said where the rate is set that a ship may pass through the reach of a moon between two ticks and not be pulled by it.
-    assert!(
-        set[0].contains("passes through the reach of a moon"),
-        "{set:?}"
-    );
+    assert_eq!(set[0], "the rate is 10 from the next tick", "{set:?}");
     assert_eq!(rig.server.time_rate(), 10);
     let added = say(&mut rig, &mut root, "/perm group add op player_2");
     assert!(added[0].ends_with(" is now an op"), "{added:?}");

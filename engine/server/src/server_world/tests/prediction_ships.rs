@@ -38,9 +38,10 @@ fn settings(most: u32, fewest: u32) -> RailSettings {
 fn a_prediction_shows_the_rails_the_ship_goes_through_and_the_instant_it_leaves_each() {
     let (world, star, planet, moon, ship) = a_ship_through_two_spheres();
     let prediction = world.predicted_path(ship, NOW()).expect("on a rail");
-    // The default shows three rails (the one it is on and two ahead), and the path has three: it ends in an orbit that never leaves its sphere.
+    // The default shows three rails (the one it is on and two ahead), and the path has three: it ends in an orbit round the star that leaves nothing, and that may
+    // yet come back into the sphere of the planet, which it does not as far as that is searched.
     assert_eq!(prediction.rails.len(), 3);
-    assert_eq!(prediction.end, PredictionEnd::ForEver);
+    assert_eq!(prediction.end, PredictionEnd::NothingAsFarAsSearched);
     let [first, second, third] = &prediction.rails[..] else {
         panic!()
     };
@@ -101,11 +102,11 @@ fn how_many_rails_are_shown_follows_the_fewest_and_the_most() {
     let (mut world, _, _, _, ship) = a_ship_through_two_spheres();
     // (Changes ahead: the fewest rails less the one it is on, or what was asked for if that is more; and no more than the most.)
     for (most, fewest, rails, end) in [
-        (100, 3, 3, PredictionEnd::ForEver),
+        (100, 3, 3, PredictionEnd::NothingAsFarAsSearched),
         (100, 2, 2, PredictionEnd::AsFarAsShown),
         (100, 1, 1, PredictionEnd::AsFarAsShown),
         // More is wanted than the path has: all of it is shown.
-        (100, 9, 3, PredictionEnd::ForEver),
+        (100, 9, 3, PredictionEnd::NothingAsFarAsSearched),
         // The most is a limit on what the fewest wants too.
         (1, 3, 2, PredictionEnd::AsFarAsShown),
         (0, 3, 1, PredictionEnd::AsFarAsShown),
@@ -245,7 +246,7 @@ fn what_was_asked_for_is_counted_from_the_state_and_goes_on_being_asked_as_the_s
     assert_eq!(orbit_of(&world, ship).predicted, 3);
     let more = world.predicted_path(ship, NOW()).unwrap();
     assert_eq!(more.rails.len(), 3);
-    assert_eq!(more.end, PredictionEnd::ForEver);
+    assert_eq!(more.end, PredictionEnd::NothingAsFarAsSearched);
     // (The same rails, but for the number asked for that each carries.)
     let without_the_asking = |rails: &[PredictedRail]| -> Vec<PredictedRail> {
         rails

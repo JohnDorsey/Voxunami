@@ -71,7 +71,7 @@ form as the hand-over is, so that it does not depend on the rate, and from then 
 ## 4. Encounters at high rates
 
 A railed ship entering a moon's sphere is found only if a tick falls inside the visit. At 1x it always does; at a billion a ship passes through the Moon's sphere between two ticks and is not pulled. **The outcome would depend on the rate**, which "the same progress of nature" forbids.
-**[mine] Compute the instant of entry when the orbit is made** (deterministic root finding on the distance of two rails; harder than leaving a sphere, its own probe first). Slowing the warp near an encounter, as other games do, would let one ship slow everyone. Until it is built, encounters at high rates can be missed, and that must be said where the rate is set.
+**[mine] Compute the instant of entry when the orbit is made** (deterministic root finding on the distance of two rails; harder than leaving a sphere, its own probe first). Slowing the warp near an encounter, as other games do, would let one ship slow everyone. **Built** (phase 5, section 12).
 
 ## 5. Historical dates
 
@@ -88,13 +88,13 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 2. **The turning carry** — **built** (section 9): what is near a planet is turned with it by a jump of the date.
 3. **The atmosphere** — **built** (section 10): its height on a body; rails above it however low; entry into the air computed.
 4. **Rate and date** — **built, but for the drawing of the sky at high rates** (section 11): messages (protocol 24), the welcome, `/time`, settle and hold. The end-to-end test: a landed player and a jump of a year, the player's place against the ground the same bits before and after.
-5. **Encounters** (section 4).
+5. **Encounters** (section 4) — **built** (section 12).
 6. **Historical dates** (section 5), then the comparison of section 2 run again as its test. **Until then a date is a number, not a promise, and the game must not say otherwise.**
 7. Later, if wanted: the server setting that holds everyone at 1 while anyone is in an atmosphere.
 
 ## 7. Open
 
-No question is open with the owner. To be measured before it is promised: that the computed series reach a tenth of a degree from 3000 BC to 3000 AD, and what they cost (section 5); how entry into a moon's sphere is found (section 4).
+No question is open with the owner. To be measured before it is promised: that the computed series reach a tenth of a degree from 3000 BC to 3000 AD, and what they cost (section 5).
 
 ## 8. Phase 1 as built (2026-12-20)
 
@@ -138,8 +138,31 @@ No question is open with the owner. To be measured before it is promised: that t
 - **The wire (protocol 24)**: `TimeRateSet { rate }`, the first message of the tick in which the rate changes, and to a joiner right after the welcome when it is not 1; the client adds the rate to the sky date at the end of each tick. A date that
   is set is still told (`SkyDateSet`). (I did not change `Welcome`: a joiner is told the rate by the message, which kept the change small.)
 - **`/time`**: `/time` shows the date (counted from the day the world began, **with no calendar**: that is phase 6) and the rate; `/time rate N`, `/time set AMOUNT [UNIT]` and `/time skip AMOUNT [UNIT]` are for ops (`engine:time.rate` and the like).
-  The reply to a rate above 1 says that encounters are not computed (section 4). Everyone is told in chat who set what. The screen shows `time xN | date` while the rate is not 1.
+  Everyone is told in chat who set what. The screen shows `time xN | date` while the rate is not 1.
 - **Not built**: **the drawing of the sky at a rate**: the sun and the planets are drawn at the date of the last tick, so at a high rate they jump each tick (the spec accepts a smeared sky; the smoothing it asks for, over every body drawn, is not there, and
-  I could not look at a window); **encounters** (phase 5); **the felt weight aboard a ship on a rail while a rate goes on** is what it was
+  I could not look at a window); **the felt weight aboard a ship on a rail while a rate goes on** is what it was
   in the tick before the rate began (a ship that thrusts during it is not felt: it holds the rate anyway).
+
+## 12. Phase 5 as built (2026-12-22)
+
+- **The instant of entry** is searched for (`wide_kepler::Meeting`; `world_storage::rail::Approach`): the first instant on the grid of 2^-31 of a second at which the ship is within the sphere of a body that goes round what the ship
+  goes round. It steps on by no more than the two orbits allow the gap to close (**conservative advancement**: a bound on the pull gives how fast the gap can close, so a step cannot jump over a visit), works in `f64` far from
+  the sphere and in wide numbers near it, and ends by halving. The answer is a function of the two orbits, the distance and where the search began, so it does not depend on the tick rate, the time warp or how the search was cut into pieces.
+- **The hand-over down** (`Orbit::handed_down_between`, `server_world/coasting/encounters.rs`): at that instant the ship goes on a rail round the body, as one that leaves a sphere goes on round what the planet goes round.
+  It stays on rails, so it **holds no warp**. Where the body's air reaches past its sphere, to come to it is to come down (there is no rail round the body).
+- **This changes play at the pace of play too.** Before, a ship on a rail that went into a moon's sphere was taken off its rail and became the physics'; now it rides a rail round the moon.
+- **What it costs.** A look (where the two are, and how far the next may be) is 2 to 3 microseconds (release, measured on a century of an orbit that misses the Moon: 53,355 looks, 139 ms). The searches of all ships share
+  2,000 looks a placing of the rails (at least 16 a ship), about 5 ms; a ship that is farther behind keeps its rail and catches up at the next placing, and is handed over at the instant it crossed whenever that is found.
+  At a rate of a billion one ship passing round the Earth and Moon needs about 850 looks a tick (calculated from the same measurement), so two or three such ships are followed and more fall behind.
+- **Behind means late, not wrong**: the instant is the same, but the ship is on its old orbit until it is found, and a ship coming into air is put there late. No message says that a ship is behind.
+- **Many visits make an orbit wide, and a wide hand-over is slow (open, the owner's call).** Each hand-over adds 32 bits to an orbit, up to `RailSettings::widest_rail_bits` (65,536). Before this phase a ship handed over only a few times, up the tree; now one
+  that meets a moon again and again, as a high rate lets it, does so without end. Measured (release, 2026-12-22), one hand-over: 0.3 ms at 192 bits, 1.9 ms at 2,048 (30 visits), 19 ms at 8,192 (126 visits), 177 ms at
+  32,768 (510 visits); working out when it leaves: 0.1, 0.7, 6 and 103 ms. Placing the ship (0.03 to 0.05 ms) and searching for an entry do not grow. A lower cap would bound the cost; what it gives up is exactness of very
+  long chains, not sameness from run to run (the rounding is the same every time).
+- **A date set back** starts the searches again from then (`WorldData::sky_set_back_at`, saved): before it the bodies were not where their rails now say, and nothing is come to in the past. A body that changes (its mass, its path)
+  is searched for from where the ship has been looked at to, never earlier. **One case this does not cover**: the searches are not saved, so after a restart they begin at the start of the ship's orbit; a moon whose mass was changed
+  between then and the restart would be searched over that time with its new sphere. The same is what a restart costs: each ship's search catches up at the budget's rate, which for an orbit of minutes that is months old is some seconds.
+- **A predicted path** shows entries. It follows an orbit for 8 of the longest periods at most (and 40,000 looks), and says `PredictionEnd::NothingAsFarAsSearched` where a body may yet be come to past that.
+- **Not built**: a free ship inside a moon's sphere where the planet pulls more is still not put on a rail (it is there as `planet_that_pulls_most` picks it, then refused for the moon), so it holds the warp until it drifts in or out
+  (as before this phase). Entering is looked for only among the bodies that go round what the ship goes round (a moon of a moon is come to from its moon's sphere, not from the planet's).
 

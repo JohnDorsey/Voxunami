@@ -217,21 +217,35 @@ pub fn decode_clock(payload: &[u8]) -> Result<u64, DecodeError> {
     Ok(ticks)
 }
 
-/// The payload of `engine:universe_time`: how many ticks the elapsed time is ahead of play time, and the sky date ahead of the elapsed time.
-pub fn encode_universe_time(elapsed_ahead: i64, sky_ahead: i64) -> Vec<u8> {
+/// The payload of `engine:universe_time`: how many ticks the elapsed time is ahead of play time, the sky date ahead of the elapsed time, and, only if the sky has ever
+/// been set back, the elapsed time it was last set back at.
+pub fn encode_universe_time(elapsed_ahead: i64, sky_ahead: i64, sky_set_back_at: u64) -> Vec<u8> {
     let mut writer = ByteWriter::new();
     writer.write_signed_varint(elapsed_ahead);
     writer.write_signed_varint(sky_ahead);
+    if sky_set_back_at != 0 {
+        writer.write_varint(sky_set_back_at);
+    }
     writer.into_bytes()
 }
 
-/// `(elapsed_ahead, sky_ahead)`: see [`encode_universe_time`].
-pub fn decode_universe_time(payload: &[u8]) -> Result<(i64, i64), DecodeError> {
+/// `(elapsed_ahead, sky_ahead, sky_set_back_at)`: see [`encode_universe_time`].
+pub fn decode_universe_time(payload: &[u8]) -> Result<(i64, i64, u64), DecodeError> {
     let mut reader = ByteReader::new(payload);
     let elapsed_ahead = reader.read_signed_varint()?;
     let sky_ahead = reader.read_signed_varint()?;
+    let mut sky_set_back_at = 0;
+    if !reader.remaining().is_empty() {
+        sky_set_back_at = reader.read_varint()?;
+        // (Nothing is not written, so a nought here is not what a world writes.)
+        if sky_set_back_at == 0 {
+            return Err(DecodeError::Invalid(
+                "a sky that was never set back says nothing of when",
+            ));
+        }
+    }
     reader.finish()?;
-    Ok((elapsed_ahead, sky_ahead))
+    Ok((elapsed_ahead, sky_ahead, sky_set_back_at))
 }
 
 /// Whether a world's entities are worth a section: it has some, or has had some (the counter says so).

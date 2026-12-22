@@ -3430,3 +3430,11 @@ What it built is in section 11 of `specs/time-warp-spec.md`. The pieces, each te
 
 **Checked:** nineteen deliberate breakages of the new code, two of them found alive at first (a ship settling by the elapsed time instead of play time, and `skip` acting as `set`); a test for each was added and they died. The whole run (no graphics): 5,889 passed and 8 failed, all in the pinned streams of four programs, explained before the pins were moved: protocol 24 changes the welcome (**controls, run:** with the version back at 23 the old pins passed, for Eels, 2048 and the recording of the end-to-end tests), and in Cave `/time` makes the reply to an unknown command 28 bytes longer (control with the command taken out and the version at 23: the old pins). **Not checked:** Linux, graphics tests, a window, the drawing of the sky at a rate.
 
+## Time warp, phase 5: a ship comes into a moon's sphere at the instant it crosses (2026-12-22)
+
+What it built is in section 12 of `specs/time-warp-spec.md`. Order: a probe (`spikes/time_warp/encounter_probe.rs`: conservative advancement against dense sampling, 600 orbits and 40 grazes, none wrong), the search in `wide_kepler` (`tests/meets.rs`), `Approach` and the hand-over down in `world_storage`, then the server (`server_world/tests/encounter_ships.rs`).
+
+**Found on the way, each with a test:** a moon that was out of reach and then grew was searched from the start of the ship's orbit, and took the ship at an instant long past; a light moon whose air reaches past its sphere was entered by a hand-over and then left to the order of two tied instants to bring the ship down. **Found and not fixed:** a hand-over's cost grows with the number of visits (spec section 12, the owner's call).
+
+**Checked:** tests first for the search and the storage pieces; the server's tests were written with its code and run against ten deliberate breakages of it. Eight were caught at once or after four tests were added for those that survived; two are caught only by tests that never finish (both make a ship go to and fro between planet and moon). Clippy (stable and 1.100.0) and rustdoc clean. The whole run without graphics: 5,935 passed, 0 failed, 2 ignored. **Not checked:** Linux, graphics tests, a window, the Cosmos level's Moon in the server (the search was measured with its figures in the library).
+

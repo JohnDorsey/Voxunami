@@ -44,10 +44,13 @@ use world_storage::rail::{Centre, Orbit, Rail, RailError, RailTime};
 use super::*;
 
 mod air;
+mod encounters;
 pub(super) mod neighbours;
 mod prediction;
 use air::state_of_an_orbit;
 pub(crate) use air::top_of_the_air;
+use encounters::{Ahead, Enterable, FEWEST_LOOKS_A_SHIP};
+pub(super) use encounters::{MOST_LOOKS_AT_ONCE, Watches};
 use neighbours::{Body, ShipsInTheWay, ground_in_the_way, is_in_the_way};
 pub use prediction::{PredictedRail, Prediction, PredictionEnd};
 
@@ -86,6 +89,10 @@ pub(super) enum RailEnd {
     LeavesTheSphere,
     /// The ship comes down into the air of the planet it goes round, and is on no rail.
     ComesDown,
+    /// The ship comes into the sphere of this body, which goes round what the ship goes round, and goes round it.
+    Enters(GridId),
+    /// The ship comes into the air of this body, which reaches past its sphere, and is on no rail.
+    ComesDownAt(GridId),
 }
 
 /// When and how a ship's rail ends: worked out once for an orbit, a sphere and the air, and kept until one of them changes.
@@ -114,6 +121,18 @@ pub(super) fn search_for_exit(
         None
     };
     (at, can_leave)
+}
+
+/// How a rail ends that comes to `body`, one of `bodies`.
+fn entry_into(bodies: &[Enterable], body: GridId) -> RailEnd {
+    if bodies
+        .iter()
+        .any(|known| known.id() == body && known.is_come_to_in_its_air())
+    {
+        RailEnd::ComesDownAt(body)
+    } else {
+        RailEnd::Enters(body)
+    }
 }
 
 /// The first of the ends of a rail round a planet whose sphere of influence reaches `sphere` (if it has one) and whose air reaches `air`, and whether the closed form of
@@ -853,10 +872,23 @@ impl ServerWorld {
             })
             .map(|(id, _)| id)
             .collect();
+        let bodies = if ships.is_empty() {
+            Vec::new()
+        } else {
+            self.bodies_that_can_be_entered()
+        };
+        let share = u32::try_from(ships.len().max(1))
+            .map_or(1, |ships| self.most_looks_at_once / ships)
+            .max(FEWEST_LOOKS_A_SHIP.min(self.most_looks_at_once));
         for ship in ships {
-            self.hand_over(ship, time);
+            self.hand_over(ship, time, &bodies, share);
         }
         let grids = self.data.grids();
+        self.approaches.retain(|id, _| {
+            grids
+                .get(*id)
+                .is_some_and(|ship| ship.rail.as_ref().is_some_and(is_a_coasting_rail))
+        });
         self.exits.retain(|id, _| {
             grids
                 .get(*id)
@@ -864,17 +896,29 @@ impl ServerWorld {
         });
     }
 
-    /// The hand-overs of one ship (see [`ServerWorld::hand_over_what_has_left_its_sphere`]), and its coming down.
-    fn hand_over(&mut self, grid: GridId, time: RailTime) {
+    /// The hand-overs of one ship (see [`ServerWorld::hand_over_what_has_left_its_sphere`]), out of spheres and into them, and its coming down.
+    fn hand_over(&mut self, grid: GridId, time: RailTime, bodies: &[Enterable], mut looks: u32) {
         for _ in 0..MOST_HAND_OVERS_AT_ONCE {
-            let Some((orbit, instant, end)) = self.due_end(grid, time) else {
+            let Some((orbit, instant, end)) = self.due_end(grid, time, bodies, &mut looks) else {
                 return;
             };
             if end == RailEnd::ComesDown {
                 self.come_down(grid, &orbit, instant);
                 return;
             }
-            match self.handed_over(grid, &orbit, instant) {
+            if let RailEnd::ComesDownAt(body) = end {
+                // (Down on the body: by the path it has round the body from there.)
+                match self.orbit_into(&orbit, body, instant) {
+                    Ok(around_it) => self.come_down(grid, &around_it, instant),
+                    Err(_) => self.come_down(grid, &orbit, instant),
+                }
+                return;
+            }
+            let made = match end {
+                RailEnd::Enters(body) => self.handed_down(grid, &orbit, body, instant),
+                _ => self.handed_over(grid, &orbit, instant),
+            };
+            match made {
                 Ok(()) => self.hand_overs += 1,
                 Err(_) => {
                     self.quiet_since.remove(&grid);
@@ -885,9 +929,16 @@ impl ServerWorld {
         }
     }
 
-    /// The orbit of a ship, and the instant and the way its rail ends, if that is at or before `time`. It is worked out when the orbit, the sphere or the air is not the
-    /// one it was worked out for, and not otherwise (see [`ExitPlan`]).
-    fn due_end(&mut self, grid: GridId, time: RailTime) -> Option<(Orbit, RailTime, RailEnd)> {
+    /// The orbit of a ship, and the instant and the way its rail ends, if that is at or before `time`: it leaves the sphere it is in or comes down into the air
+    /// (found in closed form: worked out when the orbit, the sphere or the air is not the one it was worked out for, and not otherwise, see [`ExitPlan`]), or
+    /// sooner than that it comes into the sphere of a body (searched for, see [`encounters`]). `None` also while that search has not got as far.
+    fn due_end(
+        &mut self,
+        grid: GridId,
+        time: RailTime,
+        bodies: &[Enterable],
+        looks: &mut u32,
+    ) -> Option<(Orbit, RailTime, RailEnd)> {
         let orbit = self.data.grids().get(grid)?.rail.as_ref()?.orbit.as_ref()?;
         let Centre::Grid(parent) = orbit.around else {
             return None;
@@ -922,7 +973,84 @@ impl ServerWorld {
             self.exits.insert(grid, plan);
             self.exit_searches += u64::from(searched);
         }
-        found
+        // An entry that comes first is looked for as far as the end of the rail, if that is here, and else as far as now.
+        let orbit = self.data.grids().get(grid)?.rail.as_ref()?.orbit.clone()?;
+        let level = self.data.grids().get(grid)?.level;
+        let until = found.as_ref().map_or(time, |(_, instant, _)| *instant);
+        let ahead = self.sky_ahead();
+        let mut watches = self
+            .approaches
+            .remove(&grid)
+            .filter(|watches| watches.are_for(&orbit, ahead))
+            .unwrap_or_else(|| Watches::new(orbit.clone(), ahead, self.search_from(&orbit, time)));
+        let before = *looks;
+        let ahead_of_it = watches.first_entry(
+            bodies,
+            parent,
+            level,
+            until,
+            self.rail_ticks_per_second,
+            looks,
+        );
+        self.approach_looks += u64::from(before - *looks);
+        self.approaches.insert(grid, watches);
+        match ahead_of_it {
+            Ahead::Enters(body, instant) => Some((orbit, instant, entry_into(bodies, body))),
+            Ahead::Nothing => found,
+            Ahead::NotKnownYet => None,
+        }
+    }
+
+    /// Puts a ship on the orbit round `body`, into whose sphere it has come at `instant`, that its state is on there. One that is in the body's air or on its way into it
+    /// is brought down by the rail that is made (see [`end_of_a_rail`]).
+    fn handed_down(
+        &mut self,
+        grid: GridId,
+        orbit: &Orbit,
+        body: GridId,
+        instant: RailTime,
+    ) -> Result<(), NotCoasting> {
+        let handed_down = self.orbit_into(orbit, body, instant)?;
+        let _ = self.set_grid_rail(
+            grid,
+            Some(Rail {
+                spin: None,
+                orbit: Some(handed_down),
+            }),
+        );
+        Ok(())
+    }
+
+    /// The orbit round `body` that a ship on `orbit` is on at `instant`, when it comes into the body's sphere. Nothing changes: the hand-over of a ship and a
+    /// prediction of its path both ask this.
+    pub(super) fn orbit_into(
+        &self,
+        orbit: &Orbit,
+        body: GridId,
+        instant: RailTime,
+    ) -> Result<Orbit, NotCoasting> {
+        let entered = self
+            .data
+            .grids()
+            .get(body)
+            .ok_or(NotCoasting::NoPlanetPulls)?;
+        let path = entered
+            .rail
+            .as_ref()
+            .and_then(|rail| rail.orbit.as_ref())
+            .ok_or(NotCoasting::NoPlanetPulls)?;
+        // (The body goes by the sky date and the ship by the elapsed time, as in [`ServerWorld::orbit_after`].)
+        let bodys_time = instant.moved_by_ticks(self.sky_ahead(), self.rail_ticks_per_second);
+        orbit
+            .handed_down_between(
+                body,
+                path,
+                bodys_time,
+                self.mass_parameter_of(entered),
+                instant,
+                self.rail_settings.widest_rail_bits,
+            )
+            .map_err(NotCoasting::NoOrbit)
     }
 
     /// Puts a ship on the orbit round what its planet goes round that its state is on at `instant`, if that orbit is one a rail may have.
@@ -970,11 +1098,7 @@ impl ServerWorld {
             .ok_or(NotCoasting::NoPlanetPulls)?;
         // (The planet goes by the sky date, and the ship, and so the instant it leaves at, by the elapsed time: the planet's time at that instant is as far from it as the
         // sky date is from the elapsed time.)
-        let sky_ahead = i128::from(self.data.sky_date()) - i128::from(self.data.elapsed_time());
-        let planets_time = instant.moved_by_ticks(
-            sky_ahead.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
-            self.rail_ticks_per_second,
-        );
+        let planets_time = instant.moved_by_ticks(self.sky_ahead(), self.rail_ticks_per_second);
         let handed_over = orbit
             .handed_over_between(
                 centre,
@@ -1010,7 +1134,14 @@ impl ServerWorld {
         // (No ship is in the way of a ship or a group that rides a rail: the contact ghost has what is near it, and a touch takes it off its rail. **Except for a ship that is alone
         // and frozen**: it has no body, so no frame of its own to be hit in, and a stranger would meet it as a fixed wall that goes round at the speed of its rail; it comes off its
         // rail for a ship that is near, as every ship did.)
-        let in_the_way = if members.len() == 1 && ship.frozen {
+        // (A ship whose search for an entry has not got as far as now may be in a sphere it is about to be handed to: it is not taken off its rail for that.)
+        let in_the_way = if self
+            .approaches
+            .get(&grid)
+            .is_some_and(|watches| watches.behind)
+        {
+            None
+        } else if members.len() == 1 && ship.frozen {
             self.near_group(known, &members, Some(parent), 1.0)
         } else {
             self.ground_near_group(known, &members, Some(parent), 1.0)

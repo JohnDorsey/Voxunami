@@ -4,6 +4,10 @@
 //! the planet, the instant it leaves the planet's sphere, the orbit round what the planet goes round that its state is on there, and so on. A prediction **walks** that function ahead without
 //! touching the world, with the same two functions the ship's hand-over uses, so that what is shown is the rails the ship will be on, to the bit.
 //!
+//! **A sphere the ship comes into** is on the path as one it leaves is, at the instant the hand-over finds (see [`super::encounters`]). That instant is searched for,
+//! and a path that goes round and round without one is followed only so far: [`SEARCHED_FOR_PERIODS`] of the longest of the periods of the ship and the bodies, or
+//! [`MOST_LOOKS_A_PREDICTION`] looks ([`PredictionEnd::NothingAsFarAsSearched`]).
+//!
 //! **How much is shown** (the owner's answers of 2026-11-03). The ship keeps [`Orbit::predicted`], the number of changes of sphere after the state that a player asked for, and
 //! [`Orbit::changes`], the number it has been through. The motion of the ship through the spheres does not advance what was asked for: if the last rail shown goes through a planet's sphere
 //! and the player waits until the ship has been through all those before it, the last rail shown is still that one. What is shown is that number of changes ahead, never more
@@ -13,13 +17,20 @@
 
 use super::*;
 
+/// How far ahead an entry into a sphere is searched for, in the longest of the periods of the ship and of the bodies it could come to.
+const SEARCHED_FOR_PERIODS: f64 = 8.0;
+
+/// The most looks a prediction takes for one of its rails.
+const MOST_LOOKS_A_PREDICTION: u32 = 40_000;
+
 /// A rail of a predicted path: the orbit, and the stretch of time the ship is on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PredictedRail {
     pub orbit: Orbit,
     /// The time the ship goes on it: the instant of the crossing that put it there (or, for the rail it is on now, the time it was put on it).
     pub from: RailTime,
-    /// The instant it leaves the sphere of what it goes round, or comes down into its air, on the grid of 2^-31 of a second, or `None` if it never does either.
+    /// The instant it leaves the sphere of what it goes round, comes down into its air or comes into the sphere of a body, on the grid of 2^-31 of a second, or `None`
+    /// if the path goes on this rail as far as it is followed.
     pub until: Option<RailTime>,
 }
 
@@ -30,8 +41,10 @@ pub enum PredictionEnd {
     ForEver,
     /// The last rail comes down into the air of what it goes round (at its `until`), and the path is on no rail from then.
     ComesDown,
-    /// The last rail leaves its sphere (at its `until`) and the path goes on, but no further than the changes asked for are shown.
+    /// The last rail leaves its sphere, or comes into one (at its `until`), and the path goes on, but no further than the changes asked for are shown.
     AsFarAsShown,
+    /// The last rail comes into no sphere and leaves none as far as it was searched; a body it may yet come to is there.
+    NothingAsFarAsSearched,
     /// The orbit the ship would be on after the last rail is not one a rail may have (it comes lower than the ground it goes round, or what it goes round pulls nothing): the ship comes
     /// off its rail there, and goes on as it was going.
     Lost(NotCoasting),
@@ -73,35 +86,99 @@ impl ServerWorld {
         let to_show = self.changes_to_show(&first) as usize;
         let mut rails = Vec::new();
         let mut orbit = first;
+        let bodies = self.bodies_that_can_be_entered();
         let end = loop {
-            let ends = match orbit.around {
+            let mut ends = match orbit.around {
                 Centre::Grid(parent) => self.data.grids().get(parent).and_then(|planet| {
                     let sphere = self.sphere_of_influence(parent);
                     end_of_a_rail(&orbit, sphere, top_of_the_air(planet), now).0
                 }),
                 Centre::Point(_) => None,
             };
+            // (An entry into a sphere before that.)
+            let mut may_yet_come_to_one = false;
+            if let Centre::Grid(parent) = orbit.around {
+                // (For the rail the ship is on, from where it has been looked at to: what is behind that is not come to.)
+                let from = self
+                    .approaches
+                    .get(&ship)
+                    .filter(|watches| watches.are_for(&orbit, self.sky_ahead()))
+                    .map_or_else(|| self.search_from(&orbit, now), Watches::looked_to);
+                let furthest = self.searched_to(&orbit, parent, &bodies, from);
+                let until = ends.map_or(furthest, |(instant, _)| instant);
+                let mut watches = Watches::new(orbit.clone(), self.sky_ahead(), from);
+                let mut looks = MOST_LOOKS_A_PREDICTION;
+                match watches.first_entry(
+                    &bodies,
+                    parent,
+                    body.level,
+                    until,
+                    self.rail_ticks_per_second,
+                    &mut looks,
+                ) {
+                    Ahead::Enters(entered, instant) => {
+                        ends = Some((instant, entry_into(&bodies, entered)));
+                    }
+                    Ahead::Nothing => may_yet_come_to_one = !watches.never_meet_any(),
+                    // (Not known as far as the end of the rail: the end is not known either.)
+                    Ahead::NotKnownYet => {
+                        ends = None;
+                        may_yet_come_to_one = true;
+                    }
+                }
+            }
             let until = ends.map(|(instant, _)| instant);
             rails.push(PredictedRail {
                 from: orbit.since.unwrap_or(now),
                 until,
                 orbit: orbit.clone(),
             });
-            let Some(instant) = until else {
-                break PredictionEnd::ForEver;
+            let Some((instant, end)) = ends else {
+                break if may_yet_come_to_one {
+                    PredictionEnd::NothingAsFarAsSearched
+                } else {
+                    PredictionEnd::ForEver
+                };
             };
-            if ends.is_some_and(|(_, end)| end == RailEnd::ComesDown) {
+            if matches!(end, RailEnd::ComesDown | RailEnd::ComesDownAt(_)) {
                 break PredictionEnd::ComesDown;
             }
             if rails.len() > to_show {
                 break PredictionEnd::AsFarAsShown;
             }
-            match self.orbit_after(&orbit, instant) {
+            let next = match end {
+                RailEnd::Enters(entered) => self.orbit_into(&orbit, entered, instant),
+                _ => self.orbit_after(&orbit, instant),
+            };
+            match next {
                 Ok(next) => orbit = next,
                 Err(error) => break PredictionEnd::Lost(error),
             }
         };
         Some(Prediction { rails, end })
+    }
+
+    /// How far ahead of `from` a prediction searches `orbit`, round `centre`, for an entry into a sphere.
+    fn searched_to(
+        &self,
+        orbit: &Orbit,
+        centre: GridId,
+        bodies: &[Enterable],
+        from: RailTime,
+    ) -> RailTime {
+        let own = if orbit.is_a_hyperbola() {
+            0.0
+        } else {
+            orbit.period().abs()
+        };
+        let longest = bodies
+            .iter()
+            .filter(|body| body.centre() == centre)
+            .map(|body| body.period())
+            .fold(own, f64::max);
+        let ticks = (longest * SEARCHED_FOR_PERIODS * f64::from(self.rail_ticks_per_second))
+            .min(1.0e18) as i64;
+        from.moved_by_ticks(ticks, self.rail_ticks_per_second)
     }
 
     /// The player's "continue prediction": one more change of sphere is shown for a ship, if there is one more on its path and the host's most is not reached. Returns how many changes are

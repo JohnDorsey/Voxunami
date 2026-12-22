@@ -15,6 +15,7 @@ use super::*;
 mod air;
 mod alone_groups;
 mod coasting_ships;
+mod encounter_ships;
 mod exit_ships;
 mod far_ships;
 mod group_ships;

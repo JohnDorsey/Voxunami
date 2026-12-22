@@ -26,6 +26,7 @@ use voxel_space::{GridId, Orientation};
 use wide_float::{Precision, WideFloat};
 use wide_kepler::{Elements, KeplerError, Place, PreparedElements, Time};
 
+pub use crate::approach::{Approach, Looked};
 pub use crate::hand_over::BITS_ADDED_BY_A_HAND_OVER;
 
 pub use crate::exact_offset::ExactOffset;

@@ -6,16 +6,27 @@
 //! spheres it has crossed since the one before. The state at the instant is the ship's from the planet (its orbit) and the planet's from what it goes round (its orbit), added, in wide numbers; the
 //! new orbit is [`Orbit::from_wide_state`] of that, so the path is continuous there to the width of the new elements.
 //!
+//! **And down into the sphere of a body that goes round what the ship goes round** ([`Orbit::handed_down_between`]), at the instant [`crate::rail::Approach`] finds: the
+//! same, with the body's state taken away where the other adds it.
+//!
 //! **The width.** Each hand-over adds [`BITS_ADDED_BY_A_HAND_OVER`] bits to the width of the orbit it makes, up to the widest rail a server allows (never below the 128 a rail has), because the
 //! new orbit is a map of the old one that magnifies what is not exact in it (a flyby loses 22 to 28 bits to the nearness of its periapsis: the plan's E4), and a path that goes through
 //! many spheres is held in as many more bits as the spheres that went before it. The path is a function of the first orbit and nothing else: the widths follow from the count of hand-overs.
 
 use wide_float::{Precision, WideFloat};
 
-use crate::rail::{Orbit, RailError, RailTime};
+use voxel_space::GridId;
+
+use crate::rail::{Centre, Orbit, RailError, RailTime};
 
 /// The bits a hand-over adds to the width of the elements: a little over the 22 to 28 that a close pass loses (E4 of the plan).
 pub const BITS_ADDED_BY_A_HAND_OVER: u32 = 32;
+
+/// Which way a sphere is crossed: out of it, to what its body goes round, or into it, to its body.
+enum Side {
+    Out { to: Centre },
+    In { to: Centre },
+}
 
 /// Bits over the width of the new elements that the two states are worked out in: the fit of an orbit from a state needs that many (`wide_kepler`'s fit works in them).
 const BITS_OF_THE_STATE_OVER_THE_ORBIT: u32 = 128;
@@ -72,30 +83,87 @@ impl Orbit {
         at: RailTime,
         widest_bits: u64,
     ) -> Result<Orbit, RailError> {
+        self.on_the_other_side(
+            Side::Out { to: centre.around },
+            centre,
+            centre_at,
+            mu,
+            at,
+            widest_bits,
+        )
+    }
+
+    /// The orbit round the body `into`, whose orbit is `body`, that a body on this orbit is on at `at`: the two go round the same thing, so the state of this one from
+    /// `into` is the difference of the two states. `body_at` is the time `into` goes by at the instant `at` of this body, and `mu` is its `G M`. The width, the start,
+    /// the count of changes and what is refused are as for [`Orbit::handed_over_to`]: this is the crossing of a sphere the other way.
+    pub fn handed_down_between(
+        &self,
+        into: GridId,
+        body: &Orbit,
+        body_at: RailTime,
+        mu: f64,
+        at: RailTime,
+        widest_bits: u64,
+    ) -> Result<Orbit, RailError> {
+        self.on_the_other_side(
+            Side::In {
+                to: Centre::Grid(into),
+            },
+            body,
+            body_at,
+            mu,
+            at,
+            widest_bits,
+        )
+    }
+
+    /// The orbit on the other side of the crossing of a sphere, the sphere being that of the body whose orbit is `of_the_sphere`.
+    fn on_the_other_side(
+        &self,
+        side: Side,
+        of_the_sphere: &Orbit,
+        its_time: RailTime,
+        mu: f64,
+        at: RailTime,
+        widest_bits: u64,
+    ) -> Result<Orbit, RailError> {
         let mu = WideFloat::from_f64(mu, Precision::MINIMUM)
             .ok()
             .filter(WideFloat::is_positive)
             .ok_or(RailError::Invalid(
                 "what a body goes round weighs something",
             ))?;
-        let wanted =
-            u64::from(BITS_ADDED_BY_A_HAND_OVER) + self.width().bits().max(centre.width().bits());
+        let wanted = u64::from(BITS_ADDED_BY_A_HAND_OVER)
+            + self.width().bits().max(of_the_sphere.width().bits());
         let precision = Precision::new(wanted.min(widest_bits).max(Precision::MINIMUM.bits()))
             .map_err(|_| RailError::Invalid("the width of a rail is a number of bits"))?;
         let working = precision.widened_by(BITS_OF_THE_STATE_OVER_THE_ORBIT);
         let own = self.elements.place_at(at.wide(), working)?;
-        let place_of_centre = centre.elements.place_at(centre_at.wide(), working)?;
-        let added = |first: &[WideFloat; 3], second: &[WideFloat; 3]| {
-            [0, 1, 2].map(|axis| &first[axis] + &second[axis])
+        let its = of_the_sphere.elements.place_at(its_time.wide(), working)?;
+        let (around, position, velocity) = match side {
+            Side::Out { to } => {
+                let added = |first: &[WideFloat; 3], second: &[WideFloat; 3]| {
+                    [0, 1, 2].map(|axis| &first[axis] + &second[axis])
+                };
+                (
+                    to,
+                    added(&own.position, &its.position),
+                    added(&own.velocity, &its.velocity),
+                )
+            }
+            Side::In { to } => {
+                let less = |first: &[WideFloat; 3], second: &[WideFloat; 3]| {
+                    [0, 1, 2].map(|axis| &first[axis] - &second[axis])
+                };
+                (
+                    to,
+                    less(&own.position, &its.position),
+                    less(&own.velocity, &its.velocity),
+                )
+            }
         };
-        let mut handed_over = Orbit::from_wide_state(
-            centre.around,
-            &added(&own.position, &place_of_centre.position),
-            &added(&own.velocity, &place_of_centre.velocity),
-            &mu,
-            at,
-            precision,
-        )?;
+        let mut handed_over =
+            Orbit::from_wide_state(around, &position, &velocity, &mu, at, precision)?;
         // (One change further on the path of the same state, and the prediction that was asked for is the same.)
         handed_over.changes = self.changes.saturating_add(1);
         handed_over.predicted = self.predicted;

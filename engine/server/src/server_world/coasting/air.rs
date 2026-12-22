@@ -76,11 +76,7 @@ impl ServerWorld {
             return;
         };
         // How the planet has turned since that instant, by its own time (the sky date is as far from the elapsed time now as it was then).
-        let sky_ahead = i128::from(self.data.sky_date()) - i128::from(self.data.elapsed_time());
-        let planets_time = instant.moved_by_ticks(
-            sky_ahead.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
-            self.rail_ticks_per_second,
-        );
+        let planets_time = instant.moved_by_ticks(self.sky_ahead(), self.rail_ticks_per_second);
         let turn = planet
             .rail
             .as_ref()

@@ -530,7 +530,8 @@ fn a_group_on_a_rail_is_found_from_any_of_its_ships_and_only_when_it_is_whole() 
 #[test]
 fn the_ships_of_a_group_on_a_rail_are_not_carried_by_a_planet_whose_sphere_they_are_in() {
     // A moon on a rail carries what is within its sphere, ships that are on no rail among it. The ships of a group whose anchor has a rail are put by the group's rail, and the
-    // moon does not move them as well.
+    // moon does not move them as well. (The ships are over the moon's air, which reaches 704 from its middle, and within the 960 it carries. In the sphere of its pull,
+    // the group's rail is handed down to the moon: it is still a rail.)
     let (mut world, planet) = space();
     let moon = planet_on(
         &mut world,
@@ -551,7 +552,7 @@ fn the_ships_of_a_group_on_a_rail_are_not_carried_by_a_planet_whose_sphere_they_
     let ships = [0.0, 20.0, 40.0].map(|along| {
         ship_at(
             &mut world,
-            [moon_at[0] + 300.0, moon_at[1], moon_at[2] + along],
+            [moon_at[0] + 850.0, moon_at[1], moon_at[2] + along],
             [0.0, 0.0, 100.0],
         )
     });
@@ -568,6 +569,7 @@ fn the_ships_of_a_group_on_a_rail_are_not_carried_by_a_planet_whose_sphere_they_
     let rail = rail_of_the_group(&world, planet, &ships);
     world.set_grid_rail(ships[0], Some(rail)).unwrap();
     world.apply_rails(TICKS);
+    assert_eq!(orbit_of(&world, ships[0]).around, Centre::Grid(moon));
     for ship in ships {
         assert_eq!(
             world.carrier_of(ship),

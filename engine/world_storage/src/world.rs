@@ -109,6 +109,8 @@ pub struct WorldData {
     elapsed_time: u64,
     /// See [`WorldTimes::sky_date`] (see `engine:universe_time`).
     sky_date: i64,
+    /// See [`WorldData::sky_set_back_at`] (see `engine:universe_time`).
+    sky_set_back_at: u64,
     /// The terrain generators that are data, in the order they were added (see `engine:generator_recipes`). Each is in the table of generators of every level.
     recipes: Vec<GeneratorRecipe>,
     /// What the world has of the secrets of its materials (see `private_world`).
@@ -478,6 +480,7 @@ impl WorldData {
             clock: 0,
             elapsed_time: 0,
             sky_date: 0,
+            sky_set_back_at: 0,
             recipes: Vec::new(),
             secrets: Secrets::default(),
             placed: PlacedMaterials::default(),
@@ -866,7 +869,16 @@ impl WorldData {
                 .elapsed_time
                 .saturating_add(date.abs_diff(self.sky_date));
         }
+        if date < self.sky_date {
+            self.sky_set_back_at = self.elapsed_time;
+        }
         self.sky_date = date;
+    }
+
+    /// The elapsed time the sky was last set back at, or nothing if it never was. From then on the natural bodies have been where the ships' time says they are **less
+    /// what was taken from the sky**; before it they were not, so what looks back along a ship's path (when it came into a moon's sphere) looks no farther than this.
+    pub fn sky_set_back_at(&self) -> u64 {
+        self.sky_set_back_at
     }
 
     pub fn opaque_sections(&self) -> &[Section] {
@@ -1343,12 +1355,15 @@ impl WorldData {
         }
         // And the two other times only of a world whose date has been set (or warped): as how far each is from the one before it, so that a build that does not know the
         // section keeps it as it is and the times stay as far apart as they were.
-        if with_contents && self.times() != WorldTimes::starting_at(self.clock) {
+        if with_contents
+            && (self.times() != WorldTimes::starting_at(self.clock) || self.sky_set_back_at != 0)
+        {
             written.push(Self::section(
                 sections::universe_time_id(),
                 sections::encode_universe_time(
                     clamped(i128::from(self.elapsed_time) - i128::from(self.clock)),
                     clamped(i128::from(self.sky_date) - i128::from(self.elapsed_time)),
+                    self.sky_set_back_at,
                 ),
             ));
         }
@@ -1533,7 +1548,7 @@ pub struct ParsedWorld {
     grids: Option<GridsRecord>,
     clock: u64,
     /// How far the elapsed time is from play time, and the sky date from the elapsed time.
-    time_offsets: Option<(i64, i64)>,
+    time_offsets: Option<(i64, i64, u64)>,
     recipes: Vec<GeneratorRecipe>,
     secret_fingerprints: Vec<Fingerprint>,
     opaque_sections: Vec<Section>,
@@ -1998,7 +2013,7 @@ impl ParsedWorld {
             .collect();
         let times = match self.time_offsets {
             None => WorldTimes::starting_at(self.clock),
-            Some((elapsed_ahead, sky_ahead)) => {
+            Some((elapsed_ahead, sky_ahead, _)) => {
                 let elapsed = self.clock.saturating_add_signed(elapsed_ahead);
                 WorldTimes {
                     play: self.clock,
@@ -2017,6 +2032,7 @@ impl ParsedWorld {
             clock: times.play,
             elapsed_time: times.elapsed,
             sky_date: times.sky_date,
+            sky_set_back_at: self.time_offsets.map_or(0, |(.., set_back_at)| set_back_at),
             recipes: self.recipes,
             // (Until its private file is opened, a world with materials makes none.)
             secrets: Secrets::from_world_file(self.secret_fingerprints),

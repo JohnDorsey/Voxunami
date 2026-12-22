@@ -434,3 +434,74 @@ fn a_hand_over_is_one_change_further_along_the_path_and_keeps_the_prediction_tha
         .unwrap();
     assert_eq!((after.changes, after.predicted), (42, 7));
 }
+
+/// A moon of the planet on a circle 3e6 voxels out, and its `G M` a ten thousandth of the planet's.
+fn moon_orbit() -> Orbit {
+    let distance = 3.0e6;
+    Orbit::from_place(
+        Centre::Grid(PLANET),
+        [0.0, distance, 0.0],
+        [-libm::sqrt(MU_PLANET / distance), 0.0, 0.0],
+        MU_PLANET,
+        tick(0),
+    )
+    .unwrap()
+}
+
+/// The place and the speed of an orbit at a time, from what it goes round.
+fn state(orbit: &Orbit, time: RailTime) -> ([WideFloat; 3], [WideFloat; 3]) {
+    let place = orbit.elements.place_at(wide_time(time), at(256)).unwrap();
+    (place.position, place.velocity)
+}
+
+/// Whether two vectors are the same to `bits` bits of the size of the first.
+fn same(first: &[WideFloat; 3], second: &[WideFloat; 3], bits: i64) -> bool {
+    let off = [0, 1, 2].map(|axis| &first[axis] - &second[axis]);
+    distance_squared(&off).compare(
+        &distance_squared(first)
+            .times_power_of_two(-2 * bits)
+            .unwrap(),
+    ) != Ordering::Greater
+}
+
+#[test]
+fn down_into_the_sphere_of_a_body_the_ship_is_where_it_was_as_that_body_has_it() {
+    let (ship, moon) = (ship_orbit(1.3, 0.1), moon_orbit());
+    let mu_moon = MU_PLANET * 1.0e-4;
+    let mut asked = ship.clone();
+    asked.predicted = 7;
+    asked.changes = 2;
+    // The moon goes by a time of its own, 500 ticks ahead of the ship's.
+    let (at_ship, at_moon) = (tick(2_000), tick(2_500));
+    let down = asked
+        .handed_down_between(MOON_PLANET, &moon, at_moon, mu_moon, at_ship, 65_536)
+        .unwrap();
+    assert_eq!(down.around, Centre::Grid(MOON_PLANET));
+    assert_eq!(down.since, Some(at_ship));
+    assert_eq!((down.changes, down.predicted), (3, 7));
+    assert_eq!(down.elements.radius.precision().bits(), 128 + 32);
+    let (ship_place, ship_speed) = state(&ship, at_ship);
+    let (moon_place, moon_speed) = state(&moon, at_moon);
+    let (down_place, down_speed) = state(&down, at_ship);
+    let added = |first: &[WideFloat; 3], second: &[WideFloat; 3]| {
+        [0, 1, 2].map(|axis| &first[axis] + &second[axis])
+    };
+    assert!(same(&ship_place, &added(&down_place, &moon_place), 90));
+    assert!(same(&ship_speed, &added(&down_speed, &moon_speed), 90));
+}
+
+#[test]
+fn a_body_that_weighs_nothing_and_a_state_on_no_orbit_are_refused_on_the_way_down() {
+    let (ship, moon) = (ship_orbit(1.3, 0.1), moon_orbit());
+    for mu in [0.0, -1.0, f64::NAN] {
+        assert!(
+            ship.handed_down_between(MOON_PLANET, &moon, tick(10), mu, tick(10), 65_536)
+                .is_err()
+        );
+    }
+    // A ship at the middle of the body it is handed down to, at rest against it, is on no orbit round it.
+    assert!(
+        moon.handed_down_between(MOON_PLANET, &moon, tick(10), 1.0e9, tick(10), 65_536)
+            .is_err()
+    );
+}
