@@ -814,6 +814,7 @@ name = "data_packs"
 version = "0.0.0"
 dependencies = [
  "block_models",
+ "ephemeris",
  "jsonschema",
  "libm",
  "namespaced_id",
@@ -3999,6 +4000,7 @@ dependencies = [
  "binary_codec",
  "content_registry",
  "entities",
+ "ephemeris",
  "identity",
  "libm",
  "namespaced_id",
@@ -5485,6 +5487,7 @@ dependencies = [
  "content_registry",
  "crc32fast",
  "entities",
+ "ephemeris",
  "libm",
  "namespaced_id",
  "proptest",

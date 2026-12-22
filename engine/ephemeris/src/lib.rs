@@ -3,7 +3,8 @@
 //!
 //! Each term is `amplitude * t^power * cos(a0 + a1 t + a2 t^2 + a3 t^3 + a4 t^4)`, with `t` the seconds since time 0 of the world over [`Ephemeris::seconds_per_unit`].
 //! **Outside [`Ephemeris::valid`] the series goes on without growing**: the powers of the amplitudes are held at the end of the range and the polynomials carry on as straight
-//! lines from it, so that a date of any size gives a place (which is not promised to be anyone's) and nothing jumps at the ends.
+//! lines from it, so that a date of any size gives a place (which is not promised to be anyone's) and no place jumps at the ends. (The speed steps there by the rate the slow parts
+//! were changing at, which for a sky is nothing to speak of.)
 
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 
@@ -292,7 +293,20 @@ impl Ephemeris {
         Ok(())
     }
 
-    /// The bytes of the series, for a client to be told them.
+    /// How many bytes [`Ephemeris::encode`] writes, to within a few: what a reader must have room for.
+    pub fn encoded_length(&self) -> usize {
+        const BYTES_OF_A_TERM: usize = 1 + 6 * 8;
+        let terms: usize = match &self.shape {
+            Shape::Rectangular { coordinates, turn } => {
+                coordinates.iter().map(Vec::len).sum::<usize>() + turn.len()
+            }
+            Shape::Spherical { coordinates, .. } => coordinates.iter().map(Vec::len).sum(),
+        };
+        // (The kind, the unit, the range, the axes, the polynomials of a spherical shape and a count for each series.)
+        1 + 8 * (1 + 2 + 9 + 15) + 4 * 5 + terms * BYTES_OF_A_TERM
+    }
+
+    /// The bytes of the series, as a rail holds them in a file and on the wire.
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = ByteWriter::new();
         let spherical = matches!(self.shape, Shape::Spherical { .. });

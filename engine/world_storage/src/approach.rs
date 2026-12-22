@@ -1,9 +1,17 @@
 //! When a ship on an orbit comes into the sphere of a body that goes round what the ship goes round (`docs/specs/time-warp-spec.md`, phase 5): `wide_kepler`'s search
 //! over the two orbits, in the times of a rail. The ship goes by one time and the body by another (the elapsed time and the sky date, [`crate::rail::RailTimes`]).
 
-use wide_kepler::{Meeting, MeetingSearch, Progress, Time};
+use std::sync::Arc;
 
-use crate::rail::{Orbit, RailError, RailTime};
+use wide_kepler::{Followed, Meeting, MeetingSearch, Progress, Time};
+
+use crate::rail::{ComputedPath, Orbit, RailError, RailTime};
+
+impl Followed for ComputedPath {
+    fn state(&self, seconds: f64) -> ([f64; 3], [f64; 3]) {
+        self.0.state(seconds)
+    }
+}
 
 /// A search for the instant a ship comes into a sphere, taken on as far as it is asked, a piece at a time.
 #[derive(Clone, Debug)]
@@ -40,8 +48,12 @@ impl Approach {
             units: i128::from(ahead),
             units_per_second: ticks_per_second,
         };
+        let mut meeting = Meeting::new(&ship.elements, &body.elements, distance, ahead)?;
+        if let Some(series) = &body.series {
+            meeting = meeting.following(Arc::new(series.clone()));
+        }
         Ok(Self {
-            meeting: Meeting::new(&ship.elements, &body.elements, distance, ahead)?,
+            meeting,
             search: MeetingSearch::starting(from.wide())?,
         })
     }

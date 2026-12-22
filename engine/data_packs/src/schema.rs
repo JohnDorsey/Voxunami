@@ -376,7 +376,11 @@ fn body(context: &BodyContext<'_>) -> Value {
                             "angle": { "type": "number", "default": 0, "description": "how far it has turned at time 0, in degrees" }
                         }
                     },
-                    "orbit": orbit
+                    "orbit": orbit,
+                    "series": {
+                        "type": "object",
+                        "description": "with an orbit: the computed series that says where the body is in place of the orbit's ellipse (seconds_per_unit, valid, axes, and rectangular or spherical lists of terms; tools/make_series.py writes those of the real solar system)"
+                    }
                 }
             }
         },

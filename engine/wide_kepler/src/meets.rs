@@ -15,9 +15,12 @@
 //! **The answer is a property of the two orbits, the distance and the time the search starts at**, and of nothing else: where each step lands follows from the one
 //! before, so a search that is stopped and taken up again, or taken to the present a little at a time at any tick rate, takes the same steps to the same instant.
 
+use std::fmt::Debug;
+use std::sync::Arc;
+
 use wide_float::{Precision, WideFloat};
 
-use crate::elements::{MOST_UNITS, PreparedElements, Shape, Time, check_time};
+use crate::elements::{MOST_UNITS, Place, PreparedElements, Shape, Time, check_time};
 use crate::kepler::{first_guess, first_hyperbolic_guess};
 use crate::leaves::INSTANTS_PER_SECOND;
 use crate::{Elements, KeplerError};
@@ -27,6 +30,16 @@ const SHORTEST_STEP: f64 = 1.0 / 1024.0;
 
 /// How near the distance, in voxels, the working in `f64` is not believed and the wide places are asked, over and above 10^-9 of the sizes of the two orbits.
 const ASKED_IN_WIDE_WITHIN: f64 = 1.0;
+
+/// A path a body goes by in place of its ellipse (a computed series of the sky): where it is from the centre, and how fast it goes, a time after time 0 in seconds. **It
+/// strays from the ellipse it goes with by less than a tenth**: its distance from the centre is within a tenth of those the ellipse comes to, and the pull on it and its speed
+/// are within a tenth of those of the ellipse, which is what the steps of a search rely on.
+pub trait Followed: Debug + Send + Sync {
+    fn state(&self, seconds: f64) -> ([f64; 3], [f64; 3]);
+}
+
+/// The tenth a path may stray by (see [`Followed`]).
+const STRAY: f64 = 0.1;
 
 /// How far a search has got: what [`Meeting::search`] goes on from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +99,8 @@ struct Orbiting {
     nearest: f64,
     /// Endless for a hyperbola.
     farthest: f64,
+    /// Where the body is instead of where the ellipse has it, if it goes by a path.
+    path: Option<Arc<dyn Followed>>,
 }
 
 /// Where a body is from the centre, how it goes, and how far out it is.
@@ -118,7 +133,16 @@ impl Orbiting {
             },
             places,
             shape,
+            path: None,
         })
+    }
+
+    /// The body goes by `path`, which strays from the ellipse by no more than [`STRAY`]: the bounds the steps rely on are widened by that.
+    fn follow(&mut self, path: Arc<dyn Followed>) {
+        self.nearest *= 1.0 - STRAY;
+        self.farthest *= 1.0 + STRAY;
+        self.mu *= 1.0 + STRAY;
+        self.path = Some(path);
     }
 
     fn is_a_hyperbola(&self) -> bool {
@@ -127,6 +151,14 @@ impl Orbiting {
 
     /// The state at a time of the grid, in `f64`: the formulas of the wide places (`PreparedElements::place_at`).
     fn state(&self, units: i128) -> Result<State, KeplerError> {
+        if let Some(path) = &self.path {
+            let (place, velocity) = path.state(seconds_on_the_grid(units));
+            return Ok(State {
+                place,
+                velocity,
+                out: libm::sqrt(dot(place, place)),
+            });
+        }
         let Shape {
             radius,
             ratio,
@@ -201,7 +233,13 @@ impl Orbiting {
         } else {
             -1.0 / self.shape.radius
         };
-        libm::sqrt((self.mu * (2.0 / radius + by_axis)).max(0.0))
+        // (A path's speed is within a tenth of the ellipse's, which the mass is already widened by a tenth for.)
+        let stray = if self.path.is_some() {
+            1.0 + STRAY
+        } else {
+            1.0
+        };
+        stray * libm::sqrt((self.mu * (2.0 / radius + by_axis)).max(0.0))
     }
 }
 
@@ -211,6 +249,11 @@ fn on_the_grid(units: i128) -> Time {
         units,
         units_per_second: INSTANTS_PER_SECOND,
     }
+}
+
+/// The seconds of a time of the grid.
+fn seconds_on_the_grid(units: i128) -> f64 {
+    units as f64 / f64::from(INSTANTS_PER_SECOND)
 }
 
 /// The first unit of the grid at or after a time the clock holds.
@@ -250,6 +293,13 @@ impl Meeting {
             ahead: units_at_or_before(ahead),
             margin,
         })
+    }
+
+    /// The second body goes by `path` in place of its ellipse.
+    #[must_use]
+    pub fn following(mut self, path: Arc<dyn Followed>) -> Self {
+        self.other.follow(path);
+        self
     }
 
     /// Whether the distances from the centre that the two come to are farther apart than the distance they meet at.
@@ -352,10 +402,26 @@ impl Meeting {
     /// How far apart the two are at a time of the grid, and how fast that changes, from the wide places.
     fn apart_in_wide(&self, units: i128) -> Result<(f64, f64), KeplerError> {
         let mine = self.body.places.place_at(on_the_grid(units))?;
-        let its = self
-            .other
-            .places
-            .place_at(on_the_grid(units + self.ahead))?;
+        let its = match &self.other.path {
+            // (A path is worked out in `f64`: these are its numbers, held exactly.)
+            Some(path) => {
+                let (place, velocity) = path.state(seconds_on_the_grid(units + self.ahead));
+                let width = mine.position[0].precision();
+                let wide = |value: f64| {
+                    WideFloat::from_f64(value, width).map_err(|_| {
+                        KeplerError::Invalid("a path has a body at a place that is no number")
+                    })
+                };
+                Place {
+                    position: [wide(place[0])?, wide(place[1])?, wide(place[2])?],
+                    velocity: [wide(velocity[0])?, wide(velocity[1])?, wide(velocity[2])?],
+                }
+            }
+            None => self
+                .other
+                .places
+                .place_at(on_the_grid(units + self.ahead))?,
+        };
         let less = |a: &[WideFloat; 3], b: &[WideFloat; 3]| -> [f64; 3] {
             [0, 1, 2].map(|axis| (&a[axis] - &b[axis]).to_f64())
         };

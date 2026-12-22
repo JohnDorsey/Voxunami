@@ -4,7 +4,7 @@
     python tools/make_cosmos_bodies.py            writes the files
     python tools/make_cosmos_bodies.py --check    says whether the files on disk are what the table makes (the test suite runs this)
 
-The table is the source; the files are made from it and not edited. Every number has its source in docs/specs/cosmos-spec.md ("The data"). How the numbers become a body file:
+The table is the source, with the computed series of the planets and the Moon (tools/data/series/, made by tools/make_series.py from the published theories); the files are made from them and not edited. Every number has its source in docs/specs/cosmos-spec.md ("The data"). How the numbers become a body file:
 
 * **Mass** is GM over the game's G (6.674e-11, `Cave::gravity().pull_strength`), so the pull the game works out is the real GM to the last digit, and a ship's orbit is the real one.
 * **Terrain**: a ball of the mean radius moved to the middle of the real range of heights, with hills whose height makes the noise reach that range. The noise of `planet_v2` over a sphere
@@ -16,6 +16,8 @@ The table is the source; the files are made from it and not edited. Every number
   prime meridian has nothing to be where it is.
 * **Orbit**: the elements of the JPL table (J2000, the mean ecliptic and equinox of J2000) as the game says them: a `normal`, a `radius` (semi-major axis), a `ratio` (1 - e), a `periapsis`
   measured from where the game's circle starts (the +x axis taken into the plane), and a `phase` (the mean anomaly at time 0, which is J2000: tick 0 of a world is 2000-01-01 12:00 TT).
+* **Series** (a planet and the Moon): where the body is, from the published theories (`rail.series`). The orbit above is then only how large the path is and how long it takes (the sphere
+  of influence, the search for meetings, the line on the map); the body is placed by the series.
 """
 import json
 import math
@@ -154,6 +156,9 @@ def body_file(name):
             "phase": round(wrap(mean_anomaly), 9),
         }
         rail["orbit"] = orbit
+    series = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "series", f"cosmos_{name}.json")
+    if os.path.exists(series):
+        rail["series"] = SERIES_PLACE
     body = {
         "level": "voxunami_cave:cosmos",
         "terrain": {
@@ -176,7 +181,25 @@ def body_file(name):
         body["atmosphere_radius"] = round(radius_m + b["air"] * 1000.0, 3)
     if "orbit" not in b:
         body["position"] = [0, 0, 0]
-    return json.dumps(body, indent=2) + "\n"
+    text = json.dumps(body, indent=2) + "\n"
+    if "series" in rail:
+        with open(series, encoding="ascii") as handle:
+            text = text.replace(json.dumps(SERIES_PLACE), laid_out(json.load(handle), "    "))
+    return text
+
+
+SERIES_PLACE = "the series"
+
+
+def laid_out(value, indent):
+    """A series as a body file holds it: a key to a line and a term to a line (`json.dumps` would put every number on its own)."""
+    inner = indent + "  "
+    if isinstance(value, dict):
+        entries = ",\n".join(f"{inner}{json.dumps(key)}: {laid_out(entry, inner)}" for key, entry in value.items())
+        return "{\n" + entries + "\n" + indent + "}"
+    if isinstance(value, list) and value and isinstance(value[0], list) and len(value) > 3:
+        return "[\n" + ",\n".join(inner + json.dumps(entry, separators=(", ", ": ")) for entry in value) + "\n" + indent + "]"
+    return json.dumps(value, separators=(", ", ": "))
 
 
 def main():

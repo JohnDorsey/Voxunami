@@ -5,8 +5,9 @@
 
 use proptest::prelude::*;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 use wide_float::{Precision, WideFloat};
-use wide_kepler::{Elements, Meeting, MeetingSearch, Progress, Time};
+use wide_kepler::{Elements, Followed, Meeting, MeetingSearch, Progress, Time};
 
 /// Units of a second of the instants that are found.
 const GRID: u32 = 1 << 31;
@@ -427,4 +428,121 @@ proptest! {
             prop_assert!(there > distance, "{there} at {} of {end}", seconds_of(time));
         }
     }
+}
+
+// ---- a body that goes by a path in place of its ellipse ----
+
+/// The other body's ellipse with something added: it strays by `bulge` of its distance, `times` as often as it goes round.
+#[derive(Debug)]
+struct Straying {
+    radius: f64,
+    period: f64,
+    phase: f64,
+    bulge: f64,
+    times: f64,
+}
+
+impl Followed for Straying {
+    fn state(&self, at: f64) -> ([f64; 3], [f64; 3]) {
+        let rate = TAU / self.period;
+        let angle = self.phase + rate * at;
+        let out = self.radius * (1.0 + self.bulge * libm::sin(self.times * angle));
+        let outward = self.radius * self.bulge * self.times * rate * libm::cos(self.times * angle);
+        let (sine, cosine) = (libm::sin(angle), libm::cos(angle));
+        (
+            [out * cosine, out * sine, 0.0],
+            [
+                outward * cosine - out * rate * sine,
+                outward * sine + out * rate * cosine,
+                0.0,
+            ],
+        )
+    }
+}
+
+fn straying(bulge: f64) -> Straying {
+    Straying {
+        radius: 1200.0,
+        period: 2000.0,
+        phase: 3.0,
+        bulge,
+        times: 5.0,
+    }
+}
+
+/// How far `inner` is from the body on the path at a time.
+fn apart_from_path(path: &Straying, time: f64, ahead: f64) -> f64 {
+    let angle = TAU / 1000.0 * time;
+    let (place, _) = path.state(time + ahead);
+    let gap = [
+        1000.0 * libm::cos(angle) - place[0],
+        1000.0 * libm::sin(angle) - place[1],
+    ];
+    libm::sqrt(gap[0] * gap[0] + gap[1] * gap[1])
+}
+
+fn search_following(path: Straying, distance: f64, ahead: i64) -> Progress {
+    let meeting = Meeting::new(&inner(), &outer(3.0), distance, seconds(ahead))
+        .unwrap()
+        .following(Arc::new(path));
+    let mut state = MeetingSearch::starting(seconds(0)).unwrap();
+    meeting
+        .search(&mut state, seconds(10_000), &mut { u32::MAX })
+        .unwrap()
+}
+
+#[test]
+fn a_path_that_is_the_ellipse_is_met_when_the_ellipse_is() {
+    let by_path = met(search_following(straying(0.0), 250.0, 0));
+    let expected = when_the_circles_meet(3.0, 250.0);
+    assert!(
+        (seconds_of(by_path) - expected).abs() < 1.0e-6,
+        "{} for {expected}",
+        seconds_of(by_path)
+    );
+}
+
+#[test]
+fn a_body_on_a_path_is_met_the_first_time_the_path_comes_within_the_distance() {
+    // Several strays and distances and clocks ahead, each held against looking at every thousandth of a second (the two close at under 10 voxels a second).
+    for (bulge, distance, ahead) in [
+        (0.05, 250.0, 0),
+        (-0.08, 320.0, 0),
+        (0.08, 300.0, 300),
+        (-0.03, 205.0, -450),
+    ] {
+        let path = straying(bulge);
+        let step = 1.0e-3;
+        let by_looking = (0..10_000_000)
+            .map(|index| f64::from(index) * step)
+            .find(|&time| apart_from_path(&path, time, ahead as f64) <= distance)
+            .unwrap_or_else(|| panic!("they meet: {bulge} {distance} {ahead}"));
+        let found = met(search_following(straying(bulge), distance, ahead));
+        let found = seconds_of(found);
+        assert!(
+            found <= by_looking + 1.0e-6 && found > by_looking - step - 1.0e-6,
+            "{bulge} {distance} {ahead}: {found} against {by_looking}"
+        );
+        // It is not where the ellipse alone would be met.
+        let by_ellipse = Meeting::new(&inner(), &outer(3.0), distance, seconds(ahead))
+            .unwrap()
+            .search(
+                &mut MeetingSearch::starting(seconds(0)).unwrap(),
+                seconds(10_000),
+                &mut { u32::MAX },
+            )
+            .unwrap();
+        assert!(
+            !matches!(by_ellipse, Progress::Met(time) if (seconds_of(time) - found).abs() < 0.1),
+            "{bulge}: the path made no difference"
+        );
+    }
+}
+
+#[test]
+fn a_path_that_comes_nearer_than_its_ellipse_ever_does_is_still_searched() {
+    // The ellipse keeps 200 voxels from the inner circle, and the path comes to within 140: a distance of 170 is met on the path alone.
+    let found = met(search_following(straying(0.05), 170.0, 0));
+    assert!(apart_from_path(&straying(0.05), seconds_of(found), 0.0) <= 170.0 + 1.0e-6);
+    assert!(apart_from_path(&straying(0.05), seconds_of(found) - 0.01, 0.0) > 170.0);
 }

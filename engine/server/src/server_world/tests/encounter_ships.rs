@@ -541,3 +541,121 @@ fn of_two_moons_a_ship_would_come_to_it_goes_to_the_one_it_comes_to_first() {
     let predicted = world.predicted_path(ship, start()).expect("on a rail");
     assert_eq!(predicted.rails[1].orbit.around, Centre::Grid(second));
 }
+
+// ---- a moon that goes by a computed series ----
+
+/// How far round the series has the moon ahead of its ellipse.
+const SERIES_AHEAD: f64 = 0.2;
+
+/// The moon's circle, `SERIES_AHEAD` radians further round, and in and out by three hundredths twice a turn: what a computed series of the sky does to a mean orbit.
+fn a_straying_moon() -> ephemeris::Ephemeris {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let rate = moon_rate();
+    let term = |amplitude: f64, phase: f64, times: f64| ephemeris::Term {
+        power: 0,
+        amplitude,
+        argument: [phase, times * rate, 0.0, 0.0, 0.0],
+    };
+    let strays = 0.015 * MOON_DISTANCE;
+    ephemeris::Ephemeris {
+        seconds_per_unit: 1.0,
+        valid: [-1.0e9, 1.0e9],
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        shape: ephemeris::Shape::Rectangular {
+            coordinates: [
+                vec![
+                    term(MOON_DISTANCE, SERIES_AHEAD, 1.0),
+                    term(strays, 3.0 * SERIES_AHEAD - FRAC_PI_2, 3.0),
+                    term(strays, SERIES_AHEAD - FRAC_PI_2, 1.0),
+                ],
+                vec![
+                    term(MOON_DISTANCE, SERIES_AHEAD - FRAC_PI_2, 1.0),
+                    term(strays, SERIES_AHEAD, 1.0),
+                    term(strays, 3.0 * SERIES_AHEAD + PI, 3.0),
+                ],
+                Vec::new(),
+            ],
+            turn: Vec::new(),
+        },
+    }
+}
+
+/// The star, the planet and the moon, the moon going by its series, and a ship that passes it where the series has it.
+fn a_ship_past_a_moon_on_a_series() -> (ServerWorld, GridId, GridId, GridId) {
+    let (mut world, _, planet, moon) = a_star_a_planet_and_a_moon();
+    let mut orbit = orbit_of(&world, moon);
+    orbit = orbit.following(std::sync::Arc::new(a_straying_moon()));
+    world
+        .set_grid_rail(
+            moon,
+            Some(Rail {
+                spin: None,
+                orbit: Some(orbit),
+            }),
+        )
+        .unwrap();
+    world.apply_rails(20);
+    let ship = a_ship_that_meets_the_moon(&mut world, planet, 31_000.0, SERIES_AHEAD);
+    (world, planet, moon, ship)
+}
+
+#[test]
+fn a_ship_comes_into_the_sphere_of_a_moon_on_a_series_where_the_series_has_the_moon() {
+    let (mut world, planet, moon, ship) = a_ship_past_a_moon_on_a_series();
+    let before = orbit_of(&world, ship);
+    let moons = orbit_of(&world, moon);
+    let ellipse = Orbit {
+        series: None,
+        ..moons.clone()
+    };
+    let sphere = the_sphere_of(&world, moon);
+    let tick = run_until_it_goes_round_another(&mut world, ship, 1);
+    let after = orbit_of(&world, ship);
+    assert_eq!(after.around, Centre::Grid(moon));
+    let instant = after.since.unwrap();
+    assert!(instant.compare(RailTime::of_tick(tick - 1, 20)).is_gt());
+    assert!(instant.compare(RailTime::of_tick(tick, 20)).is_le());
+    // The first instant at which it is in the sphere of the moon where the series has it; where the ellipse has the moon, it is not near.
+    assert!(apart(&before, &moons, instant) <= sphere);
+    let units = u64::try_from(instant.units() - 1).unwrap();
+    let just_before = RailTime::of_tick(units, instant.units_per_second());
+    assert!(apart(&before, &moons, just_before) > sphere * (1.0 - 2.0e-9));
+    assert!(apart(&before, &ellipse, instant) > 2.0 * sphere);
+    // The orbit round the moon is made from where the series has the moon and how fast it goes there.
+    let expected = before
+        .handed_down_between(moon, &moons, instant, PULL * MOON_MASS, instant, 65_536)
+        .unwrap();
+    assert_eq!(after, expected);
+    // Nothing moved at the crossing: the ship is as far from where the series has the moon as it was.
+    let from_the_moon = Orbit {
+        around: Centre::Point([0.0; 3]),
+        ..after.clone()
+    };
+    let still = Orbit {
+        around: Centre::Point([0.0; 3]),
+        ..before.clone()
+    };
+    let here = |orbit: &Orbit| {
+        let place = orbit.wide_state_at(instant).position;
+        [0, 1, 2].map(|axis| place[axis].to_f64())
+    };
+    let (ship_was, moon_was, relative) = (here(&still), here(&moons), here(&from_the_moon));
+    let moved = size([0, 1, 2].map(|axis| ship_was[axis] - moon_was[axis] - relative[axis]));
+    assert!(moved < 1.0e-6, "{moved} voxels");
+    // And it comes out again and goes round the planet.
+    run_until(&mut world, 25, 20);
+    assert_eq!(orbit_of(&world, ship).around, Centre::Grid(planet));
+    assert_eq!(world.rail_work().hand_overs, 2);
+}
+
+#[test]
+fn the_path_past_a_moon_on_a_series_is_the_same_at_any_tick_rate() {
+    let mut results = Vec::new();
+    for ticks_per_second in [20, 7] {
+        let (mut world, _, _, ship) = a_ship_past_a_moon_on_a_series();
+        run_until(&mut world, 25, ticks_per_second);
+        assert_eq!(world.rail_work().hand_overs, 2, "{ticks_per_second}");
+        results.push(orbit_of(&world, ship));
+    }
+    assert_eq!(results[0], results[1]);
+}

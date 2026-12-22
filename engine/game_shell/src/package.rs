@@ -714,7 +714,7 @@ fn rail_of(
                 Around::Point(point) => Centre::Point(*point),
                 Around::Body(name) => centre_of(name),
             };
-            Orbit::elliptical(
+            let ellipse = Orbit::elliptical(
                 around,
                 orbit.normal,
                 orbit.radius,
@@ -723,7 +723,11 @@ fn rail_of(
                 period.ok_or("an orbit has no period")?,
                 radians(orbit.phase_degrees),
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+            Ok::<_, String>(match &data.series {
+                Some(series) => ellipse.following(Arc::clone(series)),
+                None => ellipse,
+            })
         })
         .transpose()?;
     Ok(Rail { spin, orbit })

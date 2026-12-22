@@ -37,4 +37,4 @@ mod meets;
 pub use elements::{Elements, Place, PreparedElements, Time};
 pub use error::KeplerError;
 pub use leaves::INSTANTS_PER_SECOND;
-pub use meets::{Meeting, MeetingSearch, Progress};
+pub use meets::{Followed, Meeting, MeetingSearch, Progress};

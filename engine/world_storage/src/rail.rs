@@ -20,8 +20,10 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
+use ephemeris::Ephemeris;
 use voxel_space::{GridId, Orientation};
 use wide_float::{Precision, WideFloat};
 use wide_kepler::{Elements, KeplerError, Place, PreparedElements, Time};
@@ -97,6 +99,29 @@ pub struct Orbit {
     /// How many sphere-of-influence changes after that state the player has asked a prediction of the path to show, counted from the same state (so that the prediction goes on being asked for
     /// as the ship goes through the changes; it is advanced by the player and not by the ship's motion). A hand-over keeps it. See `server::ServerWorld::predicted_path`. Saved with the orbit.
     pub predicted: u32,
+    /// The computed series that says where the body is, in place of the ellipse: that of a natural body of the sky (`docs/specs/time-warp-spec.md`, section 5). The ellipse is
+    /// then only how large its path is and how long it takes, which its sphere of influence, the search for meetings with it and its line on the map go by. Saved with the orbit.
+    pub series: Option<ComputedPath>,
+}
+
+/// The computed series a body goes by, shared by whoever holds the orbit.
+#[derive(Clone, Debug)]
+pub struct ComputedPath(pub Arc<Ephemeris>);
+
+impl PartialEq for ComputedPath {
+    /// The same series, which is nearly always the very same one: looked at first, as this is asked of every body at every tick.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl ComputedPath {
+    /// Where the series has the body `time` into the life of the world, from what it goes round, and how fast it goes; `None` if the numbers are past what an `f64` holds.
+    pub fn state(&self, time: RailTime) -> Option<([f64; 3], [f64; 3])> {
+        let seconds = time.units as f64 / f64::from(time.units_per_second);
+        let (place, velocity) = self.0.state(seconds);
+        (finite(&place) && finite(&velocity)).then_some((place, velocity))
+    }
 }
 
 /// Which ends of an ellipse a body passed in a stretch of time (see [`Orbit::apsides_passed`]).
@@ -537,6 +562,7 @@ impl Orbit {
             since: None,
             changes: 0,
             predicted: 0,
+            series: None,
         })
     }
 
@@ -544,6 +570,13 @@ impl Orbit {
     #[must_use]
     pub fn starting_at(mut self, time: RailTime) -> Self {
         self.since = Some(time);
+        self
+    }
+
+    /// The same orbit, the body placed by `series` (see [`Orbit::series`]).
+    #[must_use]
+    pub fn following(mut self, series: Arc<Ephemeris>) -> Self {
+        self.series = Some(ComputedPath(series));
         self
     }
 
@@ -700,7 +733,41 @@ impl Orbit {
     /// phase and the part of a turn gone, the mean anomaly, Kepler's equation, the periapsis and the plane) from the elements as they are, in a width that leaves the last bit of
     /// it below 2^-64 voxel (see [`answer_precision`]), and rounded once, to whole bricks and a rest in steps of 2^-32 voxel; the speed is the same working rounded to an `f64`.
     fn at(&self, time: RailTime) -> Option<(ExactOffset, [f64; 3])> {
-        Self::at_prepared(&self.prepare(), time)
+        self.placed(&self.prepare(), time)
+    }
+
+    /// As [`Orbit::at`], with what the ellipse needs whatever the time is worked out already.
+    fn placed(
+        &self,
+        prepared: &PreparedElements,
+        time: RailTime,
+    ) -> Option<(ExactOffset, [f64; 3])> {
+        match self.series_place(time, answer_precision(&self.elements)) {
+            Some(place) => Some((
+                ExactOffset::of_voxels(&place.position)?,
+                place.velocity.map(|component| component.to_f64()),
+            )),
+            None => Self::at_prepared(prepared, time),
+        }
+    }
+
+    /// Where the body is from its centre at `time` in numbers of `width`: its series if it goes by one, and else its ellipse.
+    pub(crate) fn place_in(&self, time: RailTime, width: Precision) -> Result<Place, KeplerError> {
+        match self.series_place(time, width) {
+            Some(place) => Ok(place),
+            None => self.elements.place_at(time.wide(), width),
+        }
+    }
+
+    /// Where the series has the body, if it goes by one, in numbers of `width`. A series is worked out in `f64`: these are its numbers, held exactly.
+    fn series_place(&self, time: RailTime, width: Precision) -> Option<Place> {
+        let (place, velocity) = self.series.as_ref()?.state(time)?;
+        let wide =
+            |value: f64| WideFloat::from_f64(value, width).expect("a finite number is a number");
+        Some(Place {
+            position: place.map(wide),
+            velocity: velocity.map(wide),
+        })
     }
 
     /// Where the body is from its centre at `time`, and its velocity against the centre, **exact**: the numbers of the working in wide numbers (the width of `answer_precision`, enough that the last bit is below 2^-64 voxel),
@@ -708,6 +775,9 @@ impl Orbit {
     /// orbit is pushed and stays on a rail (see [`Orbit::with_speed_changed_at`]): an orbit made again every tick from rounded numbers loses a long orbit and a small push
     /// (measured 2026-11-19, phase 0 of 4c-5-4b).
     pub fn wide_state_at(&self, time: RailTime) -> Place {
+        if let Some(place) = self.series_place(time, answer_precision(&self.elements)) {
+            return place;
+        }
         self.prepare()
             .place_at(time.wide())
             .expect("an orbit made by this module is one `wide_kepler` works out")
@@ -885,13 +955,13 @@ impl RailMemo {
                 return kept.placed;
             }
             // The same orbit at another time: what does not depend on the time is kept.
-            let placed = Orbit::at_prepared(&kept.prepared, time);
+            let placed = orbit.placed(&kept.prepared, time);
             self.evaluations += 1;
             (kept.time, kept.placed) = (time, placed);
             return placed;
         }
         let prepared = orbit.prepare();
-        let placed = Orbit::at_prepared(&prepared, time);
+        let placed = orbit.placed(&prepared, time);
         self.preparations += 1;
         self.evaluations += 1;
         self.entries.insert(
@@ -939,6 +1009,8 @@ const HAS_ORBIT: u8 = 2;
 const HAS_START: u8 = 4;
 /// The orbit is some changes of sphere of influence into a path, and a prediction has been asked for (see [`Orbit::changes`]); only with an orbit.
 const HAS_CHAIN: u8 = 8;
+/// The orbit's body goes by a computed series (see [`Orbit::series`]); only with an orbit.
+const HAS_SERIES: u8 = 16;
 const ABOUT_A_POINT: u8 = 0;
 const ABOUT_A_GRID: u8 = 1;
 
@@ -984,6 +1056,15 @@ pub fn encode_rail(rail: &Rail) -> Vec<u8> {
             HAS_CHAIN
         } else {
             0
+        }
+        | if rail
+            .orbit
+            .as_ref()
+            .is_some_and(|orbit| orbit.series.is_some())
+        {
+            HAS_SERIES
+        } else {
+            0
         };
     writer.write_u8(flags);
     if let Some(spin) = &rail.spin {
@@ -1020,6 +1101,9 @@ pub fn encode_rail(rail: &Rail) -> Vec<u8> {
             writer.write_varint(u64::from(orbit.changes));
             writer.write_varint(u64::from(orbit.predicted));
         }
+        if let Some(series) = &orbit.series {
+            writer.write_bytes(&series.0.encode());
+        }
     }
     writer.into_bytes()
 }
@@ -1029,12 +1113,12 @@ pub fn encode_rail(rail: &Rail) -> Vec<u8> {
 pub fn decode_rail(payload: &[u8]) -> Result<Rail, DecodeError> {
     let mut reader = ByteReader::new(payload);
     let flags = reader.read_u8()?;
-    if flags & !(HAS_SPIN | HAS_ORBIT | HAS_START | HAS_CHAIN) != 0 {
+    if flags & !(HAS_SPIN | HAS_ORBIT | HAS_START | HAS_CHAIN | HAS_SERIES) != 0 {
         return Err(DecodeError::Invalid("a rail with a flag nobody knows"));
     }
-    if flags & (HAS_START | HAS_CHAIN) != 0 && flags & HAS_ORBIT == 0 {
+    if flags & (HAS_START | HAS_CHAIN | HAS_SERIES) != 0 && flags & HAS_ORBIT == 0 {
         return Err(DecodeError::Invalid(
-            "a start or a place in a path of an orbit the rail does not have",
+            "a start, a place in a path or a series of an orbit the rail does not have",
         ));
     }
     let spin = if flags & HAS_SPIN != 0 {
@@ -1099,6 +1183,9 @@ pub fn decode_rail(payload: &[u8]) -> Result<Rail, DecodeError> {
             if orbit.changes == 0 && orbit.predicted == 0 {
                 return Err(DecodeError::Invalid("a place in a path that is none"));
             }
+        }
+        if flags & HAS_SERIES != 0 {
+            orbit = orbit.following(Arc::new(Ephemeris::decode(reader.read_bytes()?)?));
         }
         Some(orbit)
     } else {

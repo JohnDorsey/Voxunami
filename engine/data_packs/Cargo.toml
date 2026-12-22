@@ -9,6 +9,7 @@ description = "Packs of JSON that add blocks and patch others: the reader, the l
 [dependencies]
 ui.workspace = true
 block_models.workspace = true
+ephemeris.workspace = true
 libm = "0.2"
 namespaced_id.workspace = true
 pack_archive = { workspace = true, features = ["import"] }

@@ -10,6 +10,7 @@ use data_packs::{
     Around, Body, BodyContext, FamilyData, OrbitData, SpinData, Weight, read_body,
     read_family_parameters,
 };
+use ephemeris::{Ephemeris, Shape, Term};
 use namespaced_id::NamespacedId;
 use serde_json::json;
 
@@ -180,7 +181,7 @@ fn a_rail_that_is_wrong_says_what_and_where() {
     one(
         with_rail(r#"{ "spinn": {} }"#),
         "/rail/spinn",
-        "unknown key \"spinn\" (did you mean \"spin\"?); the keys here are \"spin\", \"orbit\"",
+        "unknown key \"spinn\" (did you mean \"spin\"?); the keys here are \"spin\", \"orbit\", \"series\"",
     );
     // The spin.
     let spin = |inside: &str| with_rail(&format!(r#"{{ "spin": {{ {inside} }} }}"#));
@@ -698,5 +699,118 @@ fn the_family_reads_its_parameters_again_for_the_world_a_body_is_made_in() {
         read_family_parameters(&none, &moon, 1)
             .unwrap_err()
             .contains("test_game:ball_v1")
+    );
+}
+
+// ---- computed series ----
+
+const RECTANGULAR: &str = r#"{ "seconds_per_unit": 100, "valid": [-50, 50], "axes": [[1,0,0],[0,0,1],[0,-1,0]],
+    "rectangular": { "x": [[0, 7.5, 1.0, 2.0]], "y": [[1, 3.0, 0.5]], "z": [] } }"#;
+const SPHERICAL: &str = r#"{ "seconds_per_unit": 100, "valid": [-50, 50], "axes": [[1,0,0],[0,1,0],[0,0,1]],
+    "spherical": { "mean_longitude": [1,2,3,4,5], "tip_p": [6,0,0,0,0], "tip_q": [7,0,0,0,0],
+        "longitude": [[0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]], "latitude": [], "distance": [[0, 1000.0, 0.0]] } }"#;
+
+fn with_series(series: &str) -> String {
+    with_rail(&format!(
+        r#"{{ "orbit": {{ "around": [0, 0, 0], "radius": 100, "period": 10 }}, "series": {series} }}"#
+    ))
+}
+
+#[test]
+fn a_body_that_goes_round_may_have_the_series_that_says_where_it_is() {
+    let term = |power, amplitude, argument| Term {
+        power,
+        amplitude,
+        argument,
+    };
+    let rail = body(&with_series(RECTANGULAR)).unwrap().1.rail.unwrap();
+    assert_eq!(
+        *rail.series.unwrap(),
+        Ephemeris {
+            seconds_per_unit: 100.0,
+            valid: [-50.0, 50.0],
+            axes: [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],
+            shape: Shape::Rectangular {
+                coordinates: [
+                    vec![term(0, 7.5, [1.0, 2.0, 0.0, 0.0, 0.0])],
+                    vec![term(1, 3.0, [0.5, 0.0, 0.0, 0.0, 0.0])],
+                    Vec::new(),
+                ],
+                turn: Vec::new(),
+            },
+        }
+    );
+    let rail = body(&with_series(SPHERICAL)).unwrap().1.rail.unwrap();
+    assert_eq!(
+        rail.series.unwrap().shape,
+        Shape::Spherical {
+            mean_longitude: [1.0, 2.0, 3.0, 4.0, 5.0],
+            tip: [[6.0, 0.0, 0.0, 0.0, 0.0], [7.0, 0.0, 0.0, 0.0, 0.0]],
+            coordinates: [
+                vec![term(0, 0.1, [0.2, 0.3, 0.4, 0.5, 0.6])],
+                Vec::new(),
+                vec![term(0, 1000.0, [0.0; 5])],
+            ],
+        }
+    );
+    // A rail without one has none.
+    let (_, plain) = body(&with_rail(
+        r#"{ "orbit": { "around": [0, 0, 0], "radius": 100, "period": 10 } }"#,
+    ))
+    .unwrap();
+    assert_eq!(plain.rail.unwrap().series, None);
+}
+
+#[test]
+fn a_series_that_is_wrong_is_refused_and_says_where() {
+    let one = |series: &str, path: &str, said: &str| {
+        let found = errors(&with_series(series));
+        assert!(
+            found.len() == 1 && found[0].contains(path) && found[0].contains(said),
+            "{series}: {found:?}"
+        );
+    };
+    one(
+        &RECTANGULAR.replace("\"seconds_per_unit\": 100", "\"seconds_per_unit\": 0"),
+        "/rail/series/seconds_per_unit",
+        "",
+    );
+    one(
+        &RECTANGULAR.replace("[-50, 50]", "[50, -50]"),
+        "/rail/series",
+        "from a time to a later one",
+    );
+    one(
+        &RECTANGULAR.replace("[0, 7.5, 1.0, 2.0]", "[9, 7.5, 1.0, 2.0]"),
+        "/rail/series/rectangular/x/0/0",
+        "",
+    );
+    one(
+        &RECTANGULAR.replace("[0, 7.5, 1.0, 2.0]", "[0, 7.5]"),
+        "/rail/series/rectangular/x/0",
+        "a term is",
+    );
+    one(
+        &RECTANGULAR.replace("\"z\": []", "\"z\": [], \"turns\": []"),
+        "/rail/series/rectangular/turns",
+        "unknown key",
+    );
+    one(
+        &SPHERICAL.replace("\"tip_p\": [6,0,0,0,0]", "\"tip_p\": [6]"),
+        "/rail/series/spherical/tip_p",
+        "5 numbers",
+    );
+    one(
+        r#"{ "seconds_per_unit": 1, "valid": [0, 1], "axes": [[1,0,0],[0,1,0],[0,0,1]] }"#,
+        "/rail/series",
+        "rectangular",
+    );
+    // A series with no orbit to say how large its path is.
+    let found = errors(&with_rail(&format!(
+        r#"{{ "spin": {{ "axis": [0, 1, 0], "period": 10 }}, "series": {RECTANGULAR} }}"#
+    )));
+    assert!(
+        found.len() == 1 && found[0].contains("give its orbit too"),
+        "{found:?}"
     );
 }

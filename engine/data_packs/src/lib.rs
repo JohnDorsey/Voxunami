@@ -17,6 +17,7 @@ mod manifest;
 mod patch;
 mod pictures;
 mod schema;
+mod series;
 mod shape;
 mod tile;
 mod walk;

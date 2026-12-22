@@ -136,7 +136,7 @@ impl Orbit {
             .map_err(|_| RailError::Invalid("the width of a rail is a number of bits"))?;
         let working = precision.widened_by(BITS_OF_THE_STATE_OVER_THE_ORBIT);
         let own = self.elements.place_at(at.wide(), working)?;
-        let its = of_the_sphere.elements.place_at(its_time.wide(), working)?;
+        let its = of_the_sphere.place_in(its_time, working)?;
         let (around, position, velocity) = match side {
             Side::Out { to } => {
                 let added = |first: &[WideFloat; 3], second: &[WideFloat; 3]| {

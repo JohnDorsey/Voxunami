@@ -1,13 +1,13 @@
 //! The level `voxunami_cave:cosmos` (`docs/specs/cosmos-spec.md`): the real solar system at its real size, for trying rockets, orbits and the map. A new world has it third, with the Sun, the eight
 //! planets and the Moon in it, on rails, where they were at the start of the year 2000, and players who go there arrive on the Earth.
 //!
-//! The positions are checked against a Kepler's equation of this file's own (Newton's method in `f64`, the elements of the JPL table of mean elements for 1800 to 2050 as it gives them, with
-//! the planes turned by the three angles one after the other), and not against the numbers that made the files: what is tested is that the files put each body where the real one was, in the
-//! hand and the axes the game has (the level's +y is the ecliptic's north, +x the vernal equinox, and the ecliptic's +y is the level's -z).
+//! The positions are checked against where JPL Horizons has the real bodies, and not against the numbers that made the files: what is tested is that the files put each body where the
+//! real one was, in the hand and the axes the game has (the level's +y is the ecliptic's north, +x the vernal equinox, and the ecliptic's +y is the level's -z). The orbits of the files (the
+//! elements of the JPL table of mean elements for 1800 to 2050) say how large each path is and how long it takes; where a body is, its computed series says (`cosmos_series.rs`).
 
 mod common;
 
-use common::{SEED, length, minus, ship_id};
+use common::{SEED, horizons_places, length, minus, ship_id};
 use game_shell::{GameContent, GameDefinition};
 use voxel_space::{GridId, LevelIndex};
 use voxunami_cave::content::{CaveContent, cosmos_id, mini_cosmos_id, overworld_id};
@@ -38,110 +38,6 @@ fn real(name: &str) -> (f64, f64, (f64, f64)) {
         "neptune" => (24_622_000.0, 6.835103145462294e15, (0.0, 14_000.0)),
         _ => unreachable!(),
     }
-}
-
-/// The JPL elements at J2000: the semi-major axis (AU), the eccentricity, the inclination, the mean longitude, the longitude of the perihelion and the longitude of the ascending node
-/// (degrees), about the mean ecliptic and equinox of J2000.
-fn jpl(name: &str) -> [f64; 6] {
-    match name {
-        "mercury" => [
-            0.38709927,
-            0.20563593,
-            7.00497902,
-            252.25032350,
-            77.45779628,
-            48.33076593,
-        ],
-        "venus" => [
-            0.72333566,
-            0.00677672,
-            3.39467605,
-            181.97909950,
-            131.60246718,
-            76.67984255,
-        ],
-        "earth" => [
-            1.00000261,
-            0.01671123,
-            -0.00001531,
-            100.46457166,
-            102.93768193,
-            0.0,
-        ],
-        "mars" => [
-            1.52371034,
-            0.09339410,
-            1.84969142,
-            -4.55343205,
-            -23.94362959,
-            49.55953891,
-        ],
-        "jupiter" => [
-            5.20288700,
-            0.04838624,
-            1.30439695,
-            34.39644051,
-            14.72847983,
-            100.47390909,
-        ],
-        "saturn" => [
-            9.53667594,
-            0.05386179,
-            2.48599187,
-            49.95424423,
-            92.59887831,
-            113.66242448,
-        ],
-        "uranus" => [
-            19.18916464,
-            0.04725744,
-            0.77263783,
-            313.23810451,
-            170.95427630,
-            74.01692503,
-        ],
-        "neptune" => [
-            30.06992276,
-            0.00859048,
-            1.77004347,
-            -55.12002969,
-            44.96476227,
-            131.78422574,
-        ],
-        _ => unreachable!(),
-    }
-}
-
-/// Where a body with these elements is, from what it goes round, in the ecliptic's axes (X to the vernal equinox, Z north), `seconds` after J2000: the elements are
-/// `[a, e, i, node, argument of the nearest point, mean anomaly at J2000]` (metres, degrees) and the mean motion is for `mu`.
-fn ecliptic_position(elements: [f64; 6], mu: f64, seconds: f64) -> [f64; 3] {
-    let [a, e, i, node, argument, anomaly] = elements;
-    let motion = (mu / (a * a * a)).sqrt();
-    let mean = anomaly.to_radians() + motion * seconds;
-    // Newton's method for Kepler's equation.
-    let mut eccentric = mean + e * libm::sin(mean);
-    for _ in 0..60 {
-        eccentric -=
-            (eccentric - e * libm::sin(eccentric) - mean) / (1.0 - e * libm::cos(eccentric));
-    }
-    let (x, y) = (
-        a * (libm::cos(eccentric) - e),
-        a * (1.0 - e * e).sqrt() * libm::sin(eccentric),
-    );
-    let (i, node, w) = (i.to_radians(), node.to_radians(), argument.to_radians());
-    let (cw, sw, ci, si, co, so) = (
-        libm::cos(w),
-        libm::sin(w),
-        libm::cos(i),
-        libm::sin(i),
-        libm::cos(node),
-        libm::sin(node),
-    );
-    [
-        (cw * co - sw * so * ci) * x + (-sw * co - cw * so * ci) * y,
-        (cw * so + sw * co * ci) * x + (-sw * so + cw * co * ci) * y,
-        (sw * si) * x + (cw * si) * y,
-    ]
 }
 
 /// The ecliptic's axes in the level's: +x the vernal equinox, +y north, +z the ecliptic's -Y.
@@ -261,46 +157,32 @@ fn each_body_weighs_what_the_real_one_does_and_pulls_at_its_surface_as_the_real_
 fn the_bodies_are_where_the_real_ones_were_at_the_start_of_the_year_2000_in_the_axes_of_the_level()
 {
     let world = a_world();
-    let (_, sun_mu, _) = real("sun");
     let position_of = |name: &str| world.ship(name).pose.position.in_voxels();
     // The Sun is at the origin of the level.
     assert_eq!(position_of("sun"), [0.0; 3]);
-    let mut earth = [0.0; 3];
-    for name in [
-        "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune",
-    ] {
-        let [a, e, i, mean_longitude, varpi, node] = jpl(name);
-        let elements = [a * AU, e, i, node, varpi - node, mean_longitude - varpi];
-        let wanted = in_the_level(ecliptic_position(elements, sun_mu, 0.0));
-        let found = position_of(name);
+    // Where JPL Horizons has each body at J2000 (the planets from the Sun, the Moon from the Earth), to a ten-thousandth of its distance, which is well under a hundredth of a
+    // degree; and not the least bit of a turn or a mirror image.
+    let real = horizons_places();
+    let earth = position_of("earth");
+    for name in NAMES {
+        if name == "sun" {
+            continue;
+        }
+        let (_, _, place) = real
+            .iter()
+            .find(|(body, day, _)| body == name && *day == 2_451_545.0)
+            .expect("the reference has every body at J2000");
+        let wanted = place.map(|kilometres| kilometres * 1000.0);
+        let found = match name {
+            "moon" => minus(position_of("moon"), earth),
+            _ => position_of(name),
+        };
         let wrong = length(minus(found, wanted));
-        // Where the real one was to a ten-millionth of its distance, and not the least bit of a turn or a mirror image.
         assert!(
-            wrong < a * AU * 1e-7,
+            wrong < length(wanted) * 1e-4,
             "{name}: at {found:?}, where the real one was at {wanted:?} ({wrong} metres out)"
         );
-        if name == "earth" {
-            earth = found;
-        }
     }
-    // The Moon is where its elements about the Earth put it from the Earth (the ecliptic's, Meeus's mean elements at J2000).
-    let moon_elements = [
-        384_400_000.0,
-        0.0549,
-        5.145,
-        125.0445,
-        93.2721 - 134.9634,
-        134.9634,
-    ];
-    let (_, earth_mu, _) = real("earth");
-    let (_, moon_mu, _) = real("moon");
-    let from_the_earth = in_the_level(ecliptic_position(moon_elements, earth_mu + moon_mu, 0.0));
-    let moon = minus(position_of("moon"), earth);
-    // (The orbit's period is the real month, and not the one the Earth's mass alone gives, so the position at time 0 is the one that depends on neither.)
-    assert!(
-        length(minus(moon, from_the_earth)) < 384_400_000.0 * 1e-7,
-        "the Moon is {moon:?} from the Earth, where it was {from_the_earth:?}"
-    );
     // Anchors from the real sky, not from the files: the Earth at J2000 is at a heliocentric longitude of 100.4 degrees (the Sun is seen at 280.4 from the Earth, which is
     // the start of January near the shortest distance of the year, 0.9833 of an astronomical unit), and 23.4 degrees of the pole's tilt to the ecliptic.
     let longitude = libm::atan2(-earth[2], earth[0])

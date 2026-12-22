@@ -3,11 +3,13 @@
 
 use std::sync::Arc;
 
+use ephemeris::Ephemeris;
 use namespaced_id::NamespacedId;
 use serde_json::{Map, Value};
 
 use crate::error::PackErrors;
 use crate::family::{FamilyData, FamilyParameters};
+use crate::series::read_series;
 use crate::walk::{Path, Walk, quoted};
 
 const KEYS: [&str; 8] = [
@@ -21,7 +23,7 @@ const KEYS: [&str; 8] = [
     "rail",
 ];
 const TERRAIN_KEYS: [&str; 2] = ["family", "parameters"];
-const RAIL_KEYS: [&str; 2] = ["spin", "orbit"];
+const RAIL_KEYS: [&str; 3] = ["spin", "orbit", "series"];
 const SPIN_KEYS: [&str; 3] = ["axis", "period", "angle"];
 const ORBIT_KEYS: [&str; 8] = [
     "around",
@@ -90,6 +92,8 @@ pub struct OrbitData {
 pub struct BodyRail {
     pub spin: Option<SpinData>,
     pub orbit: Option<OrbitData>,
+    /// The computed series that says where the body is, in place of the ellipse of `orbit`, which still says how large its path is and how long it takes (only with an orbit).
+    pub series: Option<Arc<Ephemeris>>,
 }
 
 /// A body as a file describes it.
@@ -388,9 +392,23 @@ fn read_rail(walk: &mut Walk, value: &Value, path: &Path) -> Option<BodyRail> {
         Some(orbit) => read_orbit(walk, orbit, &path.key("orbit")).map(Some),
         None => Some(None),
     };
+    let series = match object.get("series") {
+        Some(series) => {
+            let series_path = path.key("series");
+            if !object.contains_key("orbit") {
+                walk.fail(
+                    &series_path,
+                    "a series says where a body that goes round is: give its orbit too, which says how large its path is and how long it takes",
+                );
+            }
+            read_series(walk, series, &series_path).map(|series| Some(Arc::new(series)))
+        }
+        None => Some(None),
+    };
     Some(BodyRail {
         spin: spin?,
         orbit: orbit?,
+        series: series?,
     })
 }
 

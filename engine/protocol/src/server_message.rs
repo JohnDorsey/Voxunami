@@ -157,8 +157,9 @@ pub struct GridState {
     pub content: GridContent,
 }
 
-/// The most bytes a rail may have on the wire, as `world_storage::rail::encode_rail` writes it (a rail of 128-bit elements is 78 to 155): a longer one is malformed.
-pub const MAXIMUM_RAIL_LENGTH: usize = 4096;
+/// The most bytes a rail may have on the wire, as `world_storage::rail::encode_rail` writes it: a longer one is malformed. A rail of 128-bit elements is 78 to 155; that of a
+/// natural body of the sky carries its computed series, up to some 50,000 (`docs/specs/time-warp-spec.md`, section 5).
+pub const MAXIMUM_RAIL_LENGTH: usize = 256 * 1024;
 
 /// What a client is told of how a ship moves: its rail, or that the server poses it again (`docs/specs/rail-messages-spec.md`, section 4).
 #[derive(Clone, Debug, PartialEq, Eq)]

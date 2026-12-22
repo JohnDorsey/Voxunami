@@ -350,8 +350,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // 2026-12-11 (squishy blocks, phase 5): the declarations of `engine:squish_slow_return`, `squish_firming` and `squish_crumple` make the package 440 bytes longer in every game and move the stream's hash; the saved world's hash did not move. Control, run: with the three taken out, the old pins passed.
 // Rails told once (2026-12-15; protocol 23): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
 // Time warp (2026-12-21; protocol 24): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 23, the old pins passed.
+// The sky's real dates (2026-12-22; protocol 25): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 24, the old pins passed.
 const PINNED: (u64, usize, u64) = (
-    7_106_731_451_016_866_968,
+    18_270_804_420_487_978_334,
     60_693,
     15_563_235_043_056_448_435,
 );

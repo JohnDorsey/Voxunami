@@ -230,6 +230,13 @@ fn what_is_written_is_read_back_and_broken_bytes_are_refused() {
         a_circle(5.0, 2.0, 1.0),
     ] {
         let bytes = ephemeris.encode();
+        // What is said of the length is not under what is written, and not much over.
+        let said = ephemeris.encoded_length();
+        assert!(
+            said >= bytes.len() && said < bytes.len() + 200,
+            "{said} for {}",
+            bytes.len()
+        );
         assert_eq!(Ephemeris::decode(&bytes).as_ref(), Ok(&ephemeris));
         for end in 0..bytes.len() {
             assert!(Ephemeris::decode(&bytes[..end]).is_err(), "cut at {end}");
