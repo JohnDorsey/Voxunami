@@ -2304,9 +2304,10 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         if rate == 1 {
             return None;
         }
-        let date = world_storage::describe_sky_date(
+        let date = world_storage::describe_date(
             world.sky_date(),
             world.server_info().ticks_per_second,
+            world.sky_calendar(),
         );
         Some(match rate {
             0 => format!("the sky stands | {date}"),
@@ -2616,6 +2617,7 @@ mod package_tests {
             ticks_per_second: 20,
             tick: Tick::new(0),
             sky_date: 0,
+            sky_calendar: None,
             world_description: description,
             package: package.encode(),
         })

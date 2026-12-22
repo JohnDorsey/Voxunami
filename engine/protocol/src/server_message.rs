@@ -77,6 +77,9 @@ pub struct Welcome {
     /// The sky date at that tick (`world_storage::WorldTimes::sky_date`): where the planets and the sun are, a tick of the world's clock that is saved with the world and
     /// goes on across a restart, and that may have been set. The client adds one for each tick it is told of, and places the planets on their rails and the sun by it.
     pub sky_date: i64,
+    /// The calendar of the world's sky, if it has one (`world_storage::SkyCalendar`): the first and last second from time 0 that its dates are promised for. A client says
+    /// dates by it.
+    pub sky_calendar: Option<[i64; 2]>,
     /// A world file holding the world's shape without its contents (`WorldData::describe`): seed,
     /// registry tables, channels, and each level's name and generator setup. Loading it is how a
     /// client learns the numbering every brick and edit below uses, and which level each level
@@ -341,6 +344,10 @@ impl ServerMessage {
                 writer.write_u32(welcome.ticks_per_second);
                 writer.write_u64(welcome.tick.get());
                 writer.write_u64(welcome.sky_date.cast_unsigned());
+                writer.write_u8(u8::from(welcome.sky_calendar.is_some()));
+                for second in welcome.sky_calendar.iter().flatten() {
+                    writer.write_u64(second.cast_unsigned());
+                }
                 writer.write_bytes(&welcome.world_description);
                 writer.write_bytes(&welcome.package);
             }
@@ -575,6 +582,19 @@ impl ServerMessage {
                 ticks_per_second: reader.read_u32()?,
                 tick: Tick::new(reader.read_u64()?),
                 sky_date: reader.read_u64()?.cast_signed(),
+                sky_calendar: match reader.read_u8()? {
+                    0 => None,
+                    1 => Some([
+                        reader.read_u64()?.cast_signed(),
+                        reader.read_u64()?.cast_signed(),
+                    ]),
+                    _ => {
+                        return Err(DecodeError::Invalid(
+                            "a calendar that is neither there nor not",
+                        )
+                        .into());
+                    }
+                },
                 world_description: reader.read_bytes()?.to_vec(),
                 package: reader.read_bytes()?.to_vec(),
             }),
@@ -1072,6 +1092,7 @@ mod tests {
                 ticks_per_second: 20,
                 tick: Tick::new(12_345),
                 sky_date: 9_876_543_210,
+                sky_calendar: Some([i64::MIN, 94_000_000_000]),
                 world_description: vec![5; 40],
                 package: vec![6; 25],
             }),
@@ -1360,21 +1381,23 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_of_the_world_is_in_the_welcome_after_the_tick_and_before_the_description() {
-        let welcome = ServerMessage::Welcome(Welcome {
-            protocol_version: 0x0A0B_0C0D,
-            game: id("a:b"),
-            client: ClientId::new(1),
-            nickname: Nickname::parse("Alex").unwrap(),
-            ticks_per_second: 20,
-            tick: Tick::new(0x0102),
-            sky_date: 0x1112_1314_1516_1718,
-            world_description: vec![0xDE],
-            package: vec![0xAD],
-        });
-        assert_eq!(
-            welcome.encode(),
-            [
+    fn the_clock_and_calendar_of_the_world_are_in_the_welcome_before_the_description() {
+        let welcome = |sky_calendar| {
+            ServerMessage::Welcome(Welcome {
+                protocol_version: 0x0A0B_0C0D,
+                game: id("a:b"),
+                client: ClientId::new(1),
+                nickname: Nickname::parse("Alex").unwrap(),
+                ticks_per_second: 20,
+                tick: Tick::new(0x0102),
+                sky_date: 0x1112_1314_1516_1718,
+                sky_calendar,
+                world_description: vec![0xDE],
+                package: vec![0xAD],
+            })
+        };
+        let layout = |calendar: &[u8]| {
+            let mut bytes = vec![
                 1, // the kind
                 0x0D, 0x0C, 0x0B, 0x0A, // the version
                 3, b'a', b':', b'b', // the game
@@ -1383,9 +1406,29 @@ mod tests {
                 20, 0, 0, 0, // ticks per second
                 2, 1, 0, 0, 0, 0, 0, 0, // the tick
                 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // the clock
-                1, 0xDE, // the description
-                1, 0xAD, // the package
-            ]
+            ];
+            bytes.extend_from_slice(calendar);
+            bytes.extend_from_slice(&[1, 0xDE]); // the description
+            bytes.extend_from_slice(&[1, 0xAD]); // the package
+            bytes
+        };
+        // No calendar is one byte; a calendar is that byte, then the first and the last second its dates are promised for.
+        assert_eq!(welcome(None).encode(), layout(&[0]));
+        let calendar = Some([0x2122_2324_2526_2728, -2]);
+        assert_eq!(
+            welcome(calendar).encode(),
+            layout(&[
+                1, 0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF,
+                0xFF, 0xFF, 0xFF
+            ])
+        );
+        assert_eq!(
+            ServerMessage::decode(&welcome(calendar).encode()).unwrap(),
+            welcome(calendar)
+        );
+        assert!(
+            ServerMessage::decode(&layout(&[2])).is_err(),
+            "the byte that says whether there is a calendar must be 0 or 1"
         );
     }
 

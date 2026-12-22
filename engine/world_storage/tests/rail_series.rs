@@ -6,7 +6,11 @@ use std::sync::Arc;
 
 use ephemeris::{Ephemeris, Shape, Term};
 use voxel_space::GridId;
+use world_storage::container::read_container;
+use world_storage::engine_sections::sky_calendar_id;
 use world_storage::rail::{Centre, Orbit, Rail, RailMemo, RailTime, decode_rail, encode_rail};
+use world_storage::test_support::{ALL_PLUGINS, Game, sample_world};
+use world_storage::{MemoryShipFiles, SkyCalendar};
 
 const TICKS_PER_SECOND: u32 = 20;
 
@@ -131,4 +135,60 @@ fn a_rail_keeps_its_series_in_its_bytes() {
     });
     broken[0] |= 16;
     assert!(decode_rail(&broken).is_err());
+}
+
+#[test]
+fn a_world_with_a_series_has_a_calendar_and_keeps_it_when_the_body_is_not_to_be_asked() {
+    let mut game = Game::new(&ALL_PLUGINS);
+    let mut world = sample_world(&game);
+    assert_eq!(world.sky_calendar(), None);
+    let without = game.save(&world);
+    let body = game.sample_ship(&world, 0);
+    let body = world.grids_mut().create(body);
+    world.grids_mut().get_mut(body).unwrap().rail = Some(a_rail());
+    assert_eq!(
+        world.sky_calendar(),
+        Some(SkyCalendar {
+            first: -1_000_000_000,
+            last: 1_000_000_000
+        })
+    );
+    // Two bodies are good where both are.
+    let other = game.sample_ship(&world, 0);
+    let other = world.grids_mut().create(other);
+    let mut series = a_series();
+    series.valid = [-5.0, 2.0e9];
+    world.grids_mut().get_mut(other).unwrap().rail = Some(Rail {
+        spin: None,
+        orbit: Some(an_ellipse().following(Arc::new(series))),
+    });
+    let both = Some(SkyCalendar {
+        first: -5,
+        last: 1_000_000_000,
+    });
+    assert_eq!(world.sky_calendar(), both);
+    // A world saved with its ships in memory says it, and a loaded one, whose ships are all in files, has it.
+    let bytes = world.save_with_ships(&game.registries()).unwrap().world;
+    let (mut loaded, _) = game.load(&bytes).unwrap();
+    assert!(loaded.grids().is_empty());
+    assert_eq!(loaded.sky_calendar(), both);
+    assert_eq!(
+        loaded.save_with_ships(&game.registries()).unwrap().world,
+        bytes
+    );
+    // And one whose bodies were put in files before it was saved.
+    let mut files = MemoryShipFiles::new();
+    let format = world.ship_format(&game.registries()).unwrap();
+    for id in [body, other] {
+        world.park_ship(id, false, &mut files, &format).unwrap();
+    }
+    assert_eq!(world.sky_calendar(), both);
+    // A world that never had a series writes nothing about one.
+    let has = |bytes: &[u8]| {
+        read_container(bytes)
+            .unwrap()
+            .iter()
+            .any(|section| section.identifier == sky_calendar_id())
+    };
+    assert!(has(&bytes) && !has(&without));
 }

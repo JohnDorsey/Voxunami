@@ -171,6 +171,7 @@ mod tests {
             ticks_per_second: 20,
             tick: Tick::ZERO,
             sky_date: 0,
+            sky_calendar: None,
             world_description: Vec::new(),
             package: Vec::new(),
         });

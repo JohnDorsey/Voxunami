@@ -1,4 +1,4 @@
-# Time warp (design; **phase 1 of section 6 built 2026-12-20, the rest not**; drafted 2026-12-16, the owner's answers of 2026-12-20 written in, the last two included)
+# Time warp (design; **phases 1 to 6 of section 6 built 2026-12-20 to 22**, phase 7 not; drafted 2026-12-16, the owner's answers of 2026-12-20 written in, the last two included)
 
 Step after step 4 of `many-bodies-options.md` (rails told to clients once, `rail-messages-spec.md`). The owner wants the date set to anything, the rate at which time advances for rails
 changed, and ships in atmospheres or landed **not** to have their motion affected; crops to grow quickly before a player's eyes while dropped items do not vanish faster (item expiry is a
@@ -91,7 +91,7 @@ Both make a **new kind of rail** for natural bodies; ships' rails do not change.
 3. **The atmosphere** — **built** (section 10): its height on a body; rails above it however low; entry into the air computed.
 4. **Rate and date** — **built, but for the drawing of the sky at high rates** (section 11): messages (protocol 24), the welcome, `/time`, settle and hold. The end-to-end test: a landed player and a jump of a year, the player's place against the ground the same bits before and after.
 5. **Encounters** (section 4) — **built** (section 12).
-6. **Historical dates** (section 5), then the comparison of section 2 run again as its test. **Until then a date is a number, not a promise, and the game must not say otherwise.**
+6. **Historical dates** (section 5), then the comparison of section 2 run again as its test — **built** (section 13).
 7. Later, if wanted: the server setting that holds everyone at 1 while anyone is in an atmosphere.
 
 ## 7. Open
@@ -164,4 +164,22 @@ No question is open with the owner. To be measured before it is promised: that t
 - **A predicted path** shows entries. It follows an orbit for 8 of the longest periods at most (and 40,000 looks), and says `PredictionEnd::NothingAsFarAsSearched` where a body may yet be come to past that.
 - **Not built**: a free ship inside a moon's sphere where the planet pulls more is still not put on a rail (it is there as `planet_that_pulls_most` picks it, then refused for the moon), so it holds the warp until it drifts in or out
   (as before this phase). Entering is looked for only among the bodies that go round what the ship goes round (a moon of a moon is come to from its moon's sphere, not from the planet's).
+
+## 13. Phase 6 as built (2026-12-22)
+
+- **The places** (`engine/ephemeris`, `tools/make_series.py`, `tools/data/series/`): VSOP87A for the eight planets and ELP2000-82B for the Moon, trimmed and corrected as section 5 says, evaluated with `libm`. **The series is part of the body's rail**
+  (`Orbit::series`): saved with the world, told to a client in the rail's bytes, with no table of theories on either side, and open to any pack (`rail.series` in a body file). The orbit's ellipse stays and says how large the path is and how long it takes
+  (the sphere of influence, the search for meetings, the line on the map). Outside the dates a series is made for it goes on at the steady rate it had at the end.
+- **Encounters** follow the series (`wide_kepler::Followed`): the search's bounds are the ellipse's, a tenth wide of them; the bodies stray by 0.04 at most (Neptune's pull), and a test holds them to 0.08 over all their dates.
+  The hand-over takes the body from its series too (it took it from the ellipse at first: a test caught it).
+- **The Earth's turn** (`rail::Precession`): its axis goes round the ecliptic's pole in 25,772 years, its day is counted from the equinox (86,164.0905 s), and at time 0 its meridian of longitude 0 (the body's +x) is where Greenwich was.
+  Against JPL Horizons at eleven dates the Sun stands within 0.24 degrees of height and 0.84 of right ascension from 3000 BC to 3000 AD (the tilt is not changed, and was 0.6 degrees more in 3000 BC), and near today is over the longitude it is really over.
+- **The calendar** (`world_storage::CalendarTime`, `SkyCalendar`): Julian before 15 October 1582, Gregorian from then, BC years, noon of 1 January 2000 at tick 0, and the time of day is the sky's steady clock's (TT, so 64 to 70 seconds ahead of civil
+  time today, and hours ahead in antiquity). A world has a calendar **if its sky has a series**: the world file remembers it (`engine:sky_calendar`), the welcome says it, `/time set 1969-07-20 20:17` and `44BC-03-15` set it, and `/time` and the screen say days.
+  A date outside those every series is made for is called **approximate**. A world with no series says amounts of time, as before.
+- **The wire (protocols 25 and 26)**: a rail may carry a series and a turn of its axis and may be 256 KiB (25); the welcome says the calendar (26).
+- **Checked against JPL** through a new world, at thirteen dates the corrections were not fitted to (`tests/cosmos_series.rs`): the worst direction from the Earth is 0.024 degrees (Neptune), the Moon's 0.0024.
+
+**Not done**: the ground of no body is its real ground, so only the Earth's turn is real and no map is; the other bodies turn about a fixed axis from an angle of nothing (the Moon keeps one face to the Earth, not its real one); the tilt of the Earth's
+axis stays today's; nothing models the unsteadiness of the Earth's turning, so where an ancient eclipse fell on the ground is not promised; a ship's own rail knows nothing of the Sun's pull on the Moon (the Moon it goes round moves as the real one, and its month against the ship's ellipse is 0.47 percent off the mass's).
 

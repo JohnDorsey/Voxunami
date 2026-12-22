@@ -2,8 +2,10 @@
 
 mod common;
 
-use common::{Player, Rig};
+use common::{Player, Rig, SEED};
+use game_shell::GameContent;
 use plugin_host::Roots;
+use voxunami_cave::content::CaveContent;
 
 fn key_of(who: u8) -> protocol::PlayerKey {
     game_shell::Identity::from_secret([who; 32]).player_key()
@@ -139,6 +141,12 @@ fn the_date_is_set_and_moved_in_the_unit_given_and_the_world_goes_on_from_it() {
     );
     // Play time was not touched by either (it is the ticks that were run).
     assert!(rig.server.world().clock() - play < 100);
+    // This world has no solar system, so its sky has no calendar.
+    let dated = say(&mut rig, &mut root, "/time set 1969-07-20");
+    assert!(
+        dated.iter().any(|reply| reply.contains("no calendar")),
+        "{dated:?}"
+    );
     let bad = say(&mut rig, &mut root, "/time set 3 fortnights");
     assert!(
         bad.iter().any(|reply| reply.contains("fortnights")),
@@ -164,4 +172,73 @@ fn the_screen_says_the_rate_and_the_date_while_the_sky_does_not_go_at_the_pace_o
     rig.step();
     rig.settle(&mut [&mut root]);
     assert_eq!(root.time_line(), None);
+}
+
+#[test]
+fn the_date_may_be_set_to_a_day_of_the_calendar_and_one_the_sky_is_not_promised_for_is_called_approximate()
+ {
+    // The world of a new game, with the solar system in it.
+    let content = CaveContent::new();
+    let world = content.new_world(SEED);
+    let mut rig = Rig::with_world(content, world);
+    let mut root = joined(&mut rig);
+    for (command, said) in [
+        ("/time set 1969-07-20 20:17", "20 July 1969, 20:17"),
+        ("/time set 1066-10-14", "14 October 1066, 12:00"),
+        ("/time set 44BC-03-15 11:00", "15 March 44 BC, 11:00"),
+        ("/time set 3000BC-01-02", "2 January 3000 BC, 12:00"),
+        ("/time set 2999-12-31", "31 December 2999, 12:00"),
+        (
+            "/time set 4000BC-01-01",
+            "1 January 4000 BC, 12:00 (approximate)",
+        ),
+        (
+            "/time set 5000-01-01",
+            "1 January 5000, 12:00 (approximate)",
+        ),
+    ] {
+        let replies = say(&mut rig, &mut root, command);
+        assert_eq!(replies, [format!("the date is {said}")], "{command}");
+    }
+    // The sky is put there: the date of the world is the ticks of that day from noon of 1 January 2000 (and the few that have gone since).
+    say(&mut rig, &mut root, "/time set 2000-01-02");
+    let date = rig.server.world().sky_date();
+    assert!((86_400 * 20..86_400 * 20 + 100).contains(&date), "{date}");
+    let shown = say(&mut rig, &mut root, "/time");
+    assert_eq!(
+        shown,
+        ["the date is 2 January 2000, 12:00; the rate is 1, the pace of play"]
+    );
+    let before = rig.server.world().sky_date();
+    for (command, said) in [
+        ("/time set 1582-10-10", "there is no day 1582-10-10"),
+        ("/time set 2001-02-29", "there is no day 2001-02-29"),
+        (
+            "/time set 1969-07-20 2017",
+            "\"2017\" is not a time of day: write it as 20:17",
+        ),
+        (
+            "/time skip 1969-07-20",
+            "\"1969-07-20\" is not an amount of time",
+        ),
+    ] {
+        let replies = say(&mut rig, &mut root, command);
+        assert!(
+            replies.iter().any(|reply| reply.contains(said)),
+            "{command}: {replies:?}"
+        );
+    }
+    assert!(
+        rig.server.world().sky_date() - before < 100,
+        "nothing was set"
+    );
+    // And the screen says the day with the rate: the client was told of the calendar when it joined.
+    say(&mut rig, &mut root, "/time set 1969-07-20 20:17");
+    say(&mut rig, &mut root, "/time rate 20");
+    rig.step();
+    rig.settle(&mut [&mut root]);
+    assert_eq!(
+        root.time_line().expect("a line while the rate is not 1"),
+        "time x20 | 20 July 1969, 20:17"
+    );
 }

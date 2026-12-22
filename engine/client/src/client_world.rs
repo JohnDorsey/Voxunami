@@ -9,7 +9,9 @@ use voxel_space::{
     BrickBox, BrickCoordinate, GridId, GridPose, LevelIndex, Orientation, WorldPosition,
 };
 use world_storage::rail::RailMemo;
-use world_storage::{LevelData, LoadContext, LoadReport, ParsedWorld, SourceTranslator, WorldData};
+use world_storage::{
+    LevelData, LoadContext, LoadReport, ParsedWorld, SkyCalendar, SourceTranslator, WorldData,
+};
 
 use crate::client_entities::{ClientEntities, ClientEntity};
 use crate::client_grids::ClientGrids;
@@ -132,6 +134,8 @@ pub struct ClientWorld {
     /// The sky date at `tick`, and how many ticks of it a tick brings (1 at the pace of play: `ServerMessage::TimeRateSet`).
     sky_date: i64,
     sky_rate: u64,
+    /// The calendar of the world's sky, if it has one, as the welcome said.
+    sky_calendar: Option<SkyCalendar>,
     /// The rate the server set in this tick, to take hold at its end.
     pending_rate: Option<u64>,
     watched: Option<(LevelIndex, BrickBox)>,
@@ -177,6 +181,9 @@ impl ClientWorld {
                 verifies_edit_digests,
                 tick: welcome.tick,
                 sky_date: welcome.sky_date,
+                sky_calendar: welcome
+                    .sky_calendar
+                    .map(|[first, last]| SkyCalendar { first, last }),
                 sky_rate: 1,
                 pending_rate: None,
                 watched: None,
@@ -210,6 +217,11 @@ impl ClientWorld {
     /// the server says). It is the server's, saved with the world and settable, and not the count of ticks since this program connected.
     pub fn sky_date(&self) -> i64 {
         self.sky_date
+    }
+
+    /// The calendar that says what day a sky date is, if the world's sky has one.
+    pub fn sky_calendar(&self) -> Option<SkyCalendar> {
+        self.sky_calendar
     }
 
     /// How many ticks of the sky date a tick brings: 1 at the pace of play, more in a time warp, 0 while the sky stands (`ServerMessage::TimeRateSet`).

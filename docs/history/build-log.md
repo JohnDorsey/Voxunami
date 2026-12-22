@@ -3446,3 +3446,14 @@ The rule is in `decisions/world-and-sky.md`. **Why it was missing:** the owner a
 
 **Not done:** there is still no client message or button for the prediction; the check runs on the server's thread (costs in the decision); a narrowing check searches for each moon again, though the path it checks already says where they are met.
 
+## Time warp, phase 6: historical dates (2026-12-22)
+
+Built as `specs/time-warp-spec.md` section 13 says. The theories' files (7.7 MB) were downloaded from the IMCCE with the owner's yes; they state no licence, and the trimmed numbers are in `tools/data/series/` (174 KB).
+
+**Found on the way, each with a test:** the published Moon theory is 0.89 degrees out in 3000 BC (six fitted numbers bring it to 0.008); a hand-over at a moon's sphere still took the moon from its ellipse; a world saved after its planets were put in files
+would have forgotten that its sky has a calendar (they are in files after every load).
+
+**Checked:** against JPL Horizons at dates nothing was fitted to, through a new world; the recorded sessions moved for the protocol's number (25, then 26 for the calendar in the welcome) and for the welcome's one byte, each with its control. **Not checked:** Linux, graphics tests, a window.
+
+**The test gate, fixed here:** a `cargo clean` removed built test programs while the gate ran; each of its workers died at the first one missing, and the run passed with 11 programs of 326. A program that cannot be started, or is never run, now fails it (`tools/test_gate_test.py`).
+

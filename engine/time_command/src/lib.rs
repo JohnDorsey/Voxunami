@@ -1,13 +1,13 @@
 //! `/time` (`docs/specs/time-warp-spec.md`, phase 4): shows the date of the sky and the rate of time, sets the rate, and sets or moves the date. Setting is for ops until an
 //! administrator says otherwise (the permission is `engine:time`, with `.rate`, `.set` and `.skip`).
 //!
-//! **A date is counted from the day the world began** and says nothing of a calendar: until the sky has the real dates of history (phase 6) the command does not pretend
-//! to. The rate is a whole number of ticks of the sky for each tick of play, up to what the server allows; 1 is the pace of play and 0 stops the sky.
+//! Where the sky has computed series of the planets (phase 6) a date is a day of the calendar (`world_storage::CalendarTime`), and `/time set` takes one; elsewhere a date is
+//! an amount of time from the day the world began, and the command does not pretend it is anything else.
 
 use namespaced_id::NamespacedId;
 use plugin_host::{Argument, CommandClass, CommandSpec, DefaultAccess, Plugin, Registrar};
 use server::ServerWorld;
-use world_storage::describe_sky_date;
+use world_storage::{CalendarTime, describe_date};
 
 /// The command `/time`.
 #[derive(Debug, Default)]
@@ -39,7 +39,7 @@ impl Plugin for TimePlugin {
                 .subcommand(
                     CommandSpec::new(
                         "set",
-                        "sets the date to an amount of time after the world began (before it if negative), in seconds, minutes, hours, days or years",
+                        "sets the date: a day of the calendar (1969-07-20 20:17, 44BC-03-15) where the sky has one, or an amount of time after the world began (before it if negative) in seconds, minutes, hours, days or years",
                     )
                     .class(CommandClass::Change)
                     .default_access(DefaultAccess::Ops)
@@ -112,7 +112,11 @@ pub fn ticks_of(amount: &str, unit: Option<&str>, ticks_per_second: u32) -> Resu
 
 fn describe(world: &ServerWorld) -> String {
     let ticks_per_second = world.ticks_per_second();
-    let date = describe_sky_date(world.data().sky_date(), ticks_per_second);
+    let date = describe_date(
+        world.data().sky_date(),
+        ticks_per_second,
+        world.data().sky_calendar(),
+    );
     let asked = world.time_rate();
     let going = world.time_rate_in_force();
     let rate = match (asked, going) {
@@ -158,23 +162,43 @@ fn move_the_date(
     relative: bool,
     who: &str,
 ) -> Result<String, String> {
-    let ticks = ticks_of(amount, unit, world.ticks_per_second())?;
-    let now = world.data().sky_date();
-    let date = if relative {
-        now.checked_add(ticks)
-            .ok_or_else(|| "that is more time than the sky can hold".to_owned())?
+    let ticks_per_second = world.ticks_per_second();
+    let calendar = world.data().sky_calendar();
+    let date = if !relative && CalendarTime::parse(amount, None).is_some() {
+        if calendar.is_none() {
+            return Err("the sky here has no calendar: set the date by an amount of time after the world began".to_owned());
+        }
+        day_asked(amount, unit, ticks_per_second)?
     } else {
-        ticks
+        let ticks = ticks_of(amount, unit, ticks_per_second)?;
+        if relative {
+            world
+                .data()
+                .sky_date()
+                .checked_add(ticks)
+                .ok_or_else(|| "that is more time than the sky can hold".to_owned())?
+        } else {
+            ticks
+        }
     };
     world.set_date(date);
-    world.say_to_everyone(&format!(
-        "{who} set the date to {}",
-        describe_sky_date(date, world.ticks_per_second())
-    ));
-    Ok(format!(
-        "the date is {}",
-        describe_sky_date(date, world.ticks_per_second())
-    ))
+    let said = describe_date(date, ticks_per_second, calendar);
+    world.say_to_everyone(&format!("{who} set the date to {said}"));
+    Ok(format!("the date is {said}"))
+}
+
+/// The sky date of the day `day` (`1969-07-20`) at the time `time` (`20:17`; noon if left out), or why it is none.
+fn day_asked(day: &str, time: Option<&str>, ticks_per_second: u32) -> Result<i64, String> {
+    let asked = CalendarTime::parse(day, time).ok_or_else(|| {
+        format!(
+            "\"{}\" is not a time of day: write it as 20:17",
+            time.unwrap_or_default()
+        )
+    })?;
+    asked.date(ticks_per_second).ok_or_else(|| match time {
+        Some(time) => format!("there is no day {day} at {time}"),
+        None => format!("there is no day {day}"),
+    })
 }
 
 #[cfg(test)]

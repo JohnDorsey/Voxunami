@@ -120,6 +120,9 @@ pub fn clock_id() -> NamespacedId {
 pub fn universe_time_id() -> NamespacedId {
     engine_id("universe_time")
 }
+pub fn sky_calendar_id() -> NamespacedId {
+    engine_id("sky_calendar")
+}
 pub fn generator_recipes_id() -> NamespacedId {
     engine_id("generator_recipes")
 }
@@ -215,6 +218,23 @@ pub fn decode_clock(payload: &[u8]) -> Result<u64, DecodeError> {
     let ticks = reader.read_varint()?;
     reader.finish()?;
     Ok(ticks)
+}
+
+/// The payload of `engine:sky_calendar`: the first and the last second from time 0 that the sky's computed series are good for.
+pub fn encode_sky_calendar(first: i64, last: i64) -> Vec<u8> {
+    let mut writer = ByteWriter::new();
+    writer.write_signed_varint(first);
+    writer.write_signed_varint(last);
+    writer.into_bytes()
+}
+
+/// `(first, last)`: see [`encode_sky_calendar`].
+pub fn decode_sky_calendar(payload: &[u8]) -> Result<(i64, i64), DecodeError> {
+    let mut reader = ByteReader::new(payload);
+    let first = reader.read_signed_varint()?;
+    let last = reader.read_signed_varint()?;
+    reader.finish()?;
+    Ok((first, last))
 }
 
 /// The payload of `engine:universe_time`: how many ticks the elapsed time is ahead of play time, the sky date ahead of the elapsed time, and, only if the sky has ever

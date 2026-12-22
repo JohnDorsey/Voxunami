@@ -836,6 +836,11 @@ impl Server {
             tick: Tick::new(self.world.tick().get() - 1),
             // (The clock went on at the start of this tick, which has not completed: the welcome has it as it was at the end of the last that did, as the others were told.)
             sky_date: self.sky_date_told,
+            sky_calendar: self
+                .world
+                .data()
+                .sky_calendar()
+                .map(|good| [good.first, good.last]),
             world_description: self.world_description.clone(),
             package: self.config.package.clone(),
         });

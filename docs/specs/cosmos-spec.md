@@ -41,16 +41,16 @@ Magellan (Venus), the sea (Earth), LOLA (the Moon: Smith et al. 2017) and MOLA (
 
 - **Mass** is GM over the game's G (6.674e-11, the pull strength of the game, not the CODATA value), so the pull the game works out is the real GM, and a ship's orbit is the real one. The masses come out within 3e-5 of the
   catalogued ones.
-- **Time:** tick 0 of a world is **J2000** (2000-01-01 12:00 TT). The elements are the table's at that epoch, and a body goes round at a steady rate (no precession or perturbation: the elements of 1800 to 2050 are
-  mean ones, and a rail is a Kepler orbit). The planets' years are Kepler's from the Sun's mass alone, so within 0.07 percent of the real ones (JPL's fit puts Neptune's year 0.064 percent long and Uranus's
+- **Time:** tick 0 of a world is **J2000** (2000-01-01 12:00 TT). The elements are the table's at that epoch, and the ellipse of a rail goes round at a steady rate. **Since 2026-12-22 the planets and the Moon are not placed by
+  it but by a computed series** (VSOP87A and ELP2000-82B, trimmed: `tools/make_series.py`, `tools/data/series/`; `specs/time-warp-spec.md` sections 5 and 13), within 0.03 degrees from 3000 BC to 3000 AD; the ellipse says how large the path is and how long it takes. The planets' years are Kepler's from the Sun's mass alone, so within 0.07 percent of the real ones (JPL's fit puts Neptune's year 0.064 percent long and Uranus's
   0.049); the Moon's month is the Earth's mass alone makes of it, **27.45 days against the real 27.32** (0.47 percent long: the Sun's pull shortens the real month and a rail does not model it; the real month in the file made the
   load warn, at every world made, that the period is not the one the mass gives), so that a ship on the Moon's orbit keeps pace with the Moon.
 - **Axes and hand:** the ecliptic's north is the level's **+y**, the vernal equinox **+x**, and the ecliptic's +Y is the level's **-z** (so that the hand is the same). Every orbit is counter-clockwise looking down its normal,
-  as the planets' are seen from the north. A test places each body with a Kepler's equation of its own and the JPL elements and finds it where the file does, to a ten-millionth of its distance (`tests/cosmos_level.rs`).
+  as the planets' are seen from the north. Tests place the bodies against JPL Horizons (`tests/cosmos_level.rs` at J2000, `tests/cosmos_series.rs` over six thousand years).
 - **Spin:** the axis is the IAU's north pole as a direction in the level and the period is 360 degrees over the rate of the prime meridian, negative for Venus and Uranus (the IAU's pole is the north side of the invariable
   plane, and they turn backward about it). The poles are the report's values **evaluated at J2000**, so for Mars (a long term of 0.4 and 1.6 degrees) and Neptune (0.5 degrees of declination) not the constant terms; Neptune's
   rate is the 2015 report's (15.966 hours; the fact sheet's 16.11 is from Voyager); the Moon's pole is the mean-Earth axis without the libration series (1.6 degrees from the real pole at J2000). **The angle of the prime
-  meridian at time 0 is 0, and not the real one: the ground of a body is not its real ground, so nothing has a meridian to be on.**
+  meridian at time 0 is 0, and not the real one (the ground of a body is not its real ground), but for the Earth**, whose turn is real for the sake of dates: its axis goes round the ecliptic's pole in 25,772 years, its day is counted from the equinox, and its +x is where Greenwich was.
 - **Heights.** A body's ground reaches the real extremes about its mean radius: Mercury -5.38 to +4.48 km, Venus -2.9 to +11.0 (**weakly sourced**: the lowest figures are from an unreviewed page quoting Pioneer Venus),
   Earth -10.935 to +8.849, the Moon -9.129 to +10.792, Mars -8.2 to +21.3. **The Sun has none: a smooth ball** (no hills at all). **The four giants have no ground: the figures are the IAU's Table 4 for the 1 bar level, the only
   published ones, whose basis the report does not state:** Jupiter -102 to +31 km, Saturn -205 to +8, Uranus 0 to +28, Neptune 0 to +14 (Galileo saw cloud heights vary by 30 km near the Great Red Spot, which agrees for
@@ -114,9 +114,8 @@ And the arrival of a player (`landing.rs`): a level may name the body players ar
 - **The sky and the light of the Sun are not built**, so Cosmos has the first level's fake sun (a day of twenty minutes), which has nothing to do with where the Sun body is.
 - **A walker aboard a body feels the pull of the other bodies in full, except the Sun's** (the frame is in free fall with the planet, which leaves out only what the planet goes round): on the Earth that is the Moon's
   pull, 3e-6 of the Earth's, and the way up turns by a hundred-millionth of a turn a second. It is the rule of every planet on a rail, and it is small here; **not changed**.
-- **The Moon's month is 27.45 days** (the Earth's mass alone; the real one is 27.32).
-- **No time warp**: a year of the Earth is a year of play (20 ticks a second). The positions at any time after the start are exact (a rail is a function of the clock), so a prediction or a map of an orbit shows
-  where a body will be, but a transfer to another planet takes months of play until a warp is built.
+- **The Moon's month on its ellipse is 27.45 days** (the Earth's mass alone; the real one is 27.32). The Moon itself goes by its series and keeps the real month; a ship that goes round it is not touched by the difference.
+- **Time warp and dates** were built after this level (`time-warp-spec.md`): `/time rate` and `/time set` with real dates.
 - **The planets are on rails and do not feel one another or a ship** (as every planet): no perturbation of the Moon's orbit, no tide.
 - **Distances:** the Earth is 150 million kilometres from the Sun, Neptune 4.5 billion. Coordinates are `i128` bricks and `f64` offsets; the rails are worked out in 128-bit numbers.
 

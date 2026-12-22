@@ -351,8 +351,10 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // Rails told once (2026-12-15; protocol 23): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
 // Time warp (2026-12-21; protocol 24): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 23, the old pins passed.
 // The sky's real dates (2026-12-22; protocol 25): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 24, the old pins passed.
+// The calendar in the welcome (2026-12-22): one byte more a welcome, that this world's sky has none; the saved world's hash did not move. **Control, run:** with the byte taken out of the message, the old pins passed.
+// Protocol 26 (2026-12-22): only the stream's hash changed, for the version in the welcome. **Control, run:** at 25, with the same code, the old pin passed.
 const PINNED: (u64, usize, u64) = (
-    18_270_804_420_487_978_334,
-    60_693,
+    9_229_782_681_279_671_842,
+    60_694,
     15_563_235_043_056_448_435,
 );
