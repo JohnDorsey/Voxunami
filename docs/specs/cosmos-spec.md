@@ -110,7 +110,7 @@ And the arrival of a player (`landing.rs`): a level may name the body players ar
   Moon, the Sun and the other planets are **not drawn at all**, and the Earth itself is drawn only from within 1.6 of its radii: **a map of the solar system would show nothing**. The remedy is one number or
   a distance by planet (about 500 of its radii: where it is a few pixels across), and it is **not done**: the same number sets the fog's radius and the nodes the server is asked for, the test `planet.rs` pins it to 1e9 or
   less (so that the far side of a star is not asked for), and I could not look at it: a view in the test harness never settles when the camera does not move with a planet that goes round at 30 km/s, and
-  there is no window here. **This is the first thing to try in a window.**
+  there is no window here. **This is the first thing to try in a window.** (Tried 2026-12-22: the view follows a moving planet now, so both of the last two reasons are gone; the distance is as it was.)
 - **The sky and the light of the Sun are not built**, so Cosmos has the first level's fake sun (a day of twenty minutes), which has nothing to do with where the Sun body is.
 - **A walker aboard a body feels the pull of the other bodies in full, except the Sun's** (the frame is in free fall with the planet, which leaves out only what the planet goes round): on the Earth that is the Moon's
   pull, 3e-6 of the Earth's, and the way up turns by a hundred-millionth of a turn a second. It is the rule of every planet on a rail, and it is small here; **not changed**.

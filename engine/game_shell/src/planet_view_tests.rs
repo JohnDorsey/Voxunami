@@ -503,6 +503,84 @@ fn a_recording_of_a_player_over_a_planet_shows_what_the_player_saw() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// Puts the camera of a player of the example game, which says where it is itself, at a place in the world.
+fn look_from(player: &mut Player, position: [f64; 3]) {
+    player.camera.position = camera_at(position, 0.0, 0.0).position;
+}
+
+/// Far beyond anything the planet is drawn from: 100 kilometres over it.
+const OUT_OF_REACH_OF_THE_PLANET: [f64; 3] = [5.5, 20.0 * 32.0 + 100_000.0, 5.5];
+
+#[test]
+fn a_planet_too_far_off_to_draw_anything_of_is_not_worked_on_until_the_viewer_comes_near() {
+    // Each planet of a level is meshed round the camera, and one too far off for any of it to be drawn cost as much as a near one and drew nothing: in the level of the solar
+    // system that was nine planets of ten, and four pictures a second (the owner, 2026-12-22).
+    for detail in [None, Some(planet_detail(700.0))] {
+        let mut rig = Rig::new();
+        let connection = rig.connection();
+        let mut player = rig.join(connection, 1, OUT_OF_REACH_OF_THE_PLANET, 0.0);
+        if let Some(detail) = detail {
+            player.enable_grid_detail(detail);
+        }
+        let mut screen = Screen::default();
+        rig.settle(&mut player, &mut screen);
+        // It is a grid the player was told of, and nothing is made of it.
+        assert!(player.client().world().grids().get(rig.planet).is_some());
+        assert_eq!(player.planet_count(), 0, "{detail:?}");
+        assert!(screen.planet.is_empty() && screen.nodes.is_empty());
+        // Near it, it is made as any planet is.
+        look_from(&mut player, OVER_THE_PLANET);
+        rig.settle(&mut player, &mut screen);
+        assert_eq!(player.planet_count(), 1, "{detail:?}");
+        assert!(screen.planet.len() >= 29, "{}", screen.planet.len());
+        // And far off again it is let go of, with everything that was drawn of it, though the planet itself stays where the renderer was told it is.
+        look_from(&mut player, OUT_OF_REACH_OF_THE_PLANET);
+        rig.settle(&mut player, &mut screen);
+        assert_eq!(player.planet_count(), 0, "{detail:?}");
+        assert!(
+            screen.planet.is_empty() && screen.nodes.is_empty(),
+            "{detail:?}: {} bricks and {} nodes left",
+            screen.planet.len(),
+            screen.nodes.len()
+        );
+    }
+}
+
+#[test]
+fn the_crosshair_and_the_bricks_go_by_where_a_planet_is_drawn_and_not_by_where_it_was_last_told_to_be()
+ {
+    // A window carries the camera on between the ticks, and each planet with it (`following`). A planet that goes round a star is 1.5 kilometres on by the next tick:
+    // compared with where the server last put it, a camera standing on it was that far off, so the ground under it was made again and again and nothing could be aimed at
+    // (the owner's test of the level of the solar system, 2026-12-22).
+    let mut rig = Rig::new();
+    let connection = rig.connection();
+    let mut player = rig.join(connection, 1, OVER_THE_PLANET, -90.0);
+    let mut screen = Screen::default();
+    rig.settle(&mut player, &mut screen);
+    let made_before = screen.history.len();
+    let drawn_before = screen.planet.clone();
+    let told = player
+        .client()
+        .world()
+        .grids()
+        .get(rig.planet)
+        .unwrap()
+        .pose;
+
+    // The picture is carried on by 1,500 voxels: the camera, and the planet it stands over.
+    let carried = [1_500.0, 0.0, 0.0];
+    let drawn = GridPose::new(told.position.translated(carried), told.orientation);
+    player.set_drawn_grid_pose(rig.planet, drawn);
+    player.camera.position = player.camera.position.translated(carried);
+
+    let hit = player.target().expect("the ground is within reach");
+    assert_eq!(hit.voxel, VoxelCoordinate::new(5, 9, 5));
+    screen.apply(rig.planet, player.update_view());
+    rig.settle(&mut player, &mut screen);
+    assert_eq!(screen.history.len(), made_before, "bricks were made again");
+    assert_eq!(screen.planet, drawn_before);
+}
+
 /// Planets drawn out to a kilometre and a half, as the fixtures of the views of levels are.
 fn planet_detail(maximum_distance: f64) -> CoarseDetail {
     CoarseDetail {
