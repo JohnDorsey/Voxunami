@@ -47,12 +47,14 @@ mod air;
 mod encounters;
 pub(super) mod neighbours;
 mod prediction;
+mod width;
 use air::state_of_an_orbit;
 pub(crate) use air::top_of_the_air;
 use encounters::{Ahead, Enterable, FEWEST_LOOKS_A_SHIP};
 pub(super) use encounters::{MOST_LOOKS_AT_ONCE, Watches};
 use neighbours::{Body, ShipsInTheWay, ground_in_the_way, is_in_the_way};
 pub use prediction::{PredictedRail, Prediction, PredictionEnd};
+pub(super) use width::PERIAPSIS_ACCURACY;
 
 /// Seconds a ship has to be undisturbed before it goes on a rail.
 pub const QUIET_SECONDS: u64 = 1;
@@ -1011,6 +1013,7 @@ impl ServerWorld {
         instant: RailTime,
     ) -> Result<(), NotCoasting> {
         let handed_down = self.orbit_into(orbit, body, instant)?;
+        let handed_down = self.narrowed(grid, handed_down);
         let _ = self.set_grid_rail(
             grid,
             Some(Rail {
@@ -1061,6 +1064,7 @@ impl ServerWorld {
         instant: RailTime,
     ) -> Result<(), NotCoasting> {
         let handed_over = self.orbit_after(orbit, instant)?;
+        let handed_over = self.narrowed(grid, handed_over);
         let _ = self.set_grid_rail(
             grid,
             Some(Rail {
@@ -1507,6 +1511,8 @@ impl ServerWorld {
         let change = force.map(|part| part / mass * seconds);
         let orbit = orbit
             .with_speed_changed_at(time, change, self.mass_parameter_of(planet))
+            // (A new path, of which nothing is asked yet: see [`width`].)
+            .and_then(|orbit| orbit.with_width(0))
             .ok()?;
         Some(Rail {
             spin: None,

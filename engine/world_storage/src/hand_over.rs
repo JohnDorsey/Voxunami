@@ -9,18 +9,16 @@
 //! **And down into the sphere of a body that goes round what the ship goes round** ([`Orbit::handed_down_between`]), at the instant [`crate::rail::Approach`] finds: the
 //! same, with the body's state taken away where the other adds it.
 //!
-//! **The width.** Each hand-over adds [`BITS_ADDED_BY_A_HAND_OVER`] bits to the width of the orbit it makes, up to the widest rail a server allows (never below the 128 a rail has), because the
-//! new orbit is a map of the old one that magnifies what is not exact in it (a flyby loses 22 to 28 bits to the nearness of its periapsis: the plan's E4), and a path that goes through
-//! many spheres is held in as many more bits as the spheres that went before it. The path is a function of the first orbit and nothing else: the widths follow from the count of hand-overs.
+//! **The width** (the owner's rule, `docs/decisions/world-and-sky.md`). A hand-over makes an orbit as wide as the one it is made from, never wider, so that a ship's numbers do not grow with the
+//! spheres it goes through. How wide a ship's orbit is at all is decided by the server, from what a player has asked a prediction to show ([`Orbit::with_width`]): 128 bits for a ship
+//! nothing was asked of.
 
 use wide_float::{Precision, WideFloat};
 
 use voxel_space::GridId;
 
 use crate::rail::{Centre, Orbit, RailError, RailTime};
-
-/// The bits a hand-over adds to the width of the elements: a little over the 22 to 28 that a close pass loses (E4 of the plan).
-pub const BITS_ADDED_BY_A_HAND_OVER: u32 = 32;
+use wide_kepler::Elements;
 
 /// Which way a sphere is crossed: out of it, to what its body goes round, or into it, to its body.
 enum Side {
@@ -57,7 +55,7 @@ impl Orbit {
     }
 
     /// The orbit round what `centre` goes round that a body on this orbit is on at `at`: this orbit is round the body whose orbit is `centre`, so the state of the body from what that
-    /// goes round is the two states added. `mu` is `G M` of what `centre` goes round. The orbit has the width of the wider of the two plus [`BITS_ADDED_BY_A_HAND_OVER`], at most
+    /// goes round is the two states added. `mu` is `G M` of what `centre` goes round. The orbit has the width of this one, at most
     /// `widest_bits` (a server setting) and at least the 128 bits a rail has. It starts at `at`, is one change further along the path than this orbit ([`Orbit::changes`]) and has the same
     /// prediction asked for ([`Orbit::predicted`]).
     ///
@@ -133,9 +131,8 @@ impl Orbit {
             .ok_or(RailError::Invalid(
                 "what a body goes round weighs something",
             ))?;
-        let wanted = u64::from(BITS_ADDED_BY_A_HAND_OVER)
-            + self.width().bits().max(of_the_sphere.width().bits());
-        let precision = Precision::new(wanted.min(widest_bits).max(Precision::MINIMUM.bits()))
+        let bits = self.width_bits().min(widest_bits);
+        let precision = Precision::new(bits.max(Precision::MINIMUM.bits()))
             .map_err(|_| RailError::Invalid("the width of a rail is a number of bits"))?;
         let working = precision.widened_by(BITS_OF_THE_STATE_OVER_THE_ORBIT);
         let own = self.elements.place_at(at.wide(), working)?;
@@ -173,5 +170,56 @@ impl Orbit {
     /// How wide the orbit is: the bits of its elements (that of the radius; the phase has more).
     fn width(&self) -> Precision {
         self.elements.radius.precision()
+    }
+
+    /// How wide the orbit is, in bits.
+    pub fn width_bits(&self) -> u64 {
+        self.width().bits()
+    }
+
+    /// This orbit with its numbers held in `bits` bits (at least the 128 a rail has), the phase in as many more as it has over them now: **the same orbit** if that is more than it has,
+    /// and the nearest one of that width if it is less. All else about it is kept.
+    pub fn with_width(&self, bits: u64) -> Result<Orbit, RailError> {
+        let refused = |_| RailError::Invalid("the width of a rail is a number of bits");
+        let precision = Precision::new(bits.max(Precision::MINIMUM.bits())).map_err(refused)?;
+        let extra = self
+            .elements
+            .phase
+            .precision()
+            .bits()
+            .saturating_sub(self.width_bits());
+        let of_the_phase =
+            Precision::new(precision.bits().saturating_add(extra)).map_err(refused)?;
+        let held = &self.elements;
+        let elements = Elements {
+            normal: [0, 1, 2].map(|axis| held.normal[axis].rounded_to(precision)),
+            radius: held.radius.rounded_to(precision),
+            ratio: held.ratio.rounded_to(precision),
+            periapsis: held.periapsis.rounded_to(precision),
+            period: held.period.rounded_to(precision),
+            phase: held.phase.rounded_to(of_the_phase),
+        };
+        let mut orbit = Orbit::from_elements(self.around, elements)?;
+        orbit.since = self.since;
+        orbit.changes = self.changes;
+        orbit.predicted = self.predicted;
+        Ok(orbit)
+    }
+
+    /// How far, in voxels, this orbit has the body from where `reference`, round the same centre, has it at the first nearest point of `reference` at or after `after` (at `after` itself for
+    /// one that has passed its nearest point for good): how near two workings of one path are where it matters.
+    pub fn apart_at_periapsis(&self, reference: &Orbit, after: RailTime) -> Result<f64, RailError> {
+        // (A hair out from the nearest point, so that the crossing there is found. An orbit that is never that near gives `after`.)
+        let near = reference.nearest_distance() * (1.0 + 1.0e-9);
+        let at = reference.falls_to(near, after)?.unwrap_or(after);
+        let precision = self.width().max(reference.width()).widened_by(64);
+        let own = self.elements.place_at(at.wide(), precision)?;
+        let its = reference.elements.place_at(at.wide(), precision)?;
+        let squares: f64 = [0, 1, 2]
+            .map(|axis| (&own.position[axis] - &its.position[axis]).to_f64())
+            .iter()
+            .map(|part| part * part)
+            .sum();
+        Ok(libm::sqrt(squares))
     }
 }

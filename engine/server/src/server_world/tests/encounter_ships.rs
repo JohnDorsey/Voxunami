@@ -44,7 +44,7 @@ fn a_ship_that_meets_the_moon(
 }
 
 /// One that passes 1,000 voxels outside the moon: into its sphere and out again.
-fn a_ship_that_flies_past(world: &mut ServerWorld, planet: GridId) -> GridId {
+pub(super) fn a_ship_that_flies_past(world: &mut ServerWorld, planet: GridId) -> GridId {
     a_ship_that_meets_the_moon(world, planet, 31_000.0, 0.0)
 }
 

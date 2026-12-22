@@ -26,6 +26,7 @@ mod renumbering;
 mod ships_near_a_group;
 mod structure_changes;
 mod universe_time;
+mod width_ships;
 
 /// A generator that counts how many bricks it is asked for.
 #[derive(Debug)]

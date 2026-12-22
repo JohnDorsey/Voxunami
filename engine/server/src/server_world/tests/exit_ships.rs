@@ -312,7 +312,7 @@ fn a_ship_that_leaves_the_sphere_goes_on_round_the_star_from_the_instant_it_cros
         .unwrap();
     assert_eq!(after, expected);
     assert_eq!(after.since, Some(instant));
-    assert_eq!(after.elements.radius.precision().bits(), 160);
+    assert_eq!(after.elements.radius.precision().bits(), 128);
     // It goes on round the star, tick after tick.
     run_from_to(&mut world, tick_before + 2, tick_before + 400, 20);
     assert_eq!(orbit_of(&world, ship), expected);
@@ -371,8 +371,8 @@ fn a_ship_that_crosses_two_spheres_between_two_ticks_is_where_it_is_if_it_had_be
             "{ticks_per_second} a second"
         );
         assert_eq!(world.rail_work().hand_overs, 2);
-        // One hand-over adds 32 bits to the 128 of the moon's ship, and the next 32 more.
-        assert_eq!(orbit.elements.radius.precision().bits(), 192);
+        // Nothing was asked of the moon's ship: two hand-overs leave it at the 128 bits it began with.
+        assert_eq!(orbit.elements.radius.precision().bits(), 128);
         // The two crossings were at instants, and the second is after the first.
         let in_the_planets_frame = ship_in_the_planets_frame(&world, planet, moon);
         assert!(
@@ -560,8 +560,8 @@ fn what_is_kept_of_a_ship_that_is_gone_is_let_go() {
 }
 
 #[test]
-fn the_widest_rail_a_host_allows_is_the_most_bits_a_hand_over_makes() {
-    for (widest, expected) in [(65_536, 160), (150, 150), (128, 128)] {
+fn the_widest_rail_a_host_allows_is_the_most_bits_a_hand_over_keeps() {
+    for (widest, expected) in [(65_536, 256), (200, 200), (128, 128)] {
         let (mut world, _, planet) = a_star_and_a_planet();
         world.set_rail_settings(
             RailSettings::default()
@@ -569,9 +569,20 @@ fn the_widest_rail_a_host_allows_is_the_most_bits_a_hand_over_makes() {
                 .unwrap(),
         );
         let ship = a_ship_that_goes_out_of_the_sphere(&mut world, planet);
+        // A wide orbit that much is asked of, so that it is not narrowed for having nothing asked.
+        let mut orbit = orbit_of(&world, ship).with_width(256).unwrap();
+        orbit.predicted = 100;
+        world
+            .set_grid_rail(
+                ship,
+                Some(Rail {
+                    spin: None,
+                    orbit: Some(orbit),
+                }),
+            )
+            .unwrap();
         run_until(&mut world, 40, 20);
         let orbit = orbit_of(&world, ship);
-        assert!(matches!(orbit.around, Centre::Grid(_)));
         assert_eq!(world.rail_work().hand_overs, 1);
         assert_eq!(
             orbit.elements.radius.precision().bits(),

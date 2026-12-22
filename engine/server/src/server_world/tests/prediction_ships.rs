@@ -61,7 +61,7 @@ fn a_prediction_shows_the_rails_the_ship_goes_through_and_the_instant_it_leaves_
     );
     assert_eq!(
         [first, second, third].map(|rail| rail.orbit.elements.radius.precision().bits()),
-        [128, 160, 192]
+        [128, 128, 128]
     );
     // The instants are those of the closed form, for the spheres the world has.
     assert_eq!(

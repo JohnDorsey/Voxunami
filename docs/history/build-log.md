@@ -3438,3 +3438,11 @@ What it built is in section 12 of `specs/time-warp-spec.md`. Order: a probe (`sp
 
 **Checked:** tests first for the search and the storage pieces; the server's tests were written with its code and run against ten deliberate breakages of it. Eight were caught at once or after four tests were added for those that survived; two are caught only by tests that never finish (both make a ship go to and fro between planet and moon). Clippy (stable and 1.100.0) and rustdoc clean. The whole run without graphics: 5,935 passed, 0 failed, 2 ignored. **Not checked:** Linux, graphics tests, a window, the Cosmos level's Moon in the server (the search was measured with its figures in the library).
 
+## The width of a ship's rail follows what was asked of its path (2026-12-22)
+
+The rule is in `decisions/world-and-sky.md`. **Why it was missing:** the owner asked on 2026-12-22 whether rails had to keep getting wider. They had not to: the owner had said on 2026-11-02 to 04 that the width must follow the path asked for, I had agreed, and the report that said so (`planetary-mass-change.md`) was never acted on, while phase 5 of time warp made the growth costly (a ship can now meet a moon without end). **Built:** a hand-over keeps the width (`world_storage`); `Orbit::with_width` and `Orbit::apart_at_periapsis`; the check, the narrowing and the manoeuvre's 128 bits (`server_world/coasting/width.rs`); `RailWork::width_checks`.
+
+**Found on the way, with a test:** pressing "continue prediction" made the ship's search for moons start again from when it got onto its orbit, which could reach into the past (the fault phase 5 had fixed for a moon that changes).
+
+**Not done:** there is still no client message or button for the prediction; the check runs on the server's thread (costs in the decision); a narrowing check searches for each moon again, though the path it checks already says where they are met.
+

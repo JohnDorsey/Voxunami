@@ -358,6 +358,10 @@ pub struct ServerWorld {
     approach_looks: u64,
     /// The most looks one ship's searches take in one placing of the rails.
     most_looks_at_once: u32,
+    /// How right a path asked for must be at its end, in voxels (see [`coasting`]); a test asks for more than the game does.
+    periapsis_accuracy: f64,
+    /// How many widths of a path have been tried (see [`ServerWorld::rail_work`]).
+    width_checks: u64,
 }
 
 /// How much work the rails have cost since the world was made, for measuring and for tests of the savings (see [`ServerWorld::rail_work`]).
@@ -381,6 +385,8 @@ pub struct RailWork {
     pub hand_overs: u64,
     /// Looks at where a ship and a body are, taken to find the instant a ship comes into a sphere (some microseconds each).
     pub approach_looks: u64,
+    /// Widths tried for a path that was asked for: each is the path worked out twice. Nothing for a ship nobody plans with.
+    pub width_checks: u64,
 }
 
 impl ServerWorld {
@@ -445,6 +451,8 @@ impl ServerWorld {
             approaches: BTreeMap::new(),
             approach_looks: 0,
             most_looks_at_once: coasting::MOST_LOOKS_AT_ONCE,
+            periapsis_accuracy: coasting::PERIAPSIS_ACCURACY,
+            width_checks: 0,
         }
     }
 
@@ -460,6 +468,7 @@ impl ServerWorld {
             exit_searches: self.exit_searches,
             hand_overs: self.hand_overs,
             approach_looks: self.approach_looks,
+            width_checks: self.width_checks,
         }
     }
 

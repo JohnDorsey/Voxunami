@@ -16,9 +16,9 @@ pub enum RailSettingsError {
 /// How the host of a server wants the paths of its ships kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RailSettings {
-    /// The widest number, in bits, that an orbit made by a hand-over from one sphere of influence to the next may have. Each hand-over adds
-    /// `world_storage::rail::BITS_ADDED_BY_A_HAND_OVER` bits to the width of the orbit it makes, so that a path through many spheres is held as exactly as the spheres before it need,
-    /// up to this: the cost of a ship's path grows with its width, and this is what a host pays at most. At least the 128 bits a rail has.
+    /// The widest number, in bits, that a ship's orbit is given. A ship is 128 bits wide unless a player asked for a path further ahead than is shown by itself, and then as
+    /// wide as that path needs (`server_world`'s `coasting/width.rs`), up to this: the cost of a ship's path grows with its width, and this is what a host pays at most. At
+    /// least the 128 bits a rail has.
     pub widest_rail_bits: u64,
     /// The most consecutive sphere-of-influence changes a player may ask a prediction to show at once: they press "continue prediction" until this many are shown, and then it stops
     /// calculating. It limits what is shown and calculated, never where a ship goes: a ship goes through as many spheres as its path has.
@@ -29,7 +29,7 @@ pub struct RailSettings {
 }
 
 impl RailSettings {
-    /// 65,536 bits: a path through some thousands of spheres is held to all the bits it has gained.
+    /// 65,536 bits: enough for a path planned through some thousands of spheres.
     pub const DEFAULT_WIDEST_RAIL_BITS: u64 = 65_536;
 
     /// 100 changes of sphere may be shown at once.

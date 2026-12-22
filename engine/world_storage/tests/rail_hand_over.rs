@@ -178,11 +178,11 @@ fn the_orbit_after_a_hand_over_holds_the_state_at_the_instant_to_nearly_the_widt
         .handed_over_to(&planet, MU_STAR, instant, 65_536)
         .unwrap();
     assert_eq!(after.around, Centre::Grid(STAR));
-    // 128 bits and the 32 that a hand-over adds.
-    assert_eq!(after.elements.radius.precision().bits(), 160);
+    // The width of the ship's own orbit.
+    assert_eq!(after.elements.radius.precision().bits(), 128);
     let expected = state_from_the_star(&ship, &planet, wide_time(instant));
     let agree = bits_that_agree(&after, &expected, wide_time(instant));
-    assert!(agree >= 150, "{agree} bits agree");
+    assert!(agree >= 120, "{agree} bits agree");
     // It is round the star: its mass parameter is the star's.
     assert!((after.mass_parameter() / MU_STAR - 1.0).abs() < 1e-12);
     // And the ship is out of the sphere of the planet from there on: farther than the sphere from the planet a little after, and the orbit passes through the state a little before as
@@ -198,11 +198,11 @@ fn the_orbit_after_a_hand_over_holds_the_state_at_the_instant_to_nearly_the_widt
 }
 
 #[test]
-fn a_hand_over_adds_32_bits_and_never_goes_past_the_widest_rail_or_below_128() {
+fn a_hand_over_keeps_the_width_of_the_orbit_it_is_made_from_up_to_the_widest_rail() {
     let planet = planet_orbit();
     let ship = ship_orbit(1.6, 0.1);
     let instant = ship.leaves_at(SPHERE, tick(0)).unwrap().unwrap();
-    let bits = |widest: u64| {
+    let bits = |ship: &Orbit, widest: u64| {
         ship.handed_over_to(&planet, MU_STAR, instant, widest)
             .unwrap()
             .elements
@@ -210,18 +210,17 @@ fn a_hand_over_adds_32_bits_and_never_goes_past_the_widest_rail_or_below_128() {
             .precision()
             .bits()
     };
-    assert_eq!(bits(65_536), 160);
-    assert_eq!(bits(160), 160);
-    assert_eq!(bits(150), 150);
+    assert_eq!(bits(&ship, 65_536), 128);
+    let wide_ship = ship.with_width(256).unwrap();
+    assert_eq!(bits(&wide_ship, 65_536), 256);
+    assert_eq!(bits(&wide_ship, 200), 200);
     // The least a rail has is 128 bits, whatever the widest is said to be.
-    assert_eq!(bits(128), 128);
-    assert_eq!(bits(64), 128);
+    assert_eq!(bits(&wide_ship, 64), 128);
 }
 
 #[test]
-fn the_width_is_that_of_the_wider_of_the_ship_and_the_planet_it_is_handed_over_through() {
-    // A planet whose orbit was made in 256 bits (it came from a hand-over of its own, say) and a ship of 128: the ship's new orbit has 256 and the 32 more.
-    let narrow = planet_orbit();
+fn the_width_is_the_ships_own_whatever_that_of_the_planet_it_is_handed_over_through() {
+    // A planet whose orbit was made in 256 bits.
     let speed = libm::sqrt(MU_STAR / PLANET_DISTANCE);
     let exactly = |value: f64| wide(value, 256);
     let wide_planet = Orbit::from_wide_state(
@@ -235,23 +234,45 @@ fn the_width_is_that_of_the_wider_of_the_ship_and_the_planet_it_is_handed_over_t
     .unwrap();
     let ship = ship_orbit(1.3, 0.2);
     let instant = ship.leaves_at(SPHERE, tick(0)).unwrap().unwrap();
-    let width = |planet: &Orbit| {
-        ship.handed_over_to(planet, MU_STAR, instant, 65_536)
-            .unwrap()
-            .elements
-            .radius
-            .precision()
-            .bits()
-    };
-    assert_eq!(width(&narrow), 160);
-    assert_eq!(width(&wide_planet), 288);
+    let after = ship
+        .handed_over_to(&wide_planet, MU_STAR, instant, 65_536)
+        .unwrap();
+    assert_eq!(after.elements.radius.precision().bits(), 128);
+}
+
+#[test]
+fn an_orbit_made_wider_is_the_same_orbit_and_one_made_narrower_is_rounded() {
+    let ship = ship_orbit(1.3, 0.2);
+    let wider = ship.with_width(512).unwrap();
+    assert_eq!(wider.elements.radius.precision().bits(), 512);
+    // (The phase keeps the bits it has over the other numbers.)
+    assert_eq!(
+        wider.elements.phase.precision().bits() - 512,
+        ship.elements.phase.precision().bits() - 128
+    );
+    let same = |first: &WideFloat, second: &WideFloat| first.compare(second) == Ordering::Equal;
+    assert!(same(&wider.elements.radius, &ship.elements.radius));
+    assert!(same(&wider.elements.ratio, &ship.elements.ratio));
+    assert!(same(&wider.elements.phase, &ship.elements.phase));
+    assert!(same(&wider.elements.period, &ship.elements.period));
+    assert!(same(&wider.elements.periapsis, &ship.elements.periapsis));
+    assert_eq!(wider.with_width(128).unwrap(), ship);
+    // The other things about it are kept.
+    let mut asked = ship.clone();
+    asked.changes = 3;
+    asked.predicted = 9;
+    let wider = asked.with_width(256).unwrap();
+    assert_eq!(
+        (wider.around, wider.since, wider.changes, wider.predicted),
+        (asked.around, asked.since, 3, 9)
+    );
 }
 
 #[test]
 fn the_orbit_is_the_one_through_the_exact_state_and_not_through_a_rounded_one() {
     // A planet that hardly moves (its star pulls with a hundred-billionth of the strength) and a ship that leaves it nearly straight out: after the hand-over the orbit is a hyperbola
     // of an eccentricity of hundreds, which magnifies what the state does not hold. The orbit is the one the state is on **to the last bit of its width**: the same as the fit of
-    // the state worked out in 320 bits, 160 more than the orbit has.
+    // the state worked out in 320 bits, 192 more than the orbit has.
     let slow_mu = 1.0e11;
     let slow_speed = libm::sqrt(slow_mu / PLANET_DISTANCE);
     let planet = Orbit::from_place(
@@ -280,7 +301,7 @@ fn the_orbit_is_the_one_through_the_exact_state_and_not_through_a_rounded_one() 
             &velocity,
             &wide(slow_mu, 320),
             instant,
-            at(160),
+            at(128),
         )
         .unwrap();
         // (The fit does not know it is a change along a path.)
@@ -293,7 +314,7 @@ fn the_orbit_is_the_one_through_the_exact_state_and_not_through_a_rounded_one() 
 }
 
 #[test]
-fn hand_overs_in_a_row_each_add_bits_and_each_hold_the_state() {
+fn hand_overs_in_a_row_keep_the_width_and_each_holds_the_state() {
     // A moon's ship leaves the moon's sphere into the planet's frame, and then the planet's sphere into the star's frame.
     let moon_distance = 2.0e5;
     let moon_mu = MU_PLANET * 1.0e-6;
@@ -323,9 +344,9 @@ fn hand_overs_in_a_row_each_add_bits_and_each_hold_the_state() {
         .handed_over_to(&moon, MU_PLANET, first, 65_536)
         .unwrap();
     assert_eq!(in_the_planet_frame.around, Centre::Grid(PLANET));
-    assert_eq!(in_the_planet_frame.elements.radius.precision().bits(), 160);
+    assert_eq!(in_the_planet_frame.elements.radius.precision().bits(), 128);
     let expected = state_from_the_star(&ship, &moon, wide_time(first));
-    assert!(bits_that_agree(&in_the_planet_frame, &expected, wide_time(first)) >= 150);
+    assert!(bits_that_agree(&in_the_planet_frame, &expected, wide_time(first)) >= 120);
 
     let second = in_the_planet_frame
         .leaves_at(SPHERE, first)
@@ -336,9 +357,9 @@ fn hand_overs_in_a_row_each_add_bits_and_each_hold_the_state() {
         .handed_over_to(&planet, MU_STAR, second, 65_536)
         .unwrap();
     assert_eq!(in_the_star_frame.around, Centre::Grid(STAR));
-    assert_eq!(in_the_star_frame.elements.radius.precision().bits(), 192);
+    assert_eq!(in_the_star_frame.elements.radius.precision().bits(), 128);
     let expected = state_from_the_star(&in_the_planet_frame, &planet, wide_time(second));
-    assert!(bits_that_agree(&in_the_star_frame, &expected, wide_time(second)) >= 180);
+    assert!(bits_that_agree(&in_the_star_frame, &expected, wide_time(second)) >= 120);
 }
 
 #[test]
@@ -479,7 +500,7 @@ fn down_into_the_sphere_of_a_body_the_ship_is_where_it_was_as_that_body_has_it()
     assert_eq!(down.around, Centre::Grid(MOON_PLANET));
     assert_eq!(down.since, Some(at_ship));
     assert_eq!((down.changes, down.predicted), (3, 7));
-    assert_eq!(down.elements.radius.precision().bits(), 128 + 32);
+    assert_eq!(down.elements.radius.precision().bits(), 128);
     let (ship_place, ship_speed) = state(&ship, at_ship);
     let (moon_place, moon_speed) = state(&moon, at_moon);
     let (down_place, down_speed) = state(&down, at_ship);
@@ -504,4 +525,32 @@ fn a_body_that_weighs_nothing_and_a_state_on_no_orbit_are_refused_on_the_way_dow
         moon.handed_down_between(MOON_PLANET, &moon, tick(10), 1.0e9, tick(10), 65_536)
             .is_err()
     );
+}
+
+#[test]
+fn how_far_apart_two_workings_of_a_path_are_is_measured_at_the_nearest_point() {
+    let ship = ship_orbit(1.3, 0.2);
+    assert_eq!(ship.apart_at_periapsis(&ship, tick(0)).unwrap(), 0.0);
+    // Rounded from 256 bits to 128, it is off by far less than any length, and by something.
+    let speed =
+        [1.0 / 3.0, 1.3 * libm::sqrt(MU_PLANET / 1.0e6), 1.0 / 7.0].map(|part| wide(part, 256));
+    let place = [1.0e6, 1.0 / 3.0, 1.0 / 7.0].map(|part| wide(part, 256));
+    let exact = Orbit::from_wide_state(
+        Centre::Grid(PLANET),
+        &place,
+        &speed,
+        &wide(MU_PLANET, 256),
+        tick(0),
+        at(256),
+    )
+    .unwrap();
+    let apart = exact
+        .with_width(128)
+        .unwrap()
+        .apart_at_periapsis(&exact, tick(0))
+        .unwrap();
+    assert!(apart > 0.0 && apart < 1.0e-24, "{apart}");
+    // Another orbit is far off.
+    let other = ship_orbit(1.31, 0.2);
+    assert!(other.apart_at_periapsis(&ship, tick(0)).unwrap() > 1.0);
 }

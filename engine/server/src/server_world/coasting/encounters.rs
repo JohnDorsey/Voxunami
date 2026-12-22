@@ -114,12 +114,12 @@ impl Watches {
     }
 
     /// Whether these are the searches of this orbit with the sky this far ahead.
-    pub(super) fn are_for(&self, orbit: &Orbit, ahead: i64) -> bool {
+    pub(in crate::server_world) fn are_for(&self, orbit: &Orbit, ahead: i64) -> bool {
         self.ahead == ahead && self.orbit == *orbit
     }
 
     /// The time the ship has been looked at up to.
-    pub(super) fn looked_to(&self) -> RailTime {
+    pub(in crate::server_world) fn looked_to(&self) -> RailTime {
         self.from
     }
 
@@ -245,7 +245,7 @@ impl ServerWorld {
     }
 
     /// How far the sky is ahead of the ships' time, in ticks.
-    pub(super) fn sky_ahead(&self) -> i64 {
+    pub(in crate::server_world) fn sky_ahead(&self) -> i64 {
         let ahead = i128::from(self.data.sky_date()) - i128::from(self.data.elapsed_time());
         ahead.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
