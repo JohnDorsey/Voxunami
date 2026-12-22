@@ -3457,3 +3457,14 @@ would have forgotten that its sky has a calendar (they are in files after every 
 
 **The test gate, fixed here:** a `cargo clean` removed built test programs while the gate ran; each of its workers died at the first one missing, and the run passed with 11 programs of 326. A program that cannot be started, or is never run, now fails it (`tools/test_gate_test.py`).
 
+
+## The owner's first try: the hotbar and the way to Cosmos (2026-12-22)
+
+The owner found the hotbar wider than the screen, and `/level go voxunami_cave:cosmos` ending in empty sky. The server had put the player on the Earth; the window was at fault, two ways, both there since the level was built (I had not tried it in a window):
+
+- **Each planet of the level had a mesher, however far off**, at 10 to 37 ms a picture each and nothing drawn: about 4 pictures a second, against 60 before. A planet beyond what is drawn of it has none now.
+- **The camera is carried on between ticks and the meshers compared it with the ship where it was last told to be.** The Earth moves 1.5 km a tick, so the player's place on it jumped about 20 bricks and the ground was made again and again. The session is told where each ship is drawn, and meshing, aiming, entity boxes, the map's focus and the sky's balls go by that.
+
+The hotbar scrolls to the chosen block (`specs/ui-spec.md`), and what is said or typed is above it and not over it.
+
+**Seen in a window** (a throwaway hook, taken out again): 60 pictures a second a few seconds after the change of level, ground to the horizon, the last block chosen and shown. **Not done:** the other planets are still not drawn from the Earth (`specs/cosmos-spec.md`).

@@ -3,6 +3,8 @@
 //! All sizes are worked out in *units* (one unit is a pixel at scale 1: a letter is 8 by 8 units) and multiplied by the
 //! scale, a whole number, when they are placed.
 
+use std::ops::Range;
+
 use crate::model::{Anchor, Color, Direction, Node, Panel, Ui};
 use crate::wrap::wrap_text;
 
@@ -389,6 +391,85 @@ fn cut_to_height(panel: &mut Panel, units: i32, columns: usize) {
     }
 }
 
+/// Cuts each row of the panel that is too wide for its place to the run of its parts round the one that must stay in sight: the button with the keyboard focus, or the chosen
+/// swatch (a hotbar with more blocks than the screen is wide). Where the run is goes by that part alone, so it scrolls as another is chosen. A row with neither is left as it
+/// is, for nothing says which part of it to show.
+fn scroll_rows(panel: &mut Panel, units: i32, focus: Option<u32>) {
+    for child in &mut panel.children {
+        if let Node::Panel(inner) = child {
+            scroll_rows(inner, units - 2 * (PADDING + BORDER), focus);
+        }
+    }
+    if panel.direction != Direction::Row {
+        return;
+    }
+    let focused = focus.and_then(|id| {
+        panel
+            .children
+            .iter()
+            .position(|child| holds_button(child, id))
+    });
+    let chosen = || {
+        panel
+            .children
+            .iter()
+            .position(|child| matches!(child, Node::Swatch { selected: true, .. }))
+    };
+    if let Some(kept) = focused.or_else(chosen) {
+        let widths: Vec<i32> = panel
+            .children
+            .iter()
+            .map(|child| measure(child, Direction::Row).width)
+            .collect();
+        let shown = run_round(&widths, kept, units);
+        panel.children.truncate(shown.end);
+        panel.children.drain(..shown.start);
+    }
+}
+
+/// Whether the part is the button, or a panel that has it somewhere in it.
+fn holds_button(node: &Node, button: u32) -> bool {
+    match node {
+        Node::Button { id, .. } => *id == button,
+        Node::Panel(panel) => panel
+            .children
+            .iter()
+            .any(|child| holds_button(child, button)),
+        _ => false,
+    }
+}
+
+/// Which parts of a row, `widths` wide each, are shown where there are `units` of width: a run of them that holds `kept`, with that one as near the middle as the ends of the
+/// row allow.
+fn run_round(widths: &[i32], kept: usize, units: i32) -> Range<usize> {
+    let mut run = kept..kept + 1;
+    // How wide what is shown is, and how much of it is before the kept part and after it.
+    let (mut width, mut before, mut after) = (widths[kept], 0, 0);
+    loop {
+        let fits = |part: &i32| width + part + GAP <= units;
+        let left = run.start.checked_sub(1).map(|index| widths[index]);
+        let left = left.filter(fits).map(|part| part + GAP);
+        let right = widths
+            .get(run.end)
+            .copied()
+            .filter(fits)
+            .map(|part| part + GAP);
+        match (left, right) {
+            (Some(left), right) if before <= after || right.is_none() => {
+                run.start -= 1;
+                before += left;
+                width += left;
+            }
+            (_, Some(right)) => {
+                run.end += 1;
+                after += right;
+                width += right;
+            }
+            _ => return run,
+        }
+    }
+}
+
 /// Which of the nine places of the screen an anchor is, counted along the rows.
 pub(crate) fn slot_of(anchor: Anchor) -> usize {
     Anchor::ALL
@@ -419,9 +500,10 @@ pub fn layout_beside(
         stacked[slot_of(*anchor)] += area.height + GAP * scale;
     }
     for (index, ui) in uis.iter().enumerate() {
-        // Text wider than the screen is broken into lines, and text taller than it is cut.
+        // Text wider than the screen is broken into lines, and text taller than it is cut; a row wider than it is scrolled.
         let content = screen.0 / scale - 2 * MARGIN - 2 * (PADDING + BORDER);
         let mut root = wrapped(&ui.root, content);
+        scroll_rows(&mut root, content, focus);
         cut_to_height(
             &mut root,
             screen.1 / scale - 2 * MARGIN,

@@ -27,6 +27,13 @@ Status: built (30a to 30f); the owner took all six defaults of section 6. **Sinc
 - **Coordinates on the screen are hexadecimal** (`x 0x1f y 0x6e z -0x5`, from binary; a negative one is its size with a minus sign, as before).
 - **Checked:** `wrap_text` (8 tests, two of them properties over any text and width: no line too long, no letter lost or moved, a word that fits is never cut); the layout (6 tests: a long label is lines that each fit, at two scales; a short one is where it was; a row is not wrapped; a nested panel has less; a no-break space keeps coordinates together; a very long text is cut with dots and fits; buttons and titles keep their places); the shell (a long reply and 120-bit coordinates at 1280 x 720 are all on the screen and lose nothing; coordinates a hundred and twenty bits wide are whole). Not looked at in a window.
 
+## A row that is wider than the screen scrolls (2026-12-22; the owner asked for the hotbar to keep the selected block on the screen)
+
+- **The rule:** a row that is too wide for its place and has a part that must stay in sight must be cut to a run of its parts that holds that one, as near the middle of the run as the ends of the row allow. The part is the button with the keyboard focus, or a panel that holds it; failing that, the chosen swatch. A row with neither is left whole, for nothing says which part of it to show.
+- **No state:** where the run starts goes by the chosen part and the width alone, so it scrolls as another part is chosen, and the chosen one is in the middle but near the ends.
+- **What is said and typed is above the hotbar:** the panels of the bottom left corner (replies, the command line) must be stacked above what the client plugins keep along the bottom, which may now be as wide as the window.
+- **Not done:** nothing marks that there is more beyond either end of a cut row. A list of more than about 200 parts is cut off before it gets here (`MAXIMUM_NODES`), so a hotbar of more blocks than that would not have the later ones in it at all.
+
 ## The text editor (2026-12-07; the owner asked for the script box to be reusable)
 
 A server's interface (the tree above) has no text fields. What the **client** puts up to be written in is apart from it:
