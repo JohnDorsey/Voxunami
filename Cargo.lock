@@ -1011,6 +1011,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ephemeris"
+version = "0.0.0"
+dependencies = [
+ "binary_codec",
+ "libm",
+ "proptest",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
