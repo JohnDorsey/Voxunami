@@ -77,8 +77,10 @@ A railed ship entering a moon's sphere is found only if a tick falls inside the 
 
 **Two-body rails cannot keep the promise** (section 2): no choice of elements does, since the Moon's orbit turns under the Sun's pull. Natural bodies need their places from an ephemeris:
 
-- **(a) Computed series [mine]**: VSOP87 for the planets and a truncated lunar theory (ELP), evaluated with `libm` (deterministic), small. **[belief]** good to about a hundredth of a degree over a few thousand years; not measured; the cost per body per tick is to be measured.
+- **(a) Computed series [mine]**: VSOP87 for the planets and a truncated lunar theory (ELP), evaluated with `libm` (deterministic), small. Measured below.
 - **(b) Tables from JPL DE440/441** as data: **[belief]** metres of accuracy; about 100 MB for 1550-2650, gigabytes for tens of thousands of years.
+
+**Measured 2026-12-22** (`docs/history/spikes/time_warp/ephemeris_probe.py`: VSOP87A and ELP2000-82B from `ftp.imcce.fr`, downloaded with the owner's yes, against JPL Horizons every 997 days from 3000 BC to 3000 AD). **(a) keeps the promise, with fitted corrections.** As published, the planets are within 0.09 degrees (Saturn worst, at 3000 BC) but **the Moon is 0.89 degrees out at 3000 BC**, mostly its tidal slowing (-0.92 arcseconds a century squared). Six numbers on the Moon's mean longitude, perigee and node bring it to 0.008 degrees; fifteen each on Jupiter's and Saturn's longitudes, at the period of their resonance, bring them to 0.007 and 0.025. **What ships** is every term over 1e-5 au (the planets, some 3,000 terms in all) and over 1 arcsecond (the Moon, 187): **the worst of any body in any millennium is 0.026 degrees**, a quarter of the promise. The files state no licence; the trimmed numbers go into the repository (the owner's yes, 2026-12-22).
 
 Both make a **new kind of rail** for natural bodies; ships' rails do not change. The Earth's turn at a date needs a real rotation angle and, over centuries, the turn of its axis. **Calendar [mine]**: Julian before 15 October 1582, Gregorian from then, as historians and JPL write dates (my draft said Gregorian throughout, which would have broken historical dates by days). Ancient eclipses' paths on the ground are not to be promised: the Earth's rotation then is only known to within minutes.
 
