@@ -13,5 +13,6 @@
     }
   },
   "extent_bricks": 2100,
-  "surface_gravity": 10
+  "surface_gravity": 10,
+  "far_look": { "color": [105, 160, 85] }
 }

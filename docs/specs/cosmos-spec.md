@@ -106,7 +106,7 @@ And the arrival of a player (`landing.rs`): a level may name the body players ar
 
 ## What it does not do, and what the owner should know
 
-- **Planets are drawn only out to 10,000 km** (`Cave::grid_detail().maximum_distance` is one number for every planet of every level, 1e7 voxels, which was "a hundred of the first planet's radii"), so from the Earth the
+- **(Done 2026-12-22, another way than proposed: see "Bodies far off" below. What follows is as it was.) Planets are drawn only out to 10,000 km** (`Cave::grid_detail().maximum_distance` is one number for every planet of every level, 1e7 voxels, which was "a hundred of the first planet's radii"), so from the Earth the
   Moon, the Sun and the other planets are **not drawn at all**, and the Earth itself is drawn only from within 1.6 of its radii: **a map of the solar system would show nothing**. The remedy is one number or
   a distance by planet (about 500 of its radii: where it is a few pixels across), and it is **not done**: the same number sets the fog's radius and the nodes the server is asked for, the test `planet.rs` pins it to 1e9 or
   less (so that the far side of a star is not asked for), and I could not look at it: a view in the test harness never settles when the camera does not move with a planet that goes round at 30 km/s, and
@@ -119,6 +119,22 @@ And the arrival of a player (`landing.rs`): a level may name the body players ar
 - **The planets are on rails and do not feel one another or a ship** (as every planet): no perturbation of the Moon's orbit, no tide.
 - **Distances:** the Earth is 150 million kilometres from the Sun, Neptune 4.5 billion. Coordinates are `i128` bricks and `f64` offsets; the rails are worked out in 128-bit numbers.
 
+## Bodies far off (2026-12-22)
+
+The ground of a planet is drawn within 10,000 km of it (`Cave::grid_detail`), as before. **A body beyond that is painted on the sky** as a ball: in the direction it is from the camera, as much of the view as it takes up,
+lit from the Sun, under whatever is drawn (a hill, a planet's ground, a ship). Its colour and whether it shines are in its body file (`far_look`; the package tells clients, so a world made before has them).
+
+- **Not by drawing its ground from farther, which was proposed and said yes to (about 500 radii):** a mesher of a planet costs 10 to 37 ms a picture however far off it is (measured 2026-12-22, `history/build-log.md`), and from the Earth
+  even 500 radii does not reach the planets: they are seen at thousands of their radii.
+- **Sizes. [mine]** A disc is drawn four times as big as it is, up to the size the sun has in the sky of the other levels (1.15 degrees to the radius), from which it is as it is; so the Sun and the Moon are nearly equal, as in
+  the real sky, and neither is a speck. A body too small for a disc is a point of 2.5 pixels, evenly lit: the planets from the Earth are a thousandth of a pixel to a quarter of one, and would not be seen at all.
+- **The level's day is not the Sun's.** The light on the ground and the colour of the sky still come from the twenty-minute day (`sun`), and where a level has a body that shines, the disc of that day's sun is not drawn:
+  there is one Sun in the sky, the real one, and shadows do not point away from it. A star's light is question 3, not answered.
+- **What is where (seen from the arrival place, the north pole, in a window, 2026-12-22):** the Sun is 23 degrees under the horizon when the world begins (1 January 2000, by its declination), and 23.4 above it on 21 June
+  (`/time set 2000-06-21`); the Moon is up half of each month (it was on 15 December 2000, waning).
+- **Not done:** the colours are one per body and are not the ground's: within 10,000 km the Moon or Mars turns to what its ground is, which is grass and stone (question 1); Saturn has no rings; nothing names the points,
+  which look much like stars at night; the map (in a level with planets, with perspective) shows them from where its camera is, and was not looked at.
+
 ## Questions for the owner
 
 1. **Is "no new hard-coded materials" met by the family the first planet has** (grass, dirt, stone and the deposits of generated materials), or should the ground of a body be all generated materials? (The second needs a new
@@ -127,5 +143,5 @@ And the arrival of a player (`landing.rs`): a level may name the body players ar
 3. **Do you want the real Sun to light the level** (a star's light is a large piece of work of its own, `sun-spec.md`)? Today it is the fake sun of the first level.
 4. **Where should a player arrive?** Today at the pole of the Earth, where there is no turn of the planet to carry them (a launch to the east from the equator starts with 465 m/s of the Earth's spin, which a rocket test
    may want); `/tp` and the command to go to a body are not built for this level.
-5. **May planets be drawn from farther?** (see the first item of "What it does not do": a distance by planet of about 500 of its radii, so that the Moon, the Sun and the planets are seen from where a few pixels are
+5. **(Answered yes, 2026-12-11, and built 2026-12-22 as a painted ball, below.) May planets be drawn from farther?** (see the first item of "What it does not do": a distance by planet of about 500 of its radii, so that the Moon, the Sun and the planets are seen from where a few pixels are
    seen, and a map has something to show.) I would do it next and look at it in a window with you.

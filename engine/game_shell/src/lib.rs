@@ -15,6 +15,7 @@ mod coarse_overrides;
 mod coarse_view_tests;
 mod command_entry;
 mod definition;
+mod distant;
 mod draw_screen;
 #[cfg(test)]
 mod engine_shader_reload_tests;

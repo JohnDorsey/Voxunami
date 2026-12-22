@@ -236,5 +236,12 @@
       }
     }
   },
+  "far_look": {
+    "color": [
+      205,
+      110,
+      70
+    ]
+  },
   "atmosphere_radius": 3514500.0
 }

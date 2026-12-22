@@ -464,8 +464,9 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // The sky's real dates (2026-12-22; protocol 25): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 24, the old pins passed.
 // The calendar in the welcome (2026-12-22): one byte more a welcome, that this world's sky has none; the saved world's hash did not move. **Control, run:** with the byte taken out of the message, the old pins passed.
 // Protocol 26 (2026-12-22): only the stream's hash changed, for the version in the welcome. **Control, run:** at 25, with the same code, the old pin passed.
+// Bodies seen from far off (2026-12-22; protocol 27): the package ends its screens with the looks of the bodies, 340 bytes for the 11 of Cave (a count of 1, and for each its name and 5 bytes), and the version is in the welcome; the saved world's hash did not move. **Control, run:** with the list taken out of the bytes and the version set back to 26, the old pins passed.
 const PINNED: (u64, usize, u64) = (
-    1_480_807_355_404_139_885,
-    7_231_843,
+    15_952_547_124_689_112_535,
+    7_232_183,
     7_538_707_499_472_836_009,
 );

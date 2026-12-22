@@ -413,7 +413,8 @@ const PINNED_RECORDING_LENGTH: usize = 84_933;
 // Looks by name (2026-12-08; protocol 22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
 // Rails told once (2026-12-15; protocol 23): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
 // Protocol 26 (2026-12-22): only the checksum changed, for the version in the welcome. **Control, run:** at 25, with the same code, the old pin passed.
-const PINNED_RECORDING_CHECKSUM: u32 = 2_838_130_553;
+// Protocol 27 (2026-12-22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 26, the old pins passed.
+const PINNED_RECORDING_CHECKSUM: u32 = 3_024_017_892;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

@@ -12,7 +12,7 @@ use crate::family::{FamilyData, FamilyParameters};
 use crate::series::read_series;
 use crate::walk::{Path, Walk, quoted};
 
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     "level",
     "position",
     "terrain",
@@ -21,7 +21,9 @@ const KEYS: [&str; 8] = [
     "surface_gravity",
     "atmosphere_radius",
     "rail",
+    "far_look",
 ];
+const FAR_LOOK_KEYS: [&str; 2] = ["color", "shines"];
 const TERRAIN_KEYS: [&str; 2] = ["family", "parameters"];
 const RAIL_KEYS: [&str; 3] = ["spin", "orbit", "series"];
 const SPIN_KEYS: [&str; 4] = ["axis", "period", "angle", "precession"];
@@ -55,6 +57,25 @@ pub enum Weight {
     Mass(f64),
     /// As heavy as it must be to pull this hard at its surface, in metres a second a second (the game's pull and the body's radius say how heavy that is).
     SurfaceGravity(f64),
+}
+
+/// How a body is seen from too far off for its ground to be drawn: a ball of one colour in the sky.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyLook {
+    /// Its colour, as sRGB.
+    pub color: [u8; 3],
+    /// Whether it shines by itself, as a star does: it is drawn as bright as its colour from every side, and lights the others.
+    pub shines: bool,
+}
+
+impl Default for BodyLook {
+    /// A plain grey body that does not shine.
+    fn default() -> Self {
+        Self {
+            color: [180; 3],
+            shines: false,
+        }
+    }
 }
 
 /// A steady turn about an axis, as a file says it: seconds and degrees, the axis as written (any direction).
@@ -123,6 +144,8 @@ pub struct Body {
     pub atmosphere_radius: f64,
     /// How it moves, if it does (a body with an orbit has its place from it, and the position above is where it stands only if it does not).
     pub rail: Option<BodyRail>,
+    /// How it is seen from far off.
+    pub far_look: BodyLook,
 }
 
 /// What a body needs to know about the game it is for.
@@ -260,6 +283,10 @@ fn read_definition(
             "a body that goes round has its place from its orbit",
         );
     }
+    let far_look = match object.get("far_look") {
+        Some(look) => read_far_look(walk, look, &path.key("far_look")),
+        None => Some(BodyLook::default()),
+    };
     let (family, parameters) = terrain?;
     Some(Body {
         level: level?,
@@ -270,7 +297,46 @@ fn read_definition(
         weight: weight?,
         atmosphere_radius: atmosphere_radius?,
         rail: rail?,
+        far_look: far_look?,
     })
+}
+
+fn read_far_look(walk: &mut Walk, value: &Value, path: &Path) -> Option<BodyLook> {
+    let object = walk.object(value, path, &FAR_LOOK_KEYS)?;
+    let plain = BodyLook::default();
+    let color = match object.get("color") {
+        Some(color) => read_color(walk, color, &path.key("color")),
+        None => Some(plain.color),
+    };
+    let shines = match object.get("shines") {
+        Some(shines) => walk.boolean(shines, &path.key("shines")),
+        None => Some(plain.shines),
+    };
+    Some(BodyLook {
+        color: color?,
+        shines: shines?,
+    })
+}
+
+/// Red, green and blue, each from 0 to 255.
+fn read_color(walk: &mut Walk, value: &Value, path: &Path) -> Option<[u8; 3]> {
+    let parts = walk.array(value, path)?;
+    if parts.len() != 3 {
+        walk.fail(
+            path,
+            "a colour is three numbers: red, green and blue".to_owned(),
+        );
+        return None;
+    }
+    let mut color = [0; 3];
+    let mut good = true;
+    for (index, (part, byte)) in parts.iter().zip(&mut color).enumerate() {
+        match walk.integer(part, &path.index(index), 0, 255) {
+            Some(number) => *byte = number as u8,
+            None => good = false,
+        }
+    }
+    good.then_some(color)
 }
 
 fn read_level(

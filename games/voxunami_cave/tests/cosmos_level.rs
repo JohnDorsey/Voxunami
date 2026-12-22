@@ -363,6 +363,79 @@ fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_it
         )) < 1e-4,
         "{standing:?} then {later:?}"
     );
+    // And the rest of the solar system is in their sky (the owner, 2026-12-22): every body but the Earth, whose ground is drawn, once it has been.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        tick_and_follow(&mut scene, &mut player, 1);
+        player.update_view();
+        let bodies = player.distant_bodies();
+        if bodies.len() == NAMES.len() - 1 {
+            check_the_sky(&scene, &player, &bodies);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "gave up waiting for the ground of the Earth: {} bodies painted",
+            bodies.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// That the bodies painted on the sky are where the server has them from the player's eyes, as big as they are, with the Sun the one that shines and lights the rest.
+fn check_the_sky(scene: &common::Scene, player: &common::Player, bodies: &[renderer::DistantBody]) {
+    let world = scene.rig.server.world();
+    let numbers = a_world_like(scene);
+    let place = |name: &str| {
+        let ship = world
+            .grids()
+            .get(ship_id(numbers.ship_number(name)))
+            .expect("the body is a ship");
+        ship.pose
+            .position
+            .relative_to(player.drawn_camera().position)
+    };
+    // The Sun is the farthest of those a player on the Earth sees but for the outer planets, and the only one that shines.
+    let shining: Vec<&renderer::DistantBody> = bodies.iter().filter(|body| body.shines).collect();
+    assert_eq!(shining.len(), 1, "{bodies:?}");
+    for name in NAMES {
+        if name == "earth" {
+            continue;
+        }
+        let from_the_eye = place(name);
+        let distance = length(from_the_eye);
+        let direction = from_the_eye.map(|part| part / distance);
+        let size = libm::asin(real(name).0 / distance);
+        // (The one in its direction: no two bodies are within a thousandth of a radian of each other at this date. The ship of the client and of the server are a tick apart at
+        // most: 30 kilometres a second is nothing at these distances.)
+        let found = bodies
+            .iter()
+            .find(|body| {
+                (0..3).all(|axis| (f64::from(body.direction[axis]) - direction[axis]).abs() < 1e-3)
+            })
+            .unwrap_or_else(|| panic!("{name} is not in the sky: {bodies:?}"));
+        assert!(
+            (f64::from(found.angular_radius) / size - 1.0).abs() < 0.02,
+            "{name}: {} radians, {size} expected",
+            found.angular_radius
+        );
+        assert_eq!(found.shines, name == "sun", "{name}");
+        if name != "sun" {
+            let sun = place("sun");
+            let to_the_sun = minus(sun, from_the_eye);
+            let toward = to_the_sun.map(|part| part / length(to_the_sun));
+            for axis in 0..3 {
+                assert!(
+                    (f64::from(found.toward_light[axis]) - toward[axis]).abs() < 1e-3,
+                    "{name} is lit from {:?}, the Sun is {toward:?}",
+                    found.toward_light
+                );
+            }
+        }
+    }
+    // The Sun that is a body is the sun of the sky: the disc of the day's own sun is not drawn as well.
+    let sky = player.sun_view().expect("the level has a day");
+    assert_eq!(sky.heavens.sun_color, [0.0; 3]);
 }
 
 /// The ships of a scene's world, by what each is the body of.

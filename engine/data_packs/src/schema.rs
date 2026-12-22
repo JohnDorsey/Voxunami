@@ -380,6 +380,21 @@ fn body(context: &BodyContext<'_>) -> Value {
                 "exclusiveMinimum": 0,
                 "description": "how far from its middle its air reaches, in voxels: in it no ship goes round on a rail. Left out, it has no air"
             },
+            "far_look": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "how it is seen from too far off for its ground to be drawn: a ball of one colour in the sky (a plain grey one that does not shine, if left out)",
+                "properties": {
+                    "color": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+                        "description": "its colour: red, green, blue"
+                    },
+                    "shines": { "type": "boolean", "description": "whether it shines by itself, as a star does, and lights the others" }
+                }
+            },
             "rail": {
                 "type": "object",
                 "minProperties": 1,

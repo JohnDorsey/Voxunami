@@ -201,6 +201,9 @@ in this same format (`games/voxunami_cave/data/bodies/planet.json`).
   whose path drops into the air is left at the instant it does. A body with none has the reach of its ground (`extent_bricks`) and 64 voxels in its place.
 - **`surface_gravity`** (metres a second a second) **or `mass`** (kilograms): one of them. A planet given its pull weighs what that takes at its radius with the
   game's gravity. (In Cave a body pulls at all only if it weighs at least 10^19 kilograms, which is a pull of ten at a radius of some eight kilometres.)
+- **`far_look`** (optional): how the body is seen from too far off for its ground to be drawn, which is as a ball of one colour painted on the sky: `color` (red, green and blue, 0 to 255; a plain grey if left out)
+  and `shines` (true for a star: it is as bright from every side, and the bodies that do not shine are lit from it, and the sky shows no other sun). It is read from the packs of the running server, so it shows on
+  the bodies of a world that was made before it was written.
 
 **`rail`** (optional) says how the body moves, as a function of the time of the world (seconds from when the world was made, counted in ticks of a twentieth of a
 second in Cave; it is saved with the world, so a restart goes on from where it was):

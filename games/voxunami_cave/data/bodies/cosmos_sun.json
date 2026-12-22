@@ -24,6 +24,14 @@
       "period": 2192831.561434
     }
   },
+  "far_look": {
+    "color": [
+      255,
+      244,
+      214
+    ],
+    "shines": true
+  },
   "position": [
     0,
     0,

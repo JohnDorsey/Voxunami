@@ -61,6 +61,31 @@ impl Heavens {
     }
 }
 
+/// The most bodies the sky is painted with.
+pub const MAXIMUM_DISTANT_BODIES: usize = 16;
+
+/// The least angular radius a body is drawn with, in pixels: one too far off to be a disc is a point of light, as a planet is in the real sky.
+pub const LEAST_BODY_PIXELS: f32 = 1.25;
+
+/// How many times as big as it is a body is drawn while it is small, so that a moon and a star at their real size in the sky (half a degree) are discs and not specks, as the
+/// sun's disc is ([`SUN_DISC_RADIUS`]); no more than to that size, from which it is drawn as it is once it is bigger. A number of mine, the same as for the sun's disc.
+pub const SMALL_BODY_MAGNIFICATION: f32 = 4.0;
+
+/// A body too far off for its ground to be drawn: a ball of one colour, painted on the sky, which whatever is drawn covers ([`crate::VoxelRenderer::set_distant_bodies`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DistantBody {
+    /// The unit vector from the camera to its middle.
+    pub direction: [f32; 3],
+    /// Half of how much of the view it takes up, in radians, as it really is.
+    pub angular_radius: f32,
+    /// Its colour, as linear light.
+    pub color: [f32; 3],
+    /// Whether it shines by itself, as a star does.
+    pub shines: bool,
+    /// The unit vector from it to what lights it (not looked at for one that shines).
+    pub toward_light: [f32; 3],
+}
+
 /// A cell of the field of stars: the face of the cube (0 to 5: `2 * axis + 1` if the direction is along the axis, `2 * axis` if it is against) and the place on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StarCell {

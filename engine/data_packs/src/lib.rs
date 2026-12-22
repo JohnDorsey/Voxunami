@@ -24,9 +24,9 @@ mod walk;
 
 pub use block::read_block;
 pub use body::{
-    Around, Body, BodyContext, BodyRail, BodySupport, GREATEST_EXTENT_BRICKS, GREATEST_MASS,
-    OrbitData, POSITION_LIMIT, PrecessionData, SMALLEST_ORBIT_RATIO, SpinData, Weight, read_body,
-    read_family_parameters,
+    Around, Body, BodyContext, BodyLook, BodyRail, BodySupport, GREATEST_EXTENT_BRICKS,
+    GREATEST_MASS, OrbitData, POSITION_LIMIT, PrecessionData, SMALLEST_ORBIT_RATIO, SpinData,
+    Weight, read_body, read_family_parameters,
 };
 pub use directory::{
     PackIdentity, ReadPack, SERVER_FOLDER, is_sent_to_clients, pack_identities, pack_name_of_zip,

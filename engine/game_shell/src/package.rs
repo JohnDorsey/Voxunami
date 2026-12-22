@@ -793,6 +793,11 @@ impl GameContent for ContentPackage {
             light_channel: self.spec.light_channel.clone(),
             ambient_light: self.spec.ambient_light,
             interface: self.interface.clone(),
+            body_looks: self
+                .bodies
+                .iter()
+                .map(|(identifier, body)| (identifier.clone(), body.far_look))
+                .collect(),
             tile_classes: self
                 .textures
                 .classes()

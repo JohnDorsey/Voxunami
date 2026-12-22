@@ -3468,3 +3468,11 @@ The owner found the hotbar wider than the screen, and `/level go voxunami_cave:c
 The hotbar scrolls to the chosen block (`specs/ui-spec.md`), and what is said or typed is above it and not over it.
 
 **Seen in a window** (a throwaway hook, taken out again): 60 pictures a second a few seconds after the change of level, ground to the horizon, the last block chosen and shown. **Not done:** the other planets are still not drawn from the Earth (`specs/cosmos-spec.md`).
+
+## The Sun, the Moon and the planets in the sky (2026-12-22)
+
+The owner said yes to making the other bodies visible from the Earth. They are painted on the sky as balls (`specs/cosmos-spec.md`, "Bodies far off"), not meshed: the far mesher is what made the level run at 4 pictures a
+second the same morning. A body file says its colour (`far_look`), the package carries it by the name of the body, which is the name of its generator, so no world file changed; protocol 27.
+
+**Seen in a window** (a throwaway hook, taken out again), 56 to 58 pictures a second: the Sun 23.4 degrees up on 21 June at the north pole; a waning Moon on 15 December with Jupiter and Saturn near each other; the Earth from
+50,000 km. **Not done:** Linux; the cost of the painting on the integrated GPU (a loop over at most 16 bodies for each pixel of sky).

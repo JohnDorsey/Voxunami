@@ -268,8 +268,5 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // The sky's real dates (2026-12-22; protocol 25): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 24, the old pins passed.
 // The calendar in the welcome (2026-12-22): one byte more a welcome, that this world's sky has none; the saved world's hash did not move. **Control, run:** with the byte taken out of the message, the old pins passed.
 // Protocol 26 (2026-12-22): only the stream's hash changed, for the version in the welcome. **Control, run:** at 25, with the same code, the old pin passed.
-const PINNED: (u64, usize, u64) = (
-    14_195_636_633_316_393_790,
-    90_879,
-    9_505_268_344_403_703_823,
-);
+// Bodies seen from far off (2026-12-22; protocol 27): the package ends its screens with the looks of the bodies, which for a game with none is a count of one byte, and the version is in the welcome; the saved world's hash did not move. **Control, run:** with the list taken out of the bytes and the version set back to 26, the old pins passed.
+const PINNED: (u64, usize, u64) = (7_509_493_786_783_240_675, 90_880, 9_505_268_344_403_703_823);

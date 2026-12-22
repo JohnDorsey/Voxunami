@@ -17,6 +17,16 @@ struct Cascade {
     limits: vec4<f32>,
 }
 
+// A body too far off for its ground to be drawn (`DistantBody` in `sky.rs`).
+struct DistantBody {
+    // xyz: the unit direction to it, w: its angular radius in radians, as it really is.
+    place: vec4<f32>,
+    // rgb: its linear colour, w: 1 if it shines by itself.
+    color: vec4<f32>,
+    // xyz: the unit direction from it to what lights it.
+    light: vec4<f32>,
+}
+
 struct Frame {
     view_projection: mat4x4<f32>,
     fog_color: vec4<f32>,
@@ -54,6 +64,10 @@ struct Frame {
     // x: how much one level of the shade of the corners of a face darkens it: the colour is multiplied by one minus this times the level (the default, a fifth, leaves the darkest
     // corner, level 3, with two fifths of what it was).
     shade: vec4<f32>,
+    // The bodies painted on the sky, farthest first, and in x of `body_count` how many there are; y is the least angular radius of one, in pixels, and z how many times as
+    // big as it is a small one is drawn.
+    bodies: array<DistantBody, 16>,
+    body_count: vec4<f32>,
 }
 
 // What a shader pack is told of a face at a pixel (`docs/specs/shader-pack-spec.md`): the engine works out what is lit and what is not, and the pack's `pack_shade` makes a colour
@@ -719,6 +733,46 @@ fn star_colour(direction: vec3<f32>, pixel_angle: f32) -> vec3<f32> {
     return colour * brightness * nearness * nearness;
 }
 
+// How much of the light that does not come from where a body is lit from its night side still shows.
+const BODY_NIGHT: f32 = 0.02;
+
+// The sky `behind` with a body painted over it where the ray `ray` meets it, for pixels `pixel_angle` radians across.
+fn with_body(behind: vec3<f32>, ray: vec3<f32>, body: DistantBody, pixel_angle: f32) -> vec3<f32> {
+    let direction = body.place.xyz;
+    // (The angle from the cross product, as for the sun: exact for small angles.)
+    let across = length(cross(ray, direction));
+    let along = dot(ray, direction);
+    let angle = atan2(across, along);
+    let shines = body.color.w > 0.5;
+    // A small one is drawn bigger than it is, up to the size of the sun's disc, and none smaller than a point of a few pixels.
+    let least = frame.body_count.y * pixel_angle;
+    let enlarged = max(body.place.w, min(body.place.w * frame.body_count.z, frame.sun_disc.w));
+    let radius = max(enlarged, least);
+    var colour = behind;
+    if (shines) {
+        // The glow round it is the air's, as the sun's is.
+        colour = colour + body.color.rgb * frame.heavens.y * 0.5 / (1.0 + (angle / 0.15) * (angle / 0.15));
+    }
+    let cover = 1.0 - smoothstep(radius - pixel_angle, radius + pixel_angle, angle);
+    if (cover <= 0.0) {
+        return colour;
+    }
+    var surface = body.color.rgb;
+    if (!shines) {
+        // Where on the ball the pixel looks: the middle is one away along its direction, and the radius is the sine of the angle it takes up.
+        let size = sin(radius);
+        let depth = sqrt(max(size * size - across * across, 0.0));
+        let normal = normalize(ray * (along - depth) - direction);
+        let lit = BODY_NIGHT + (1.0 - BODY_NIGHT) * max(dot(normal, body.light.xyz), 0.0);
+        // A point has no phase: the shading comes in as the body grows into a disc.
+        let disc = smoothstep(least, 2.0 * least, enlarged);
+        surface = surface * mix(1.0, lit, disc);
+        // The air is in front of it: in a blue sky its night side is blue.
+        surface = frame.fog_color.rgb + surface * (vec3<f32>(1.0) - frame.fog_color.rgb);
+    }
+    return mix(colour, surface, cover);
+}
+
 @fragment
 fn sky_fragment(in: SkyVertex) -> @location(0) vec4<f32> {
     let near = frame.sky_rays * vec4<f32>(in.clip, 1.0, 1.0);
@@ -739,5 +793,8 @@ fn sky_fragment(in: SkyVertex) -> @location(0) vec4<f32> {
     let has_sun = step(0.0, max(frame.sun_disc.r, max(frame.sun_disc.g, frame.sun_disc.b)) - 1.0e-6);
     let disc = has_sun * (1.0 - smoothstep(radius - pixel_angle, radius + pixel_angle, angle));
     colour = mix(colour, frame.sun_disc.rgb, disc);
+    for (var index = 0u; index < u32(frame.body_count.x); index++) {
+        colour = with_body(colour, ray, frame.bodies[index], pixel_angle);
+    }
     return vec4<f32>(lifted(colour), 1.0);
 }

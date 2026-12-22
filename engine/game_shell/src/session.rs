@@ -19,7 +19,7 @@ use plugin_host::{
     FormId, HoleAnswer, HoleRequest, Prompt, PromptClosed, UiAction, UiClose, UiResponse, UiShow,
 };
 use protocol::{ClientId, Message, PlayerKey, ShownMaterial};
-use renderer::{Camera, SunOccluder};
+use renderer::{Camera, DistantBody, SunOccluder};
 use transport::Connection;
 use voxel_grid::Grid;
 use voxel_space::{
@@ -42,6 +42,7 @@ use crate::client_plugin::{
 };
 use crate::coarse_overrides::CoarseOverrides;
 use crate::definition::{CoarseDetail, GameContent, GameDefinition, MaterialTraits};
+use crate::distant;
 use crate::host::{COARSE_WATCH_MARGIN_BRICKS, WATCH_MARGIN_BRICKS};
 use crate::orthographic_cut::{MapPicture, orthographic_cut};
 use crate::pack_check::{PackCheck, differences};
@@ -2057,6 +2058,49 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .collect()
     }
 
+    /// The bodies of the level watched, as they are drawn now: the ships with terrain whose generator is that of a body the server told of.
+    fn bodies_of_the_level(&self) -> Vec<distant::Body> {
+        let level = self.level();
+        let world = self.client.world();
+        let generators = world.world().main().terrain.generators();
+        world
+            .grids()
+            .iter()
+            .filter(|(_, grid)| grid.level == level)
+            .filter_map(|(id, grid)| {
+                let terrain = grid.terrain?;
+                let entry = generators.entry(terrain.generator)?;
+                let look = *self.package.body_looks.get(entry.identifier())?;
+                let core = entry.content()?.solid_core()?;
+                let centre = self
+                    .drawn_grid_pose(id, grid.pose)
+                    .local_to_world(position_of_voxels(core.centre))?;
+                Some(distant::Body {
+                    centre,
+                    radius: core.radius,
+                    look,
+                    ground_is_drawn: self
+                        .planets
+                        .get(&id)
+                        .is_some_and(ShipTerrainMesher::has_shown_the_planet),
+                })
+            })
+            .collect()
+    }
+
+    /// The bodies to paint on the sky of the next picture, farthest first: those of the level whose ground is not drawn. None in a view without perspective, where every
+    /// pixel looks the same way.
+    pub fn distant_bodies(&self) -> Vec<DistantBody> {
+        let camera = self.drawn_camera();
+        if camera.is_orthographic() {
+            return Vec::new();
+        }
+        let sun = self
+            .sun_view()
+            .map_or([0.0, 1.0, 0.0], |view| view.direction);
+        distant::to_paint(camera.position, &self.bodies_of_the_level(), sun)
+    }
+
     /// What the sun does to the next picture, if the game has a sun in this level: its direction by the world's clock (or the time the player pinned with `.time`), the
     /// colour of the sky for where the camera is, and what is in the sun's way.
     pub fn sun_view(&self) -> Option<SunView> {
@@ -2065,12 +2109,21 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .settings
             .pinned_time
             .map_or(by_the_clock, |minutes| f64::from(minutes) / 60.0);
-        Some(sun_view(
+        let mut view = sun_view(
             &sun,
             hours,
             self.drawn_camera().position,
             self.planet_cores(),
-        ))
+        );
+        // (A level with a star in it has that one in its sky, and not a second where the light of the day comes from.)
+        if self
+            .bodies_of_the_level()
+            .iter()
+            .any(|body| body.look.shines)
+        {
+            view.heavens.sun_color = [0.0; 3];
+        }
+        Some(view)
     }
 
     /// How many payloads of messages the client plugins handle did not decode, and were ignored.

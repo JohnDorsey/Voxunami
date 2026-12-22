@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use common::{families, id, levels};
 use data_packs::{
-    Around, Body, BodyContext, FamilyData, OrbitData, PrecessionData, SpinData, Weight, read_body,
-    read_family_parameters,
+    Around, Body, BodyContext, BodyLook, FamilyData, OrbitData, PrecessionData, SpinData, Weight,
+    read_body, read_family_parameters,
 };
 use ephemeris::{Ephemeris, Shape, Term};
 use namespaced_id::NamespacedId;
@@ -72,6 +72,62 @@ fn a_body_may_say_how_far_its_air_reaches() {
         let found = errors(&with(wrong));
         assert!(
             found.len() == 1 && found[0].contains("/atmosphere_radius"),
+            "{wrong}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_body_may_say_how_it_looks_from_afar_and_is_a_plain_grey_one_if_it_does_not() {
+    assert_eq!(body(MOON).unwrap().1.far_look, BodyLook::default());
+    assert_eq!(
+        BodyLook::default(),
+        BodyLook {
+            color: [180, 180, 180],
+            shines: false
+        }
+    );
+    let with = |look: &str| {
+        MOON.replace(
+            "\"extent_bricks\": 12,",
+            &format!("\"extent_bricks\": 12, \"far_look\": {look},"),
+        )
+    };
+    let look = |look: &str| body(&with(look)).unwrap().1.far_look;
+    assert_eq!(
+        look(r#"{ "color": [200, 105, 70] }"#),
+        BodyLook {
+            color: [200, 105, 70],
+            shines: false
+        }
+    );
+    assert_eq!(
+        look(r#"{ "color": [255, 0, 1], "shines": true }"#),
+        BodyLook {
+            color: [255, 0, 1],
+            shines: true
+        }
+    );
+    // Either part may be left out.
+    assert_eq!(
+        look(r#"{ "shines": true }"#),
+        BodyLook {
+            color: [180, 180, 180],
+            shines: true
+        }
+    );
+    for (wrong, place) in [
+        (r#"{ "color": [256, 0, 0] }"#, "/far_look/color/0"),
+        (r#"{ "color": [0, -1, 0] }"#, "/far_look/color/1"),
+        (r#"{ "color": [0, 0] }"#, "/far_look/color"),
+        (r#"{ "color": "red" }"#, "/far_look/color"),
+        (r#"{ "shines": 1 }"#, "/far_look/shines"),
+        (r#"{ "glows": true }"#, "/far_look/glows"),
+        ("7", "/far_look"),
+    ] {
+        let found = errors(&with(wrong));
+        assert!(
+            found.len() == 1 && found[0].contains(place),
             "{wrong}: {found:?}"
         );
     }
@@ -487,7 +543,7 @@ fn a_body_that_is_wrong_says_what_and_where() {
         errors(&with("\"extent_bricks\"", "\"extent_brick\"")),
         [
             format!(
-                "{file}: /extent_brick: unknown key \"extent_brick\" (did you mean \"extent_bricks\"?); the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"atmosphere_radius\", \"rail\""
+                "{file}: /extent_brick: unknown key \"extent_brick\" (did you mean \"extent_bricks\"?); the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"atmosphere_radius\", \"rail\", \"far_look\""
             ),
             format!("{file}: missing \"extent_bricks\""),
         ]
@@ -578,7 +634,7 @@ fn a_body_that_is_wrong_says_what_and_where() {
         errors(&with("\"terrain\": {", "\"ground\": {")),
         [
             format!(
-                "{file}: /ground: unknown key \"ground\"; the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"atmosphere_radius\", \"rail\""
+                "{file}: /ground: unknown key \"ground\"; the keys here are \"level\", \"position\", \"terrain\", \"extent_bricks\", \"mass\", \"surface_gravity\", \"atmosphere_radius\", \"rail\", \"far_look\""
             ),
             format!("{file}: missing \"terrain\""),
         ]
