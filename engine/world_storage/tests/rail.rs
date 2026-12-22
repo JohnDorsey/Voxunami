@@ -939,6 +939,7 @@ fn a_rail_that_is_read_with_a_number_too_large_for_the_arithmetic_is_refused_as_
                     axis: [0.0, 1.0, 0.0],
                     period: just_above(LONGEST_PERIOD),
                     angle: 0.0,
+                    precession: None,
                 }),
                 orbit: None,
             },

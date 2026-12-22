@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::{families, id, levels};
 use data_packs::{
-    Around, Body, BodyContext, FamilyData, OrbitData, SpinData, Weight, read_body,
+    Around, Body, BodyContext, FamilyData, OrbitData, PrecessionData, SpinData, Weight, read_body,
     read_family_parameters,
 };
 use ephemeris::{Ephemeris, Shape, Term};
@@ -103,7 +103,8 @@ fn a_body_may_turn_and_may_go_round_a_point_or_another_body_and_says_how_in_seco
         Some(SpinData {
             axis: [0.0, 1.0, 0.0],
             period: 86_400.0,
-            angle_degrees: 15.0
+            angle_degrees: 15.0,
+            precession: None
         })
     );
     assert_eq!(
@@ -813,4 +814,50 @@ fn a_series_that_is_wrong_is_refused_and_says_where() {
         found.len() == 1 && found[0].contains("give its orbit too"),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_spin_may_say_that_its_axis_goes_slowly_round_another_direction() {
+    let (_, turning) = body(&with_rail(
+        r#"{ "spin": { "axis": [0, 1, 1], "period": 10, "precession": { "axis": [0, 2, 0], "period": -40000 } }, "orbit": { "around": [0, 0, 0], "radius": 100 } }"#,
+    ))
+    .unwrap();
+    let spin = turning.rail.unwrap().spin.unwrap();
+    assert_eq!(
+        spin.precession,
+        Some(PrecessionData {
+            axis: [0.0, 2.0, 0.0],
+            period: -40_000.0
+        })
+    );
+    // Left out, the axis stands.
+    let (_, standing) = body(&with_rail(
+        r#"{ "spin": { "axis": [0, 1, 0], "period": 10 }, "orbit": { "around": [0, 0, 0], "radius": 100 } }"#,
+    ))
+    .unwrap();
+    assert_eq!(standing.rail.unwrap().spin.unwrap().precession, None);
+    // Both of its numbers are needed, and nothing else is one.
+    for (precession, at) in [
+        (r#"{ "axis": [0, 1, 0] }"#, "/rail/spin/precession"),
+        (r#"{ "period": 10 }"#, "/rail/spin/precession"),
+        (
+            r#"{ "axis": [0, 0, 0], "period": 10 }"#,
+            "/rail/spin/precession/axis",
+        ),
+        (
+            r#"{ "axis": [0, 1, 0], "period": 0 }"#,
+            "/rail/spin/precession/period",
+        ),
+        (
+            r#"{ "axis": [0, 1, 0], "period": 10, "angle": 1 }"#,
+            "/rail/spin/precession",
+        ),
+        ("7", "/rail/spin/precession"),
+    ] {
+        let found = errors(&with_rail(&format!(
+            r#"{{ "spin": {{ "axis": [0, 1, 0], "period": 10, "precession": {precession} }}, "orbit": {{ "around": [0, 0, 0], "radius": 100 }} }}"#
+        )));
+        assert_eq!(found.len(), 1, "{precession}: {found:?}");
+        assert!(found[0].contains(at), "{precession}: {found:?}");
+    }
 }

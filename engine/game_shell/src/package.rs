@@ -703,7 +703,13 @@ fn rail_of(
     let spin = data
         .spin
         .as_ref()
-        .map(|spin| Spin::new(spin.axis, spin.period, radians(spin.angle_degrees)))
+        .map(|spin| {
+            let turning = Spin::new(spin.axis, spin.period, radians(spin.angle_degrees))?;
+            match spin.precession {
+                Some(precession) => turning.precessing(precession.axis, precession.period),
+                None => Ok(turning),
+            }
+        })
         .transpose()
         .map_err(|error| error.to_string())?;
     let orbit = data

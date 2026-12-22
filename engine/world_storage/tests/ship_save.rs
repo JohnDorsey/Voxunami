@@ -1211,6 +1211,7 @@ fn a_ship_put_away_on_a_rail_is_a_parked_ship_on_a_rail_and_one_that_was_not_is_
             axis: [0.0, 1.0, 0.0],
             period: 60.0,
             angle: 0.0,
+            precession: None,
         }),
         orbit: None,
     });

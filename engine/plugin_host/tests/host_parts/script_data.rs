@@ -82,6 +82,7 @@ pub(super) fn plugin_with_things() -> Box<dyn Plugin> {
                         axis: [0.0, 1.0, 0.0],
                         period: 1.0e12,
                         angle: std::f64::consts::FRAC_PI_2,
+                        precession: None,
                     }),
                     orbit: None,
                 };

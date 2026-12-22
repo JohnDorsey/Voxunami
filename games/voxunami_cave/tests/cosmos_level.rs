@@ -249,6 +249,13 @@ fn the_poles_and_the_turns_of_the_bodies_are_the_real_ones() {
             spin.axis
         );
         // The turn: a period of 360 degrees over the rate, backward (negative) for a body whose rate is. The angle at time 0 is not a real one (the maps of the bodies are not).
+        // The Earth's is: its period is counted from the equinox, which goes backward round the ecliptic's pole (see `cosmos_series.rs`).
+        let degrees_a_day = if name == "earth" {
+            360.985_647_366_29
+        } else {
+            degrees_a_day
+        };
+        assert_eq!(spin.precession.is_some(), name == "earth", "{name}");
         let wanted_period = 360.0 / degrees_a_day * DAY;
         assert!(
             (spin.period - wanted_period).abs() < wanted_period.abs() * 1e-9,
@@ -261,6 +268,18 @@ fn the_poles_and_the_turns_of_the_bodies_are_the_real_ones() {
     let earth = world.ship("earth").rail.as_ref().unwrap().spin.unwrap();
     assert!((libm::acos(earth.axis[1]).to_degrees() - 23.44).abs() < 0.01);
     assert!((earth.period / 3600.0 - 23.934).abs() < 0.001);
+    // The equinoxes go round in 25,772 years, backward; and against the stars the Earth turns once in 86,164.0989 seconds (the
+    // IERS Earth rotation angle: 1.00273781191135448 turns a day), the equinox's way taken in.
+    let precession = earth.precession.expect("the Earth's axis goes round");
+    assert_eq!(precession.axis, [0.0, 1.0, 0.0]);
+    assert!((precession.period / (365.25 * DAY) + 25_771.6).abs() < 1.0);
+    let against_the_stars = std::f64::consts::TAU
+        / (std::f64::consts::TAU / earth.period
+            + std::f64::consts::TAU / precession.period * earth.axis[1]);
+    assert!(
+        (against_the_stars - DAY / 1.002_737_811_911_354_6).abs() < 0.000_1,
+        "{against_the_stars}"
+    );
     for name in ["venus", "uranus"] {
         assert!(world.ship(name).rail.as_ref().unwrap().spin.unwrap().period < 0.0);
     }

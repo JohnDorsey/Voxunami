@@ -14,6 +14,8 @@ The table is the source, with the computed series of the planets and the Moon (t
 * **Spin**: the axis is the pole of the IAU's report as a direction in the level (the ecliptic's north is +y, the vernal equinox +x, and the ecliptic's +y is the level's -z, so that the
   hand is the same), and the period is 360 degrees over the rotation rate, negative for a body that turns backward. The angle at time 0 is 0: the maps of the bodies are not real, so the
   prime meridian has nothing to be where it is.
+* **The Earth's turn** is real, for the sake of dates: its axis goes backward round the ecliptic's pole in 25,772 years (the precession of the equinoxes), its period is counted from the
+  equinox (the sidereal day of 86,164.0905 s), and at time 0 the body's +x, its meridian of longitude 0, is where Greenwich was: at the sidereal time of 2000-01-01 12:00 TT.
 * **Orbit**: the elements of the JPL table (J2000, the mean ecliptic and equinox of J2000) as the game says them: a `normal`, a `radius` (semi-major axis), a `ratio` (1 - e), a `periapsis`
   measured from where the game's circle starts (the +x axis taken into the plane), and a `phase` (the mean anomaly at time 0, which is J2000: tick 0 of a world is 2000-01-01 12:00 TT).
 * **Series** (a planet and the Moon): where the body is, from the published theories (`rail.series`). The orbit above is then only how large the path is and how long it takes (the sphere
@@ -26,6 +28,12 @@ import sys
 
 G_GAME = 6.674e-11  # Cave::gravity().pull_strength, in voxels cubed per kilogram per second squared (a voxel is a metre)
 OBLIQUITY_J2000 = 23.439291111  # degrees: the tilt of the equator to the ecliptic at J2000
+DAYS_IN_A_JULIAN_YEAR = 365.25
+# The Earth's turn (IAU): the degrees a day of Greenwich mean sidereal time, what it was at 2000-01-01 12:00 TT (280.46061837 at that hour of UT, less the 63.83 seconds by which TT was
+# ahead of UT), and the general precession in longitude in seconds of arc a Julian year.
+SIDEREAL_DEGREES_A_DAY = 360.98564736629
+SIDEREAL_DEGREES_AT_TIME_ZERO = 280.46061837 - 63.83 / 86_400.0 * SIDEREAL_DEGREES_A_DAY
+PRECESSION_ARC_SECONDS_A_YEAR = 50.28796195
 
 # The Earth's seed is the one of 100 to 400 whose ground at the pole where players arrive (the planet's +y axis) is within 50 m of the planet's radius and flat to 50 m for ten kilometres round it,
 # so that a rocket stands on level ground at the height the rest of the Earth is centred on; the other bodies' seeds are 100 + their number.
@@ -138,7 +146,13 @@ def body_file(name):
     mass = b["gm"] * 1.0e9 / G_GAME
     axis = pole_in_the_level(*b["pole"])
     period = 360.0 / b["rate"] * 86_400.0
-    rail = {"spin": {"axis": [round(c, 12) for c in axis], "period": round(period, 6)}}
+    spin = {"axis": [round(c, 12) for c in axis], "period": round(period, 6)}
+    if name == "earth":
+        spin["period"] = round(360.0 / SIDEREAL_DEGREES_A_DAY * 86_400.0, 6)
+        spin["angle"] = round(SIDEREAL_DEGREES_AT_TIME_ZERO, 6)
+        round_the_ecliptic = 360.0 * 3600.0 / PRECESSION_ARC_SECONDS_A_YEAR * DAYS_IN_A_JULIAN_YEAR * 86_400.0
+        spin["precession"] = {"axis": [0.0, 1.0, 0.0], "period": -round(round_the_ecliptic, 1)}
+    rail = {"spin": spin}
     if "orbit" in b:
         around, a, e, inclination, node, varpi, mean_longitude = b["orbit"]
         if name == "moon":

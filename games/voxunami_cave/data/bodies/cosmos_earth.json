@@ -21,7 +21,16 @@
         0.91748206207,
         -0.39777715593
       ],
-      "period": 86164.096228
+      "period": 86164.090531,
+      "angle": 280.193932,
+      "precession": {
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "period": -813289065893.4
+      }
     },
     "orbit": {
       "around": "voxunami_cave:cosmos_sun",

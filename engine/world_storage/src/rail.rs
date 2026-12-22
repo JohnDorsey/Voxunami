@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use binary_codec::{ByteReader, ByteWriter, DecodeError};
 use ephemeris::Ephemeris;
-use voxel_space::{GridId, Orientation};
+use voxel_space::{BrickCoordinate, GridId, GridPose, Orientation, WorldPosition};
 use wide_float::{Precision, WideFloat};
 use wide_kepler::{Elements, KeplerError, Place, PreparedElements, Time};
 
@@ -75,6 +75,18 @@ pub struct Spin {
     pub period: f64,
     /// How far it has turned at time 0, in radians.
     pub angle: f64,
+    /// The slow turn of the axis itself, if it has one.
+    pub precession: Option<Precession>,
+}
+
+/// The slow turn of a spin's axis about another direction, as the Earth's goes round the ecliptic's pole once in 25,772 years. The angle of the spin is counted from the frame
+/// that turns with it, so its period is the time between two passes of one direction of that frame (for the Earth, of the equinox).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Precession {
+    /// A unit vector, in the coordinates of the level, that the axis of the spin goes round. At time 0 the axis is where [`Spin::axis`] says.
+    pub axis: [f64; 3],
+    /// Seconds for the axis to go once round; negative for the other way.
+    pub period: f64,
 }
 
 /// A circle or an ellipse gone round at a steady rate. The elements (`wide_kepler::Elements`) are wide numbers, from 128 bits, kept exactly: the radius is the radius of a circle
@@ -423,6 +435,15 @@ fn fraction_of_a_turn(time: RailTime, period: f64) -> f64 {
     TAU * (remainder as f64 / whole_turn as f64)
 }
 
+/// The turn of `angle` radians about the unit vector `axis`.
+fn about(axis: [f64; 3], angle: f64) -> Orientation {
+    let half = angle * 0.5;
+    let (sine, cosine) = (libm::sin(half), libm::cos(half));
+    let [x, y, z] = axis;
+    Orientation::from_components([x * sine, y * sine, z * sine, cosine])
+        .expect("a unit axis and a half angle make a unit quaternion")
+}
+
 impl Spin {
     /// A spin about `axis` (any vector that is not nothing: it is made a unit vector).
     pub fn new(axis: [f64; 3], period: f64, angle: f64) -> Result<Self, RailError> {
@@ -438,21 +459,39 @@ impl Spin {
             axis: unit(axis, "the axis of a spin")?,
             period,
             angle,
+            precession: None,
         })
+    }
+
+    /// The same spin, with its axis going round `axis` (any vector that is not nothing) once in `period` seconds.
+    pub fn precessing(mut self, axis: [f64; 3], period: f64) -> Result<Self, RailError> {
+        if !usable_period(period) {
+            return Err(RailError::Invalid(
+                "the turn of an axis has a period that is not nothing and not above 2^80 seconds",
+            ));
+        }
+        self.precession = Some(Precession {
+            axis: unit(axis, "the direction an axis goes round")?,
+            period,
+        });
+        Ok(self)
     }
 
     /// The turn at `time` and how fast it turns.
     fn at(&self, time: RailTime) -> (Orientation, [f64; 3]) {
         let angle = self.angle + fraction_of_a_turn(time, self.period);
-        let half = angle * 0.5;
-        let (sine, cosine) = (libm::sin(half), libm::cos(half));
-        let [x, y, z] = self.axis;
-        let spin = Orientation::from_components([x * sine, y * sine, z * sine, cosine])
-            .expect("a unit axis and a half angle make a unit quaternion");
+        let turn = about(self.axis, angle).compose(self.pole());
         let speed = TAU / self.period;
+        let Some(precession) = self.precession else {
+            return (turn, self.axis.map(|component| component * speed));
+        };
+        let slow = about(precession.axis, fraction_of_a_turn(time, precession.period));
+        let origin = WorldPosition::new(BrickCoordinate::ORIGIN, [0.0; 3]);
+        let axis_now = GridPose::new(origin, slow).direction_to_world(self.axis);
+        let slow_speed = TAU / precession.period;
         (
-            spin.compose(self.pole()),
-            self.axis.map(|component| component * speed),
+            slow.compose(turn),
+            [0, 1, 2].map(|part| precession.axis[part] * slow_speed + axis_now[part] * speed),
         )
     }
 
@@ -1011,6 +1050,7 @@ const HAS_START: u8 = 4;
 const HAS_CHAIN: u8 = 8;
 /// The orbit's body goes by a computed series (see [`Orbit::series`]); only with an orbit.
 const HAS_SERIES: u8 = 16;
+const HAS_PRECESSION: u8 = 32;
 const ABOUT_A_POINT: u8 = 0;
 const ABOUT_A_GRID: u8 = 1;
 
@@ -1033,7 +1073,7 @@ fn read_number(reader: &mut ByteReader<'_>) -> Result<f64, DecodeError> {
 }
 
 /// The bytes of a rail (the payload of a ship file's `engine:rail`, version [`crate::engine_sections::RAIL_VERSION`]): a byte of flags (1 a spin, 2 an orbit); the spin's axis,
-/// period and angle; the orbit's centre (a byte, 0 and a point or 1 and the number of a body), normal, radius, period, phase, ratio and periapsis. Every number is the bits of an
+/// period and angle (and, with the flag 32, the direction its axis goes round and the period of that); the orbit's centre (a byte, 0 and a point or 1 and the number of a body), normal, radius, period, phase, ratio and periapsis. Every number is the bits of an
 /// `f64`, little-endian. A circle has a ratio of 1.0 and a periapsis of nothing.
 pub fn encode_rail(rail: &Rail) -> Vec<u8> {
     let mut writer = ByteWriter::new();
@@ -1065,12 +1105,21 @@ pub fn encode_rail(rail: &Rail) -> Vec<u8> {
             HAS_SERIES
         } else {
             0
+        }
+        | if rail.spin.is_some_and(|spin| spin.precession.is_some()) {
+            HAS_PRECESSION
+        } else {
+            0
         };
     writer.write_u8(flags);
     if let Some(spin) = &rail.spin {
         write_vector(&mut writer, spin.axis);
         writer.write_u64(spin.period.to_bits());
         writer.write_u64(spin.angle.to_bits());
+        if let Some(precession) = &spin.precession {
+            write_vector(&mut writer, precession.axis);
+            writer.write_u64(precession.period.to_bits());
+        }
     }
     if let Some(orbit) = &rail.orbit {
         match orbit.around {
@@ -1113,7 +1162,7 @@ pub fn encode_rail(rail: &Rail) -> Vec<u8> {
 pub fn decode_rail(payload: &[u8]) -> Result<Rail, DecodeError> {
     let mut reader = ByteReader::new(payload);
     let flags = reader.read_u8()?;
-    if flags & !(HAS_SPIN | HAS_ORBIT | HAS_START | HAS_CHAIN | HAS_SERIES) != 0 {
+    if flags & !(HAS_SPIN | HAS_ORBIT | HAS_START | HAS_CHAIN | HAS_SERIES | HAS_PRECESSION) != 0 {
         return Err(DecodeError::Invalid("a rail with a flag nobody knows"));
     }
     if flags & (HAS_START | HAS_CHAIN | HAS_SERIES) != 0 && flags & HAS_ORBIT == 0 {
@@ -1121,14 +1170,30 @@ pub fn decode_rail(payload: &[u8]) -> Result<Rail, DecodeError> {
             "a start, a place in a path or a series of an orbit the rail does not have",
         ));
     }
+    if flags & HAS_PRECESSION != 0 && flags & HAS_SPIN == 0 {
+        return Err(DecodeError::Invalid(
+            "the turn of the axis of a spin the rail does not have",
+        ));
+    }
     let spin = if flags & HAS_SPIN != 0 {
-        let spin = Spin {
+        let mut spin = Spin {
             axis: read_vector(&mut reader)?,
             period: read_number(&mut reader)?,
             angle: read_number(&mut reader)?,
+            precession: None,
         };
         if !is_unit(spin.axis) || !usable_period(spin.period) || !spin.angle.is_finite() {
             return Err(DecodeError::Invalid("a spin that is no spin"));
+        }
+        if flags & HAS_PRECESSION != 0 {
+            let precession = Precession {
+                axis: read_vector(&mut reader)?,
+                period: read_number(&mut reader)?,
+            };
+            if !is_unit(precession.axis) || !usable_period(precession.period) {
+                return Err(DecodeError::Invalid("a turn of an axis that is no turn"));
+            }
+            spin.precession = Some(precession);
         }
         Some(spin)
     } else {

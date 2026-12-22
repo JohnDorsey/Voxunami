@@ -1,0 +1,18 @@
+# How the Earth was turned, from JPL Horizons (observer tables, times in TT). Asked 2026-12-22 of https://ssd.jpl.nasa.gov/api/horizons.api.
+# sun: Julian day, then the Sun's right ascension and declination in degrees as seen from the Earth's centre, against the equator and equinox of that date.
+# sidereal: Julian day, then the apparent sidereal time at longitude 0 in hours.
+sun 630000.25 198.83188 -8.18576
+sun 995000.75 326.32863 -13.81662
+sun 1360300.5 18.02068 7.77497
+sun 1725500.5 340.38437 -8.38110
+sun 2090900.5 133.27740 17.61726
+sun 2433282.5 280.88436 -23.07077
+sun 2451545.0 281.27755 -23.03249
+sun 2461397.25 270.97751 -23.43437
+sun 2469807.75 281.96379 -22.97556
+sun 2634200.5 317.57488 -16.25367
+sun 2800000.75 296.74302 -21.05312
+sidereal 2433282.5 6.6635990377
+sidereal 2451545.0 18.6793584172
+sidereal 2461397.25 0.0678580082
+sidereal 2469807.75 12.7204020562

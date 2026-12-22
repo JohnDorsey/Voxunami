@@ -3,6 +3,7 @@
 //! (`data/horizons.txt`: dates the corrections of the series were not fitted to).
 
 use game_shell::GameContent;
+use voxel_space::{BrickCoordinate, GridPose, Orientation, WorldPosition};
 use voxunami_cave::content::CaveContent;
 use world_storage::rail::{Rail, RailTime};
 
@@ -30,8 +31,8 @@ impl Sky {
         }
     }
 
-    /// The orbit of the body of this name: the ellipse, and its series.
-    fn orbit(&self, name: &str) -> &world_storage::rail::Orbit {
+    /// The rail of the body of this name.
+    fn rail(&self, name: &str) -> &Rail {
         let generator = self
             .world
             .main()
@@ -51,9 +52,32 @@ impl Sky {
             .rail
             .as_ref()
             .expect("it is on a rail")
+    }
+
+    /// The orbit of the body of this name: the ellipse, and its series.
+    fn orbit(&self, name: &str) -> &world_storage::rail::Orbit {
+        self.rail(name)
             .orbit
             .as_ref()
             .expect("it goes round something")
+    }
+
+    /// The direction to the Sun from the middle of the Earth at a Julian day, in the level's axes and in the Earth's own: how the Earth is turned then.
+    fn the_sun_from_the_earth(&self, day: f64) -> ([f64; 3], [f64; 3], Orientation) {
+        let ticks = ((day - J2000) * 86_400.0 * f64::from(TICKS_PER_SECOND)).round() as i64;
+        let turn = self
+            .rail("earth")
+            .state(
+                RailTime::of_date(ticks, TICKS_PER_SECOND),
+                [0.0; 3],
+                [0.0; 3],
+            )
+            .orientation
+            .expect("the Earth turns");
+        let place = self.place_from_centre("earth", day);
+        let out = length(place);
+        let sun = place.map(|part| -part / out);
+        (sun, turned(turn.inverse(), sun), turn)
     }
 
     fn place_from_centre(&self, name: &str, day: f64) -> [f64; 3] {
@@ -180,6 +204,93 @@ fn no_body_strays_from_its_ellipse_by_more_than_the_searches_for_meetings_allow_
         assert!(
             worst.iter().all(|stray| *stray < 0.08),
             "{name}: distance, speed and pull stray by {worst:?} of the ellipse's, and a tenth is allowed for"
+        );
+    }
+}
+
+/// `vector` turned by `turn`.
+fn turned(turn: Orientation, vector: [f64; 3]) -> [f64; 3] {
+    let origin = WorldPosition::new(BrickCoordinate::ORIGIN, [0.0; 3]);
+    GridPose::new(origin, turn).direction_to_world(vector)
+}
+
+fn dot(first: [f64; 3], second: [f64; 3]) -> f64 {
+    (0..3).map(|axis| first[axis] * second[axis]).sum()
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The difference of two angles in degrees, the short way round.
+fn between_angles(first: f64, second: f64) -> f64 {
+    ((first - second + 540.0).rem_euclid(360.0) - 180.0).abs()
+}
+
+/// The numbers of the lines of `data/horizons_turn.txt` that start with `kind`.
+fn turn_rows(kind: &str) -> Vec<Vec<f64>> {
+    include_str!("data/horizons_turn.txt")
+        .lines()
+        .filter_map(|line| line.strip_prefix(kind))
+        .map(|line| {
+            line.split_whitespace()
+                .map(|word| word.parse().expect("a number"))
+                .collect()
+        })
+        .collect()
+}
+
+/// The Earth's axis goes round the ecliptic's pole, so where the Sun stands against the equator of a date is where it really stood: **within half a degree of height and one of
+/// right ascension from 3000 BC to 3000 AD** (a steady turn with the tilt of today, where the real tilt was 0.6 degrees more in 3000 BC).
+#[test]
+fn the_sun_stands_against_the_earths_equator_of_a_date_where_it_really_did() {
+    let sky = Sky::new();
+    let rows = turn_rows("sun ");
+    assert_eq!(rows.len(), 11);
+    for row in rows {
+        let (day, right_ascension, declination) = (row[0], row[1], row[2]);
+        let (sun, own, turn) = sky.the_sun_from_the_earth(day);
+        let height = libm::asin(own[1]).to_degrees();
+        assert!(
+            (height - declination).abs() < 0.5,
+            "day {day}: the Sun is {height} degrees over the equator, where it was {declination}"
+        );
+        // Right ascension is counted from where the equator crosses the ecliptic, eastward about the axis.
+        let axis = turned(turn, [0.0, 1.0, 0.0]);
+        let toward = cross(axis, [0.0, 1.0, 0.0]);
+        let equinox = toward.map(|part| part / length(toward));
+        let found = libm::atan2(dot(sun, cross(axis, equinox)), dot(sun, equinox)).to_degrees();
+        assert!(
+            between_angles(found, right_ascension) < 1.0,
+            "day {day}: right ascension {found}, where it was {right_ascension}"
+        );
+    }
+}
+
+/// The Earth's own +x is the meridian of longitude 0, turned as Greenwich is: **near today the Sun is over the longitude it is really over**, to the half degree that the
+/// Earth's unsteady turning (which nothing models: the sky's clock is steady) has put it off by in a century.
+#[test]
+fn near_today_the_sun_is_over_the_longitude_it_is_really_over() {
+    let sky = Sky::new();
+    let suns = turn_rows("sun ");
+    let times = turn_rows("sidereal ");
+    assert_eq!(times.len(), 4);
+    for row in times {
+        let (day, hours) = (row[0], row[1]);
+        let right_ascension = suns
+            .iter()
+            .find(|sun| sun[0] == day)
+            .expect("the Sun at that date")[1];
+        let (_, own, _) = sky.the_sun_from_the_earth(day);
+        let longitude = libm::atan2(-own[2], own[0]).to_degrees();
+        let wanted = right_ascension - 15.0 * hours;
+        assert!(
+            between_angles(longitude, wanted) < 0.5,
+            "day {day}: the Sun is over longitude {longitude}, where it was over {wanted}"
         );
     }
 }

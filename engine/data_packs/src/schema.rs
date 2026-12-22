@@ -281,6 +281,26 @@ fn body(context: &BodyContext<'_>) -> Value {
         })
         .collect();
     // (The orbit's schema is a value of its own: the macro that writes the whole of this would pass its limit of recursion.)
+    let spin = json!({
+        "type": "object",
+        "required": ["axis", "period"],
+        "additionalProperties": false,
+        "properties": {
+            "axis": { "$ref": "#/$defs/direction", "description": "the pole: where the body's own up goes" },
+            "period": { "$ref": "#/$defs/period", "description": "seconds for one turn; negative turns the other way" },
+            "angle": { "type": "number", "default": 0, "description": "how far it has turned at time 0, in degrees" },
+            "precession": {
+                "type": "object",
+                "required": ["axis", "period"],
+                "additionalProperties": false,
+                "description": "the slow turn of the axis itself, as the Earth's goes round the ecliptic's pole; the spin's period and angle are then counted from the frame that turns with it",
+                "properties": {
+                    "axis": { "$ref": "#/$defs/direction", "description": "the direction the spin's axis goes round; at time 0 the axis is where the spin says" },
+                    "period": { "$ref": "#/$defs/period", "description": "seconds for the axis to go once round; negative the other way" }
+                }
+            }
+        }
+    });
     let orbit = json!({
         "type": "object",
         "required": ["around", "radius"],
@@ -366,16 +386,7 @@ fn body(context: &BodyContext<'_>) -> Value {
                 "additionalProperties": false,
                 "description": "how it moves, as a function of the time of the world: a spin, an orbit or both. A body that goes round has its place from its orbit and gives no position",
                 "properties": {
-                    "spin": {
-                        "type": "object",
-                        "required": ["axis", "period"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "axis": { "$ref": "#/$defs/direction", "description": "the pole: where the body's own up goes" },
-                            "period": { "$ref": "#/$defs/period", "description": "seconds for one turn; negative turns the other way" },
-                            "angle": { "type": "number", "default": 0, "description": "how far it has turned at time 0, in degrees" }
-                        }
-                    },
+                    "spin": spin,
                     "orbit": orbit,
                     "series": {
                         "type": "object",

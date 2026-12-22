@@ -24,7 +24,8 @@ const KEYS: [&str; 8] = [
 ];
 const TERRAIN_KEYS: [&str; 2] = ["family", "parameters"];
 const RAIL_KEYS: [&str; 3] = ["spin", "orbit", "series"];
-const SPIN_KEYS: [&str; 3] = ["axis", "period", "angle"];
+const SPIN_KEYS: [&str; 4] = ["axis", "period", "angle", "precession"];
+const PRECESSION_KEYS: [&str; 2] = ["axis", "period"];
 const ORBIT_KEYS: [&str; 8] = [
     "around",
     "normal",
@@ -62,6 +63,15 @@ pub struct SpinData {
     pub axis: [f64; 3],
     pub period: f64,
     pub angle_degrees: f64,
+    /// The slow turn of the axis itself, if it has one.
+    pub precession: Option<PrecessionData>,
+}
+
+/// The slow turn of a spin's axis about another direction, as a file says it: the direction (any length) and the seconds to go once round it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrecessionData {
+    pub axis: [f64; 3],
+    pub period: f64,
 }
 
 /// What an orbit goes round: a point of the level, or another body of the world (by name; that it is there and was made before is for the world to say).
@@ -424,10 +434,29 @@ fn read_spin(walk: &mut Walk, value: &Value, path: &Path) -> Option<SpinData> {
         Some(angle) => walk.number(angle, &path.key("angle")),
         None => Some(0.0),
     };
+    let precession = match object.get("precession") {
+        Some(precession) => read_precession(walk, precession, &path.key("precession")).map(Some),
+        None => Some(None),
+    };
     Some(SpinData {
         axis: axis?,
         period: period?,
         angle_degrees: angle?,
+        precession: precession?,
+    })
+}
+
+fn read_precession(walk: &mut Walk, value: &Value, path: &Path) -> Option<PrecessionData> {
+    let object = walk.object(value, path, &PRECESSION_KEYS)?;
+    let axis = walk
+        .require(object, "axis", path)
+        .and_then(|axis| walk.direction(axis, &path.key("axis")));
+    let period = walk
+        .require(object, "period", path)
+        .and_then(|period| walk.period(period, &path.key("period")));
+    Some(PrecessionData {
+        axis: axis?,
+        period: period?,
     })
 }
 
