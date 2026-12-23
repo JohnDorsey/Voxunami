@@ -7,9 +7,9 @@ players start in and that was the test level until now is **Mini Cosmos** (`voxu
 
 ## What a new world has
 
-A new world has three levels: Mini Cosmos (where players start), the overworld, and **Cosmos** (`voxunami_cave:cosmos`, third). `/level go cosmos` takes a player to the pole of the Earth, standing on its
-ground. Cosmos has no ground of its own (air, `voxunami_cave:empty_v1`: no great river, which is a hard-coded water), no pull of its own, and the same day of twenty minutes of the fake sun that the first level of
-space has (a star's light is not built, `docs/decisions/world-and-sky.md`; **[mine]** the Sun that is a body in the level does not light it). A world saved before the level existed loads without it: make a new world.
+A new world has three levels: Mini Cosmos (where players start), the overworld, and **Cosmos** (`voxunami_cave:cosmos`, third). `/level go cosmos` takes a player to the equator of the Earth at longitude 0, standing on
+its ground. Cosmos has no ground of its own (air, `voxunami_cave:empty_v1`: no great river, which is a hard-coded water), no pull of its own, and **it is lit from the Sun that is a body in
+it** (below, "The Sun's light"). A world saved before the level existed loads without it: make a new world.
 
 Ten bodies, each a planet of Cave's own data (`games/voxunami_cave/data/bodies/cosmos_*.json`), on a rail, held. They are the **last** ships of a new world (after the home planet, which is ship 0, and the bodies of any
 pack: `PackageSpec::late_builtin_bodies`, so that the numbers of the ships of a pack's bodies, and of the first ship a test makes, are what they were before there was a solar system), in the order of what goes round
@@ -82,7 +82,8 @@ with `tests/big_planets.rs`, which fails on the old code). Four changes, each wi
 5. **The game's own late bodies** (`game_shell`, `PackageSpec::late_builtin_bodies`): made after those of the packs, as far as what goes round what allows (a body of a pack that goes round the Earth of the solar system
    is made after it).
 
-And the arrival of a player (`landing.rs`): a level may name the body players arrive on (`arrival_body`: the Earth in Cosmos); without one it is the first planet (a level that has one planet, as before).
+And the arrival of a player (`landing.rs`): a level may name the body players arrive on (`arrival_body`: the Earth in Cosmos); without one it is the first planet (a level that has one planet, as before). It may also say where on it (`arrival_spot`): in
+Cosmos the equator at longitude 0 (the owner, 2026-12-22), where a new world begins at noon; without one it is the pole.
 
 ## Measured
 
@@ -111,7 +112,7 @@ And the arrival of a player (`landing.rs`): a level may name the body players ar
   a distance by planet (about 500 of its radii: where it is a few pixels across), and it is **not done**: the same number sets the fog's radius and the nodes the server is asked for, the test `planet.rs` pins it to 1e9 or
   less (so that the far side of a star is not asked for), and I could not look at it: a view in the test harness never settles when the camera does not move with a planet that goes round at 30 km/s, and
   there is no window here. **This is the first thing to try in a window.** (Tried 2026-12-22: the view follows a moving planet now, so both of the last two reasons are gone; the distance is as it was.)
-- **The sky and the light of the Sun are not built**, so Cosmos has the first level's fake sun (a day of twenty minutes), which has nothing to do with where the Sun body is.
+- **(Done 2026-12-22.) The sky and the light of the Sun are not built**: see "The Sun's light" below.
 - **A walker aboard a body feels the pull of the other bodies in full, except the Sun's** (the frame is in free fall with the planet, which leaves out only what the planet goes round): on the Earth that is the Moon's
   pull, 3e-6 of the Earth's, and the way up turns by a hundred-millionth of a turn a second. It is the rule of every planet on a rail, and it is small here; **not changed**.
 - **The Moon's month on its ellipse is 27.45 days** (the Earth's mass alone; the real one is 27.32). The Moon itself goes by its series and keeps the real month; a ship that goes round it is not touched by the difference.
@@ -128,20 +129,30 @@ lit from the Sun, under whatever is drawn (a hill, a planet's ground, a ship). I
   even 500 radii does not reach the planets: they are seen at thousands of their radii.
 - **Sizes. [mine]** A disc is drawn four times as big as it is, up to the size the sun has in the sky of the other levels (1.15 degrees to the radius), from which it is as it is; so the Sun and the Moon are nearly equal, as in
   the real sky, and neither is a speck. A body too small for a disc is a point of 2.5 pixels, evenly lit: the planets from the Earth are a thousandth of a pixel to a quarter of one, and would not be seen at all.
-- **The level's day is not the Sun's.** The light on the ground and the colour of the sky still come from the twenty-minute day (`sun`), and where a level has a body that shines, the disc of that day's sun is not drawn:
-  there is one Sun in the sky, the real one, and shadows do not point away from it. A star's light is question 3, not answered.
-- **What is where (seen from the arrival place, the north pole, in a window, 2026-12-22):** the Sun is 23 degrees under the horizon when the world begins (1 January 2000, by its declination), and 23.4 above it on 21 June
-  (`/time set 2000-06-21`); the Moon is up half of each month (it was on 15 December 2000, waning).
+- **What is where (from the arrival place, on the equator at longitude 0):** the Sun is 67 degrees up when a world begins, sets at about 18:00 and is straight under at midnight; the points that are planets come and go
+  with it. `/time set` and `/time skip` move the hour.
 - **Not done:** the colours are one per body and are not the ground's: within 10,000 km the Moon or Mars turns to what its ground is, which is grass and stone (question 1); Saturn has no rings; nothing names the points,
   which look much like stars at night; the map (in a level with planets, with perspective) shows them from where its camera is, and was not looked at.
+
+## The Sun's light (2026-12-22)
+
+The owner said yes to the real Sun lighting the ground. **A level with a body that shines is lit from it**: the light comes from where that body is from the camera; the Sun's own ball is not in the way of its light;
+the planets' balls still are (night, and an eclipse by the Moon); the stars stand still in the level, so they wheel over a planet as it turns; the sky's colour, the sunset and the lights' levels are those of the
+level's `sun`, whose twenty-minute day is used for nothing else here. A day is the planet's own, 24 hours at the normal rate of time, and `/time rate` shortens it.
+
+- `.time` says the time where the player is, by the Sun over the planet under them (none in space, or at a pole). `.time HH:MM` pins it for that player as the hour **over the place they stand**: overhead at 12, in the
+  east at 6, in the west at 18, underfoot at midnight. **[mine]** On a planet that turns the other way (Venus, Uranus) the hours run backwards.
+- **A player put on the ground of a planet that turns boards it before moving** (`movement.rs`, `board_turning_ground`), stood up from the ground and at rest on it. Found by the test: a body put in the level was at
+  rest against the middle of the planet, and on boarding slid west at the 465 metres a second of the ground (380 m in ten seconds). The pole has no such speed, so it had not been seen. The same was so of `/tp` onto a
+  turning planet.
+- **Not done:** the blue of the air is one colour for every planet and for the Moon; the Sun does not light a lamp's side shading; Linux and the integrated GPU are not looked at.
 
 ## Questions for the owner
 
 1. **Is "no new hard-coded materials" met by the family the first planet has** (grass, dirt, stone and the deposits of generated materials), or should the ground of a body be all generated materials? (The second needs a new
    version of the generator, `planet_v3`, and is not small.)
 2. **The Sun and the Moon** are in the level (the planets are eight). Say if either should go.
-3. **Do you want the real Sun to light the level** (a star's light is a large piece of work of its own, `sun-spec.md`)? Today it is the fake sun of the first level.
-4. **Where should a player arrive?** Today at the pole of the Earth, where there is no turn of the planet to carry them (a launch to the east from the equator starts with 465 m/s of the Earth's spin, which a rocket test
-   may want); `/tp` and the command to go to a body are not built for this level.
+3. **(Answered yes, 2026-12-22: "The Sun's light".) Do you want the real Sun to light the level?**
+4. **(Answered, 2026-12-22: the equator.) Where should a player arrive?** (A launch to the east from there starts with 465 m/s of the Earth's spin.)
 5. **(Answered yes, 2026-12-11, and built 2026-12-22 as a painted ball, below.) May planets be drawn from farther?** (see the first item of "What it does not do": a distance by planet of about 500 of its radii, so that the Moon, the Sun and the planets are seen from where a few pixels are
    seen, and a map has something to show.) I would do it next and look at it in a window with you.

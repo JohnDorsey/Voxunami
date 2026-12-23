@@ -320,7 +320,8 @@ fn the_orbits_take_the_real_years() {
 }
 
 #[test]
-fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_its_ground() {
+fn level_go_cosmos_takes_a_player_to_the_equator_of_the_earth_at_noon_and_stands_them_on_its_ground()
+ {
     use common::{Scene, player_pose, say, tick_and_follow};
     use voxunami_cave::aboard::in_voxels;
     let mut scene = Scene::in_the_world_of_the_game();
@@ -341,13 +342,13 @@ fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_it
     assert_eq!(pose.grid, ship_id(earth), "aboard the Earth");
     let [x, y, z] = in_voxels(pose.position);
     let distance = (x * x + y * y + z * z).sqrt();
-    // The eyes of a player on the ground of a planet of 6,370 kilometres with hills of up to 10: within 12 kilometres of the mean radius, and on the pole's side (+y).
+    // The eyes of a player on the ground of a planet of 6,370 kilometres with hills of up to 10: within 12 kilometres of the mean radius, and on the equator where Greenwich is (+x).
     assert!(
         (distance - 6_371_000.0).abs() < 12_000.0,
         "{distance} metres from the middle of the Earth"
     );
     assert!(
-        y > 0.99 * distance && x.abs() < 100.0 && z.abs() < 100.0,
+        x > 0.99 * distance && y.abs() < 100.0 && z.abs() < 100.0,
         "{x} {y} {z}"
     );
     // And stands: the same place for the next second, to a ten-thousandth of a millimetre (the number a position of the planet's 6,377 kilometres is exact to is a nanometre; and what pulls
@@ -371,6 +372,7 @@ fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_it
         let bodies = player.distant_bodies();
         if bodies.len() == NAMES.len() - 1 {
             check_the_sky(&scene, &player, &bodies);
+            check_the_day(&scene, &player);
             break;
         }
         assert!(
@@ -380,6 +382,56 @@ fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_it
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // Twelve hours on, the Earth has turned away from the Sun: it is midnight where they stand, the sky is black and the stars are out, and they are still on their ground.
+    let reply = say(&mut scene, &mut player, "/time set 2000-01-02 00:00");
+    assert!(reply.contains("2 January 2000"), "{reply}");
+    tick_and_follow(&mut scene, &mut player, 20);
+    player.update_view();
+    let night = player.sun_view().expect("the level has a day");
+    assert_eq!(night.daylight, 0.0, "{night:?}");
+    assert_eq!(night.sky_color, [0.0; 3]);
+    assert_eq!(night.heavens.star_light, 1.0);
+    assert!(
+        !(0.1..23.9).contains(&night.hours),
+        "midnight where they stand: {}",
+        night.hours
+    );
+    let still = player_pose(&scene, 1);
+    assert_eq!(still.grid, standing.grid);
+    assert!(
+        length(minus(
+            in_voxels(still.position),
+            in_voxels(standing.position)
+        )) < 0.01,
+        "{standing:?} then {still:?}"
+    );
+}
+
+/// That it is noon where the player stands as a new world begins, lit from the Sun that is a body in the level.
+fn check_the_day(scene: &common::Scene, player: &common::Player) {
+    let world = scene.rig.server.world();
+    let numbers = a_world_like(scene);
+    let sun = world
+        .grids()
+        .get(ship_id(numbers.ship_number("sun")))
+        .expect("the Sun is a ship");
+    let from_the_eye = sun
+        .pose
+        .position
+        .relative_to(player.drawn_camera().position);
+    let distance = length(from_the_eye);
+    let day = player.sun_view().expect("the level has a day");
+    for (axis, part) in from_the_eye.into_iter().enumerate() {
+        assert!(
+            (f64::from(day.direction[axis]) - part / distance).abs() < 1e-3,
+            "the light comes from {:?}, the Sun is {from_the_eye:?}",
+            day.direction
+        );
+    }
+    // (The Sun itself is a ball of ground: it must not be in the way of its own light.)
+    assert_eq!(day.daylight, 1.0, "{day:?}");
+    // (The world begins at 12:00 on 1 January 2000, when the true sun at Greenwich is three minutes short of noon.)
+    assert!((11.9..12.0).contains(&day.hours), "{}", day.hours);
 }
 
 /// That the bodies painted on the sky are where the server has them from the player's eyes, as big as they are, with the Sun the one that shines and lights the rest.

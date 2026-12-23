@@ -134,6 +134,8 @@ pub struct SunView {
     pub sky_color: [f32; 3],
     /// How much of the sun reaches the camera: 0 to 1.
     pub daylight: f32,
+    /// How much of a sunset the sky is having: 0 to 1 ([`sunset_amount`]).
+    pub sunset: f32,
     /// What can hide the sun.
     pub occluders: Vec<SunOccluder>,
 }
@@ -179,6 +181,18 @@ const SUNSET_SKY_TINT: [f32; 3] = [1.0, 0.5, 0.28];
 const SUN_COLOR_AT_NOON: [f32; 3] = [1.0, 0.97, 0.88];
 const SUN_COLOR_AT_SUNSET: [f32; 3] = [1.0, 0.45, 0.15];
 
+/// The colour of a disc of the sun as linear light, `color` by day, in a sunset this much of the way along.
+pub fn in_a_sunset(color: [f32; 3], sunset: f32) -> [f32; 3] {
+    let tint = std::array::from_fn(|part| SUN_COLOR_AT_SUNSET[part] / SUN_COLOR_AT_NOON[part]);
+    mix([1.0; 3], tint, sunset.clamp(0.0, 1.0))
+        .into_iter()
+        .zip(color)
+        .map(|(tint, part)| tint * part)
+        .collect::<Vec<f32>>()
+        .try_into()
+        .expect("three parts")
+}
+
 /// How bright the sky is, as a share of its full daylight colour, above which the stars have gone from it and below which they are all there: they come out as it darkens.
 const STARS_ALL_BELOW: f32 = 0.03;
 const STARS_NONE_ABOVE: f32 = 0.4;
@@ -217,7 +231,26 @@ pub fn sun_view(
     camera: WorldPosition,
     planets: Vec<SunOccluder>,
 ) -> SunView {
-    let direction = sun.direction_at(hours);
+    sun_view_from(
+        sun,
+        hours,
+        sun.direction_at(hours),
+        sun.star_frame_at(hours),
+        camera,
+        planets,
+    )
+}
+
+/// [`sun_view`] for a sun whose place in the sky is said and is not that of the level's path: the light of a star that is a body in the level. `direction` is the unit vector
+/// towards it, `star_frame` how the field of stars is turned, and `hours` only what the answer says the time is.
+pub fn sun_view_from(
+    sun: &Sun,
+    hours: f64,
+    direction: [f32; 3],
+    star_frame: [[f32; 3]; 3],
+    camera: WorldPosition,
+    planets: Vec<SunOccluder>,
+) -> SunView {
     let mut occluders = planets;
     if sun.flat_ground {
         occluders.push(SunOccluder::FlatGround);
@@ -258,13 +291,14 @@ pub fn sun_view(
         night_light: (f32::from(sun.night_light) * air).round() as u8,
         heavens: Heavens {
             star_light,
-            star_frame: sun.star_frame_at(hours),
+            star_frame,
             sun_color: mix(SUN_COLOR_AT_NOON, SUN_COLOR_AT_SUNSET, sunset)
                 .map(|part| part * daylight),
             sun_glow: sky_brightness,
         },
         sky_color,
         daylight,
+        sunset,
         occluders,
     }
 }
@@ -626,6 +660,17 @@ mod tests {
             "a red sky at sunset: {:?}",
             dusk.sky_color
         );
+        // A disc painted from a body's colour is warmed as the sun's own is.
+        let painted = in_a_sunset(SUN_COLOR_AT_NOON, dusk.sunset);
+        let daylight = dusk.daylight;
+        assert!(near(
+            painted.map(|part| part * daylight),
+            dusk.heavens.sun_color
+        ));
+        assert!(near(
+            in_a_sunset([0.5, 0.6, 0.7], noon.sunset),
+            [0.5, 0.6, 0.7]
+        ));
         let [red, green, blue] = dusk.heavens.sun_color;
         assert!(
             red > green * 1.5 && green > blue * 1.5,

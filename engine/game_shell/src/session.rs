@@ -47,7 +47,7 @@ use crate::host::{COARSE_WATCH_MARGIN_BRICKS, WATCH_MARGIN_BRICKS};
 use crate::orthographic_cut::{MapPicture, orthographic_cut};
 use crate::pack_check::{PackCheck, differences};
 use crate::package_data::{PackageData, PackageError, check_materials};
-use crate::sun::{SunView, position_of_voxels, sun_view};
+use crate::sun::{SunView, in_a_sunset, position_of_voxels, sun_view, sun_view_from};
 use protocol::PackListing;
 
 mod view_modes;
@@ -2039,14 +2039,22 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .filter(|(_, grid)| grid.level == level)
             .filter_map(|(id, grid)| {
                 let terrain = grid.terrain?;
-                let generator = world
+                let entry = world
                     .world()
                     .main()
                     .terrain
                     .generators()
-                    .entry(terrain.generator)
-                    .and_then(|entry| entry.content().cloned())?;
-                let core = generator.solid_core()?;
+                    .entry(terrain.generator)?;
+                // (A star is not in the way of its own light.)
+                if self
+                    .package
+                    .body_looks
+                    .get(entry.identifier())
+                    .is_some_and(|look| look.shines)
+                {
+                    return None;
+                }
+                let core = entry.content()?.solid_core()?;
                 let centre = self
                     .drawn_grid_pose(id, grid.pose)
                     .local_to_world(position_of_voxels(core.centre))?;
@@ -2072,11 +2080,17 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
                 let entry = generators.entry(terrain.generator)?;
                 let look = *self.package.body_looks.get(entry.identifier())?;
                 let core = entry.content()?.solid_core()?;
-                let centre = self
-                    .drawn_grid_pose(id, grid.pose)
-                    .local_to_world(position_of_voxels(core.centre))?;
+                let pose = self.drawn_grid_pose(id, grid.pose);
+                let centre = pose.local_to_world(position_of_voxels(core.centre))?;
+                // Where a point one radius along its +y is, from its middle: the way its axis points.
+                let [x, y, z] = core.centre;
+                let along = pose
+                    .local_to_world(position_of_voxels([x, y + core.radius, z]))?
+                    .relative_to(centre)
+                    .map(|part| part / core.radius);
                 Some(distant::Body {
                     centre,
+                    axis: along,
                     radius: core.radius,
                     look,
                     ground_is_drawn: self
@@ -2095,35 +2109,54 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         if camera.is_orthographic() {
             return Vec::new();
         }
-        let sun = self
-            .sun_view()
-            .map_or([0.0, 1.0, 0.0], |view| view.direction);
-        distant::to_paint(camera.position, &self.bodies_of_the_level(), sun)
+        let view = self.sun_view();
+        let sun = view.as_ref().map_or([0.0, 1.0, 0.0], |view| view.direction);
+        let mut painted = distant::to_paint(camera.position, &self.bodies_of_the_level(), sun);
+        let sunset = view.map_or(0.0, |view| view.sunset);
+        for body in painted.iter_mut().filter(|body| body.shines) {
+            body.color = in_a_sunset(body.color, sunset);
+        }
+        painted
     }
 
-    /// What the sun does to the next picture, if the game has a sun in this level: its direction by the world's clock (or the time the player pinned with `.time`), the
-    /// colour of the sky for where the camera is, and what is in the sun's way.
+    /// What the sun does to the next picture, if the game has a sun in this level: the colour of the sky for where the camera is, what is in the sun's way, and its
+    /// direction. In a level with a star among its bodies the light comes from the star; else from where the world's clock has the level's sun. Either way the player may
+    /// have pinned the time with `.time`.
     pub fn sun_view(&self) -> Option<SunView> {
         let (sun, by_the_clock) = self.sun_by_the_clock()?;
-        let hours = self
+        let pinned = self
             .settings
             .pinned_time
-            .map_or(by_the_clock, |minutes| f64::from(minutes) / 60.0);
-        let mut view = sun_view(
+            .map(|minutes| f64::from(minutes) / 60.0);
+        let camera = self.drawn_camera().position;
+        let bodies = self.bodies_of_the_level();
+        let Some(light) = distant::starlight(camera, &bodies, pinned) else {
+            let hours = pinned.unwrap_or(by_the_clock);
+            return Some(sun_view(&sun, hours, camera, self.planet_cores()));
+        };
+        let mut view = sun_view_from(
             &sun,
-            hours,
-            self.drawn_camera().position,
+            // (In space there is no time of day, and nothing is worked out from the number.)
+            light.hours.unwrap_or(12.0),
+            light.direction.map(|part| part as f32),
+            // (The stars stand still in the level: it is the planet that turns under them.)
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            camera,
             self.planet_cores(),
         );
-        // (A level with a star in it has that one in its sky, and not a second where the light of the day comes from.)
-        if self
-            .bodies_of_the_level()
-            .iter()
-            .any(|body| body.look.shines)
-        {
-            view.heavens.sun_color = [0.0; 3];
-        }
+        // (The star is painted in the sky as a body: no second disc is drawn where the light comes from.)
+        view.heavens.sun_color = [0.0; 3];
         Some(view)
+    }
+
+    /// The time of day for `.time` to tell, from 0 up to 24: that of the world's clock, or in a level with a star, that of the place the camera is at (none in space).
+    fn time_of_day(&self) -> Option<f64> {
+        let (_, by_the_clock) = self.sun_by_the_clock()?;
+        let camera = self.drawn_camera().position;
+        match distant::starlight(camera, &self.bodies_of_the_level(), None) {
+            Some(light) => light.hours,
+            None => Some(by_the_clock),
+        }
     }
 
     /// How many payloads of messages the client plugins handle did not decode, and were ignored.
@@ -2142,8 +2175,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         let tick = self.client.world().tick();
         let own_client = self.client.world().server_info().client;
         self.settings.time_of_day = self
-            .sun_by_the_clock()
-            .map(|(_, hours)| (hours * 60.0) as u16 % (24 * 60));
+            .time_of_day()
+            .map(|hours| (hours * 60.0) as u16 % (24 * 60));
         let drawn = self.drawn_camera();
         let mut context = ClientContext::new(SessionView {
             camera: &drawn,

@@ -27,6 +27,7 @@ A day of twenty minutes of the world's clock (1,200 s: 50 s an hour), beginning 
 ## 4. For the player
 
 - `.time` says the time of day by the world's clock; `.time 15:30`, `noon`, `midnight` pins the sun for this player (the client's own setting: nobody else's, nothing in a recording); `.time auto` lets the clock move it.
+- **A level with a star among its bodies** (Cosmos) is lit from the star and not from this path, and `.time` there is about the place the player stands (`cosmos-spec.md`, "The Sun's light").
 - `--time TIME` on the command line does the same for a window, a screenshot (`cave --screenshot x.png --time 18:30`) or a recording being watched (`replay FILE --time noon`).
 
 ## 5. Tests

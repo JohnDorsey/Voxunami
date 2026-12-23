@@ -3476,3 +3476,11 @@ second the same morning. A body file says its colour (`far_look`), the package c
 
 **Seen in a window** (a throwaway hook, taken out again), 56 to 58 pictures a second: the Sun 23.4 degrees up on 21 June at the north pole; a waning Moon on 15 December with Jupiter and Saturn near each other; the Earth from
 50,000 km. **Not done:** Linux; the cost of the painting on the integrated GPU (a loop over at most 16 bodies for each pixel of sky).
+
+## The real Sun lights the Cosmos level, and players arrive on the equator (2026-12-22)
+
+The owner said yes to the Sun's light and asked for the start to move to the equator. Described in `specs/cosmos-spec.md`, "The Sun's light".
+
+**Found, with a test:** a player put on a turning planet slid at the ground's speed (the pole had hidden it). **Also caught by reading and not by a test:** my first way of standing the body up passed a quaternion that
+was not of length one, and every test still passed, since a walker's up follows gravity from its next step; it has a test of its own now. **Seen in a window** (a throwaway hook, taken out again), 56 to 60 pictures a
+second: noon on arrival with the Sun 67 degrees up, the Sun low at 17:55, a black sky with stars at midnight, `.time 9`. The sunset's warmth at 2 degrees up is faint; not tuned.
