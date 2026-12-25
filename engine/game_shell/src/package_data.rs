@@ -15,8 +15,8 @@ use block_models::{
 };
 use content_registry::IdentifierRegistry;
 use data_packs::{
-    InterfaceFiles, MAXIMUM_LANGUAGES, MAXIMUM_SCREENS, MAXIMUM_TRANSLATIONS, Tile, is_language,
-    is_tile_size,
+    BodyLook, InterfaceFiles, MAXIMUM_LANGUAGES, MAXIMUM_SCREENS, MAXIMUM_TRANSLATIONS, Tile,
+    is_language, is_tile_size,
 };
 use namespaced_id::NamespacedId;
 use voxel_grid::GridLayout;
@@ -55,6 +55,12 @@ pub fn check_materials(table: &BlockTable) -> Result<(), PackageError> {
 /// The least bytes a block (an identifier and a presence flag) takes, for `read_count`.
 const BLOCK_BYTES: usize = 3;
 
+/// The most bodies a package says the look of: more than any world has, so that a server cannot make a client keep a list without end.
+const MAXIMUM_BODY_LOOKS: usize = 1 << 16;
+
+/// The least bytes the look of a body takes, for `read_count`.
+const BODY_LOOK_BYTES: usize = 7;
+
 /// The data a client builds its view of a world from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PackageData {
@@ -77,6 +83,8 @@ pub struct PackageData {
     pub tile_classes: Vec<Vec<Tile>>,
     /// The screens and looks, as their files say them: what a client reads and draws.
     pub interface: InterfaceFiles,
+    /// How each body of the world is seen from too far off for its ground to be drawn, by the body's name, which is the name of the generator of its ground.
+    pub body_looks: BTreeMap<NamespacedId, BodyLook>,
     /// Values of properties that blocks have **on the server alone** (such as what a generated material weighs): they are in the tables made of this package and **not
     /// in its bytes** ([`PackageData::encode`]), so no client and no recording is given them. A decoded package has none.
     pub server_only: ServerOnly,
@@ -101,6 +109,7 @@ impl PackageData {
             ambient_light: 0,
             interface: Default::default(),
             tile_classes: Vec::new(),
+            body_looks: BTreeMap::new(),
             server_only: ServerOnly::new(),
         }
     }
@@ -308,6 +317,12 @@ impl PackageData {
                 writer.write_string(translation);
             }
         }
+        writer.write_varint(self.body_looks.len() as u64);
+        for (identifier, look) in &self.body_looks {
+            writer.write_identifier(identifier);
+            writer.write_raw(&look.color);
+            writer.write_u8(u8::from(look.shines));
+        }
         writer.write_varint(self.tile_classes.len() as u64);
         for class in &self.tile_classes {
             let first = class.first().expect("a size of pictures has a picture");
@@ -415,6 +430,31 @@ impl PackageData {
             }
             interface.languages.insert(language, words);
         }
+        let mut body_looks = BTreeMap::new();
+        let count = reader.read_count(BODY_LOOK_BYTES)?;
+        if count > MAXIMUM_BODY_LOOKS {
+            return Err(DecodeError::Invalid("the package has too many bodies"));
+        }
+        for _ in 0..count {
+            let identifier = reader.read_identifier()?;
+            // in order and each once, so that a package has one byte string
+            if body_looks
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= identifier)
+            {
+                return Err(DecodeError::Invalid("the bodies are not in order"));
+            }
+            let color = reader
+                .read_raw(3)?
+                .try_into()
+                .expect("three bytes were read");
+            let shines = match reader.read_u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(DecodeError::Invalid("a body's flag is neither 0 nor 1")),
+            };
+            body_looks.insert(identifier, BodyLook { color, shines });
+        }
         let class_count = reader.read_count(2)?;
         if class_count > MOST_TILE_SIZES {
             return Err(DecodeError::Invalid(
@@ -498,6 +538,7 @@ impl PackageData {
             ambient_light,
             tile_classes,
             interface,
+            body_looks,
             server_only: ServerOnly::new(),
         })
     }
@@ -512,6 +553,42 @@ mod tests {
 
     fn id(text: &str) -> NamespacedId {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_looks_of_the_bodies_survive_the_bytes_and_are_in_order_there() {
+        let mut package = sample();
+        package.body_looks = [
+            (
+                id("a:sun"),
+                BodyLook {
+                    color: [255, 244, 214],
+                    shines: true,
+                },
+            ),
+            (
+                id("b:moon"),
+                BodyLook {
+                    color: [175, 175, 170],
+                    shines: false,
+                },
+            ),
+        ]
+        .into();
+        let bytes = package.encode();
+        assert_eq!(PackageData::decode(&bytes), Ok(package.clone()));
+        // the first body renamed so that the two are out of order: the bytes are of the same length
+        let at = bytes
+            .windows(5)
+            .position(|found| found == b"a:sun")
+            .expect("the name is in the bytes");
+        let mut swapped = bytes.clone();
+        swapped[at] = b'c';
+        assert!(PackageData::decode(&swapped).is_err());
+        // cut short anywhere at the end, it is refused
+        for short in bytes.len() - 10..bytes.len() {
+            assert!(PackageData::decode(&bytes[..short]).is_err(), "{short}");
+        }
     }
 
     #[test]
@@ -564,6 +641,7 @@ mod tests {
             ambient_light: 90,
             interface: Default::default(),
             tile_classes: Vec::new(),
+            body_looks: BTreeMap::new(),
             server_only: ServerOnly::new(),
         }
     }

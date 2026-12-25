@@ -281,6 +281,26 @@ fn body(context: &BodyContext<'_>) -> Value {
         })
         .collect();
     // (The orbit's schema is a value of its own: the macro that writes the whole of this would pass its limit of recursion.)
+    let spin = json!({
+        "type": "object",
+        "required": ["axis", "period"],
+        "additionalProperties": false,
+        "properties": {
+            "axis": { "$ref": "#/$defs/direction", "description": "the pole: where the body's own up goes" },
+            "period": { "$ref": "#/$defs/period", "description": "seconds for one turn; negative turns the other way" },
+            "angle": { "type": "number", "default": 0, "description": "how far it has turned at time 0, in degrees" },
+            "precession": {
+                "type": "object",
+                "required": ["axis", "period"],
+                "additionalProperties": false,
+                "description": "the slow turn of the axis itself, as the Earth's goes round the ecliptic's pole; the spin's period and angle are then counted from the frame that turns with it",
+                "properties": {
+                    "axis": { "$ref": "#/$defs/direction", "description": "the direction the spin's axis goes round; at time 0 the axis is where the spin says" },
+                    "period": { "$ref": "#/$defs/period", "description": "seconds for the axis to go once round; negative the other way" }
+                }
+            }
+        }
+    });
     let orbit = json!({
         "type": "object",
         "required": ["around", "radius"],
@@ -355,23 +375,38 @@ fn body(context: &BodyContext<'_>) -> Value {
                 "exclusiveMinimum": 0,
                 "description": "as heavy as it must be to pull this hard at its surface, in metres a second a second (give this or mass)"
             },
+            "atmosphere_radius": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "how far from its middle its air reaches, in voxels: in it no ship goes round on a rail. Left out, it has no air"
+            },
+            "far_look": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "how it is seen from too far off for its ground to be drawn: a ball of one colour in the sky (a plain grey one that does not shine, if left out)",
+                "properties": {
+                    "color": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+                        "description": "its colour: red, green, blue"
+                    },
+                    "shines": { "type": "boolean", "description": "whether it shines by itself, as a star does, and lights the others" }
+                }
+            },
             "rail": {
                 "type": "object",
                 "minProperties": 1,
                 "additionalProperties": false,
                 "description": "how it moves, as a function of the time of the world: a spin, an orbit or both. A body that goes round has its place from its orbit and gives no position",
                 "properties": {
-                    "spin": {
+                    "spin": spin,
+                    "orbit": orbit,
+                    "series": {
                         "type": "object",
-                        "required": ["axis", "period"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "axis": { "$ref": "#/$defs/direction", "description": "the pole: where the body's own up goes" },
-                            "period": { "$ref": "#/$defs/period", "description": "seconds for one turn; negative turns the other way" },
-                            "angle": { "type": "number", "default": 0, "description": "how far it has turned at time 0, in degrees" }
-                        }
-                    },
-                    "orbit": orbit
+                        "description": "with an orbit: the computed series that says where the body is in place of the orbit's ellipse (seconds_per_unit, valid, axes, and rectangular or spherical lists of terms; tools/make_series.py writes those of the real solar system)"
+                    }
                 }
             }
         },

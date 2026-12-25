@@ -19,7 +19,7 @@ use protocol::{
 };
 use voxel_space::{BRICK_EDGE_LENGTH, BrickBox, BrickCoordinate, GridId, GridPose, LevelIndex};
 
-use world_storage::rail::encode_rail;
+use world_storage::rail::{Rail, encode_rail};
 
 use crate::far_ship_settings::FarShipSettings;
 use crate::server_world::ServerWorld;
@@ -53,8 +53,9 @@ pub(crate) struct ShipView {
 /// section 5).
 #[derive(Debug)]
 pub(crate) struct ViewRail {
-    /// The rail as `encode_rail` writes it: what is sent, and what is compared with what a client was sent.
-    bytes: Vec<u8>,
+    /// The rail: what is compared with what a client was sent, and what is written ([`encode_rail`]) when it has to be sent. (Writing it at every tick would be some tens of
+    /// kilobytes for each body of the sky, which carries its computed series.)
+    rail: Rail,
     /// The ship the rail goes round, if it goes round one.
     parent: Option<GridId>,
     /// Whether the rail moves the ship (a body that only turns stays where it is, and the client is told where).
@@ -147,10 +148,11 @@ fn view_rail(
     {
         return None;
     }
-    let bytes = encode_rail(rail);
-    // (A rail too long to be sent is not one a client is told of: it is posed as before.)
-    (bytes.len() <= MAXIMUM_RAIL_LENGTH).then(|| ViewRail {
-        bytes,
+    // (A rail too long to be sent is not one a client is told of: it is posed as before. Without a series a rail is a few hundred bytes.)
+    let series = rail.orbit.as_ref().and_then(|orbit| orbit.series.as_ref());
+    let length = series.map_or(0, |series| series.0.encoded_length());
+    (length <= MAXIMUM_RAIL_LENGTH - 4096).then(|| ViewRail {
+        rail: rail.clone(),
         parent: rail.goes_round(),
         has_orbit: rail.orbit.is_some(),
     })
@@ -189,8 +191,8 @@ pub(crate) struct ShipLimits {
 pub(crate) struct KnownGrid {
     pose: GridPose,
     pub far: bool,
-    /// The rail the client was told of for the ship, as `encode_rail` writes it: the client places the ship itself and is sent no pose of it.
-    rail: Option<Vec<u8>>,
+    /// The rail the client was told of for the ship: the client places the ship itself and is sent no pose of it.
+    rail: Option<Rail>,
     /// The box of the ship's own bricks it was told of with (what a far ship is drawn within): a far ship whose box changes is told of again.
     own_bounds: BrickBox,
 }
@@ -321,7 +323,7 @@ pub(crate) fn grid_messages(
         let rail = railed.get(&view.id).copied();
         let told = |rail: Option<&ViewRail>| GridRail {
             id: view.id,
-            rail: rail.map(|rail| rail.bytes.clone()),
+            rail: rail.map(|rail| encode_rail(&rail.rail)),
             pose: view.pose,
         };
         match known.get(&view.id) {
@@ -333,7 +335,7 @@ pub(crate) fn grid_messages(
                 match (rail, &before.rail) {
                     // A ship the client places: told again if its rail changed, or if it only turns and its place was moved (the client keeps the place it was sent).
                     (Some(rail), told_before) => {
-                        if told_before.as_ref() != Some(&rail.bytes)
+                        if told_before.as_ref() != Some(&rail.rail)
                             || (!rail.has_orbit && before.pose.position != view.pose.position)
                         {
                             rails.push(told(Some(rail)));
@@ -421,7 +423,7 @@ pub(crate) fn grid_messages(
                 KnownGrid {
                     pose: view.pose,
                     far,
-                    rail: railed.get(&view.id).map(|rail| rail.bytes.clone()),
+                    rail: railed.get(&view.id).map(|rail| rail.rail.clone()),
                     own_bounds: view.own_bounds,
                 },
             )

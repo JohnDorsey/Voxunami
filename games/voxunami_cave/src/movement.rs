@@ -860,6 +860,10 @@ fn step_in_a_level(
         .map(|(id, _)| *id)
         .collect();
     prefetch_planet_ground(world, &near, player.body.middle_position());
+    if player.put && !player.body.is_flying() && board_turning_ground(player, blocks, world, &near)
+    {
+        return;
+    }
     meet_ships(player, blocks, world, changed, &near, None);
     // A ship that has moved into the player this tick (fallen on them, sailed into them) puts them out of the way and not into the ground.
     player.body.keep_clear(&mut blocks.terrain(world, level));
@@ -898,6 +902,58 @@ fn step_in_a_level(
     if player.frame == GridId::root(level) {
         pass_to_next_carrier(player, world, level);
     }
+}
+
+/// Which way is up at `place` on the planet `id`, a unit vector in the level's axes: against what pulls what the planet carries. `None` where nothing pulls.
+fn up_over(world: &ServerWorld, id: GridId, place: WorldPosition) -> Option<[f64; 3]> {
+    let pull = world.gravity_in_the_free_fall_of(id, place);
+    let strength = pull.iter().map(|part| part * part).sum::<f64>().sqrt();
+    (strength > 0.0).then(|| pull.map(|part| -part / strength))
+}
+
+/// The shortest turn that takes a level's up, +y, to `up` (a unit vector).
+fn upright(up: [f64; 3]) -> Orientation {
+    let [x, y, z] = up;
+    // (The turn about +y x up by the angle between them, as a quaternion of length one; a half turn about x where they are opposite.)
+    let turn = [z, 0.0, -x, 1.0 + y];
+    let length = turn.iter().map(|part| part * part).sum::<f64>().sqrt();
+    let turn = if length > 1.0e-6 {
+        turn.map(|part| part / length)
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    };
+    Orientation::from_components(turn).expect("a quaternion of length one is a turn")
+}
+
+/// Puts a body that was just put on the ground of a planet that turns aboard it before it moves at all: the ground goes at hundreds of metres a second under the level,
+/// and a body that fell to it from there would be that far behind by the time it stood on it. Returns whether it did.
+fn board_turning_ground(
+    player: &mut PlayerBody,
+    blocks: &Blocks,
+    world: &ServerWorld,
+    near: &[GridId],
+) -> bool {
+    let eyes = player.body.eye_position();
+    let eye_height = CharacterSettings::default().eye_height;
+    let ground = near.iter().copied().find(|id| {
+        let Some(ship) = world.data().grids().get(*id) else {
+            return false;
+        };
+        if ship.terrain.is_none() || ship.angular_velocity == [0.0; 3] {
+            return false;
+        }
+        let Some(up) = up_over(world, *id, eyes) else {
+            return false;
+        };
+        let down = up.map(|part| -part);
+        let feet = eyes.translated(down.map(|part| part * eye_height));
+        stands_on(&mut blocks.source(world, *id, ship), ship, feet, down)
+    });
+    let Some(id) = ground else {
+        return false;
+    };
+    board(player, id, world);
+    true
 }
 
 /// A body that goes out of the sphere of the planet that carries it, into the sphere of one, or from one into another's, goes on at the speed it had in the world: its speed is
@@ -974,8 +1030,14 @@ fn board(player: &mut PlayerBody, id: GridId, world: &ServerWorld) {
             relative[axis] -= up[axis] * away;
         }
     }
-    let turn =
+    let mut turn =
         Orientation::from_components(player.body.frame_rotation()).unwrap_or(Orientation::IDENTITY);
+    // A body that was just put on a planet has no speed of its own: it is at rest on the ground (and not over the planet's middle while the ground turns under it),
+    // and it stands up from it.
+    if player.put && ship.terrain.is_some() {
+        relative = [0.0; 3];
+        turn = up_over(world, id, eyes).map_or(turn, upright);
+    }
     let frame_rotation = ship.pose.orientation.inverse().compose(turn);
     player.body.reframe(
         local,
@@ -1258,5 +1320,31 @@ fn moved_pose(client: ClientId, player: &PlayerBody) -> Moved {
         frame: player.frame,
         pose,
         orientation: pose.view_orientation(frame_rotation),
+    }
+}
+
+#[cfg(test)]
+mod upright_tests {
+    use super::*;
+
+    #[test]
+    fn a_body_stood_up_has_its_up_where_the_ground_says_whichever_way_that_is() {
+        let at = WorldPosition::from_voxels([0.0; 3]);
+        let diagonal = 3.0_f64.sqrt().recip();
+        for up in [
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [diagonal, -diagonal, diagonal],
+            [1.0e-4, -1.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ] {
+            let length = up.iter().map(|part| part * part).sum::<f64>().sqrt();
+            let up = up.map(|part| part / length);
+            let found = GridPose::new(at, upright(up)).direction_to_world([0.0, 1.0, 0.0]);
+            for axis in 0..3 {
+                assert!((found[axis] - up[axis]).abs() < 1.0e-6, "{up:?}: {found:?}");
+            }
+        }
     }
 }

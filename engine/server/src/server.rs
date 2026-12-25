@@ -22,7 +22,7 @@ use crate::nicknames::unique_nickname;
 use crate::packs::{PackTransfers, ServedPack};
 use crate::planet_materials::{ToldMaterials, materials_met, planet_materials_near};
 use crate::replication::{KnownEntities, ViewCache, entity_messages};
-use crate::server_world::{Audience, ChatLine, OutgoingGameMessage, ServerWorld};
+use crate::server_world::{Audience, ChatLine, OutgoingGameMessage, ServerWorld, WarpHolder};
 use crate::ship_settings::ShipSettings;
 use crate::structure_change::StructureChange;
 
@@ -137,6 +137,10 @@ pub struct Server {
     /// The sky date at the end of the last tick, as the clients were told it: it goes a tick a tick, and a client is told when it does not (`SkyDateSet`). What a
     /// client that joins is welcomed with.
     sky_date_told: i64,
+    /// The rate of time as the clients were told it: the sky date goes on by it a tick, and a client is told when it changes (`TimeRateSet`).
+    rate_told: u64,
+    /// What held the rate of time back as the players were told (`say_what_holds_the_warp`).
+    holder_told: Option<WarpHolder>,
 }
 
 /// The list of packs the config has and whether it is the whole of what the server runs, as clients are told them.
@@ -204,6 +208,7 @@ impl Server {
         }
         world.set_ship_settings(config.ships);
         world.set_rail_settings(config.rails);
+        world.set_max_time_rate(config.max_time_rate);
         // (A server keeps the files of its ships in memory until it is told where; see `Server::with_ship_files`.)
         world.set_ship_storage(format, Box::new(MemoryShipFiles::new()));
         let told_packs = told_packs_of(&config);
@@ -223,6 +228,8 @@ impl Server {
             package_replaced: false,
             told_packs,
             sky_date_told,
+            rate_told: 1,
+            holder_told: None,
         })
     }
 
@@ -300,6 +307,21 @@ impl Server {
 
     pub fn world(&self) -> &WorldData {
         self.world.data()
+    }
+
+    /// Asks for a rate of time (see [`ServerWorld::set_time_rate`]), between ticks.
+    pub fn set_time_rate(&mut self, rate: u64) {
+        self.world.set_time_rate(rate);
+    }
+
+    /// The rate of time that was asked for (see [`ServerWorld::set_time_rate`]).
+    pub fn time_rate(&self) -> u64 {
+        self.world.time_rate()
+    }
+
+    /// The rate of time of the tick that last began: the one asked for, or 1 while something holds it back.
+    pub fn time_rate_in_force(&self) -> u64 {
+        self.world.time_rate_in_force()
     }
 
     /// Sets the sky to `date` (see [`ServerWorld::set_date`]), between ticks.
@@ -434,12 +456,37 @@ impl Server {
         world
     }
 
+    /// Tells everyone when something begins to hold a time warp at the pace of play, and when nothing does any more.
+    fn say_what_holds_the_warp(&mut self) {
+        let holder = self.world.warp_held_by();
+        if holder == self.holder_told {
+            return;
+        }
+        if holder.is_none() && self.world.time_rate() == 1 {
+            // (The warp was ended while something held it: there is nothing to say of it.)
+            self.holder_told = None;
+            return;
+        }
+        let line = match (holder, self.holder_told) {
+            (Some(WarpHolder::Ship(ship)), _) => format!(
+                "the time warp is held at the pace of play: {ship} is free in space; it goes on a rail once it is left alone for a second"
+            ),
+            (Some(WarpHolder::Entity(_)), _) => {
+                "the time warp is held at the pace of play: a player is out in space with nothing to carry them".to_owned()
+            }
+            (None, _) => format!("the time warp goes at {} again", self.world.time_rate()),
+        };
+        self.holder_told = holder;
+        self.world.say_to_everyone(&line);
+    }
+
     /// Runs one tick.
     pub fn step(&mut self) -> StepReport {
         let tick = self.world.tick().next();
         self.world.set_tick(tick);
         // (The time of the world, which is saved with it, passes a tick at the start of each: what runs in this tick sees it.)
-        self.world.data.advance_clock(1);
+        self.world.begin_tick();
+        self.say_what_holds_the_warp();
         // (And what is on rails is where its rail says it is at that time, before anything in the tick looks at it.)
         self.world
             .apply_rails_before_the_step(self.config.ticks_per_second);
@@ -789,12 +836,26 @@ impl Server {
             tick: Tick::new(self.world.tick().get() - 1),
             // (The clock went on at the start of this tick, which has not completed: the welcome has it as it was at the end of the last that did, as the others were told.)
             sky_date: self.sky_date_told,
+            sky_calendar: self
+                .world
+                .data()
+                .sky_calendar()
+                .map(|good| [good.first, good.last]),
             world_description: self.world_description.clone(),
             package: self.config.package.clone(),
         });
         let session = self.sessions.get_mut(&id).expect("the session exists");
         if session.connection.send(welcome.encode()).is_err() {
             return Some(LeaveReason::ConnectionClosed);
+        }
+        // (A time warp that is going on: the welcome has the date and not the rate, which is told next.)
+        if self.rate_told != 1 {
+            let rate = ServerMessage::TimeRateSet {
+                rate: self.rate_told,
+            };
+            if session.connection.send(rate.encode()).is_err() {
+                return Some(LeaveReason::ConnectionClosed);
+            }
         }
         // (A server that runs only the game's own content says nothing of packs: an empty list that is whole.)
         let (listings, whole) = told_packs_of(&self.config);
@@ -880,9 +941,13 @@ impl Server {
         // The sky date goes a tick a tick; when it does not (a date that is set, or a time warp) every client is told what it is at the end of this tick, those that joined
         // in it too (their welcome has the date of the end of the last).
         let date_now = self.world.data().sky_date();
-        let date_set = (date_now != self.sky_date_told.saturating_add(1))
+        let rate_now = self.world.time_rate_in_force();
+        let rate_set = (rate_now != self.rate_told)
+            .then(|| ServerMessage::TimeRateSet { rate: rate_now }.encode());
+        let date_set = (date_now != self.sky_date_told.saturating_add_unsigned(rate_now))
             .then(|| ServerMessage::SkyDateSet { sky_date: date_now }.encode());
         self.sky_date_told = date_now;
+        self.rate_told = rate_now;
         let pack_bytes = self.config.pack_bytes_per_tick;
         let mut closed = Vec::new();
         for id in ids {
@@ -893,6 +958,9 @@ impl Server {
                 let pieces = pack_transfers.frames(pack_bytes);
                 let end = frames.len().saturating_sub(1);
                 frames.splice(end..end, pieces);
+            }
+            if let Some(frame) = &rate_set {
+                frames.insert(0, frame.clone());
             }
             if let Some(frame) = &date_set {
                 frames.insert(0, frame.clone());

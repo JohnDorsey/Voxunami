@@ -61,6 +61,7 @@ impl GameContent for ExampleContent {
             ambient_light: 0,
             interface: Default::default(),
             tile_classes: Vec::new(),
+            body_looks: Default::default(),
             server_only: Default::default(),
         }
     }

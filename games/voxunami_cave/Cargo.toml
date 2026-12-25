@@ -23,6 +23,7 @@ libm = "0.2"
 physics.workspace = true
 plugin_host.workspace = true
 player_presence.workspace = true
+time_command.workspace = true
 renderer.workspace = true
 namespaced_id.workspace = true
 protocol.workspace = true

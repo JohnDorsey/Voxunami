@@ -147,6 +147,7 @@ fn a_group_with_a_ship_that_is_held_or_frozen_or_unweighed_or_on_a_rail_is_not_a
                     axis: [0.0, 1.0, 0.0],
                     period: 100.0,
                     angle: 0.0,
+                    precession: None,
                 }),
                 orbit: None,
             }),

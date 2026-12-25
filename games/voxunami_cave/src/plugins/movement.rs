@@ -518,7 +518,7 @@ impl Plugin for MovementPlugin {
             move |context| {
                 // The first time, the bricks where players arrive on a planet are asked for, to be made meanwhile.
                 if !warmed.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    crate::landing::warm_up_the_poles(context.world(), block_channel, air);
+                    crate::landing::warm_up_the_arrivals(context.world(), block_channel, air);
                 }
                 let mut presence = lock(&players);
                 // Where each player is, by their record: the frame and the place in it, and the level.

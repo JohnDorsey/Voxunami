@@ -279,6 +279,23 @@ enum Motion {
     },
 }
 
+/// What of a prepared orbit a quick working in `f64` needs (see [`crate::meets`]): the same plane, periapsis and scales the wide places are made with, to the nearest
+/// `f64`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    /// The size of the semi-major axis.
+    pub(crate) radius: f64,
+    /// 1 - e: below nothing for a hyperbola.
+    pub(crate) ratio: f64,
+    /// sqrt(1 - e^2) or sqrt(e^2 - 1).
+    pub(crate) minor: f64,
+    /// The rate of the mean anomaly (with its sign) times the radius.
+    pub(crate) speed_scale: f64,
+    pub(crate) sine_of_periapsis: f64,
+    pub(crate) cosine_of_periapsis: f64,
+    pub(crate) plane: ([f64; 3], [f64; 3]),
+}
+
 /// A place in the plane of the orbit: from the focus, along the direction of the periapsis and a quarter turn on, in voxels; and the speed, the same way, in voxels a second.
 struct InPlane {
     place: (WideFloat, WideFloat),
@@ -286,6 +303,35 @@ struct InPlane {
 }
 
 impl PreparedElements {
+    pub(crate) fn shape(&self) -> Shape {
+        Shape {
+            radius: self.radius.to_f64(),
+            ratio: self.ratio.to_f64(),
+            minor: self.minor.to_f64(),
+            speed_scale: self.speed_scale.to_f64(),
+            sine_of_periapsis: self.sine_of_periapsis.to_f64(),
+            cosine_of_periapsis: self.cosine_of_periapsis.to_f64(),
+            plane: (
+                self.plane.0.each_ref().map(WideFloat::to_f64),
+                self.plane.1.each_ref().map(WideFloat::to_f64),
+            ),
+        }
+    }
+
+    /// The mean anomaly at `time`, **exact however long the world has run** and then rounded to an `f64`: of an ellipse from 0 up to a whole turn, in radians; of a
+    /// hyperbola as it is.
+    pub(crate) fn mean_anomaly_at(&self, time: Time) -> Result<f64, KeplerError> {
+        check_time(time)?;
+        match &self.motion {
+            Motion::Ellipse { turns, .. } => {
+                Ok((&turns.two_pi * &turns.fraction_at(time)?).to_f64())
+            }
+            Motion::Hyperbola { rate, phase, .. } => {
+                Ok(hyperbolic_mean(rate, phase, time)?.to_f64())
+            }
+        }
+    }
+
     /// Where the body is at `time`, and its speed, in numbers of the width these were prepared for.
     pub fn place_at(&self, time: Time) -> Result<Place, KeplerError> {
         check_time(time)?;
@@ -376,13 +422,7 @@ impl PreparedElements {
         time: Time,
     ) -> Result<InPlane, KeplerError> {
         let width = self.width;
-        // The mean anomaly: the phase and 2 pi t over the period, the time as a division of whole numbers, in a width that holds the whole of both and leaves the width after them.
-        let mean_width = rate.precision();
-        let seconds = WideFloat::from_i128(time.units, mean_width).divide(&WideFloat::from_i64(
-            i64::from(time.units_per_second),
-            mean_width,
-        ))?;
-        let mean = (phase + &(rate * &seconds)).rounded_to(width);
+        let mean = hyperbolic_mean(rate, phase, time)?.rounded_to(width);
         let side = if mean.is_negative() {
             -&self.one
         } else {
@@ -411,6 +451,21 @@ impl PreparedElements {
             speed: (toward, along),
         })
     }
+}
+
+/// The mean anomaly of a hyperbola: the phase and 2 pi t over the period, the time as a division of whole numbers, in the width of the rate, which holds the whole of
+/// both and leaves the width after them.
+fn hyperbolic_mean(
+    rate: &WideFloat,
+    phase: &WideFloat,
+    time: Time,
+) -> Result<WideFloat, KeplerError> {
+    let mean_width = rate.precision();
+    let seconds = WideFloat::from_i128(time.units, mean_width).divide(&WideFloat::from_i64(
+        i64::from(time.units_per_second),
+        mean_width,
+    ))?;
+    Ok(phase + &(rate * &seconds))
 }
 
 /// What the part of a turn gone needs of an orbit whatever the time is, in `turns_width` bits: 2 pi, the period, and the phase over 2 pi.

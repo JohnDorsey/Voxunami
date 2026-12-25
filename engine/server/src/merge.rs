@@ -799,6 +799,7 @@ mod tests {
                     generator,
                     extent: voxel_space::BrickBox::around(BrickCoordinate::ORIGIN, 3),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -971,6 +972,7 @@ mod tests {
                     generator,
                     extent: voxel_space::BrickBox::around(BrickCoordinate::ORIGIN, 1),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -992,6 +994,7 @@ mod tests {
                     generator,
                     extent: voxel_space::BrickBox::around(BrickCoordinate::ORIGIN, 1),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();

@@ -29,18 +29,18 @@ fn origin() -> WorldPosition {
 }
 
 /// How a planet went: from where to where, turned how, and how fast it went before and after.
-struct Went {
-    from: WorldPosition,
-    to: WorldPosition,
+pub(super) struct Went {
+    pub(super) from: WorldPosition,
+    pub(super) to: WorldPosition,
     /// Nothing at all for a planet that faces as it did, so that a planet with no spin moves what it carries by its displacement exactly.
-    turn: Orientation,
-    speed_before: [f64; 3],
-    speed_after: [f64; 3],
+    pub(super) turn: Orientation,
+    pub(super) speed_before: [f64; 3],
+    pub(super) speed_after: [f64; 3],
 }
 
 impl Went {
     /// Where a place that the planet carries is after it: the same place from the planet's middle, turned.
-    fn place(&self, place: WorldPosition) -> Option<WorldPosition> {
+    pub(super) fn place(&self, place: WorldPosition) -> Option<WorldPosition> {
         if self.turn == Orientation::IDENTITY {
             return place.displaced(self.from.displacement_to(self.to));
         }
@@ -59,6 +59,10 @@ impl ServerWorld {
             self.data.set_date(date);
             return;
         }
+        self.data.set_date(date);
+        let at = self.rails_are_at();
+        // (Before anything is carried: a ship whose rail ends on the way to the new date is carried with its planet from there.)
+        self.hand_over_what_has_left_its_sphere(rail_times(at, self.rail_ticks_per_second).ships);
         let busy = self.levels_with_something_in_them();
         let mut carriers = self.carriers();
         carriers.retain(|carrier| busy.contains(&carrier.level));
@@ -70,9 +74,6 @@ impl ServerWorld {
             })
             .collect();
         let carriage = self.what_is_carried(carriers);
-        self.data.set_date(date);
-        let at = self.rails_are_at();
-        self.hand_over_what_has_left_its_sphere(rail_times(at, self.rail_ticks_per_second).ships);
         self.put_the_rails_of(&busy, at);
         self.jump_with_the_planets(&carriage, &turns);
         // (In the middle of a tick, what the planets that wait for the bodies' step carry goes with them from where the jump has put them.)
@@ -149,51 +150,72 @@ impl ServerWorld {
             let Some(went) = went.get(&planet) else {
                 continue;
             };
-            let Some(mut pose) = self.data.entities().get(entity).map(|entity| entity.pose) else {
-                continue;
-            };
-            let Some(position) = went.place(pose.position) else {
-                continue;
-            };
-            let displacement = pose.position.displacement_to(position);
-            pose.position = position;
-            pose.orientation = went.turn.compose(pose.orientation);
-            if self.data.entities_mut().set_pose(entity, pose).is_err() {
-                continue;
-            }
-            // (Two jumps that nobody has asked about between them are told as one.)
-            let before = self.jumped.get(&entity).copied();
-            let jump = match before {
-                Some(before) => DateJump {
-                    displacement: before.displacement.plus(displacement),
-                    turn: went.turn.compose(before.turn),
-                },
-                None => DateJump {
-                    displacement,
-                    turn: went.turn,
-                },
-            };
-            self.jumped.insert(entity, jump);
+            self.turn_entity_with(entity, went, true);
         }
         for &(ship, planet) in &carriage.ships {
             let Some(went) = went.get(&planet) else {
                 continue;
             };
-            let Some(grid) = self.data.grids_mut().get_mut(ship) else {
-                continue;
-            };
-            let Some(position) = went.place(grid.pose.position) else {
-                continue;
-            };
-            grid.pose.position = position;
-            grid.pose.orientation = went.turn.compose(grid.pose.orientation);
-            // (Its speed is the world's: what it goes at against the planet, turned, and the planet's.)
-            let against = turned(
-                went.turn,
-                [0, 1, 2].map(|axis| grid.linear_velocity[axis] - went.speed_before[axis]),
-            );
-            grid.linear_velocity = [0, 1, 2].map(|axis| went.speed_after[axis] + against[axis]);
-            grid.angular_velocity = turned(went.turn, grid.angular_velocity);
+            self.turn_ship_with(ship, went);
         }
+    }
+
+    /// Moves and turns an entity with a planet, as the planet went, and tells whoever keeps a state for it ([`ServerWorld::take_date_jump`]). Returns how far it moved it.
+    pub(super) fn turn_entity_with(
+        &mut self,
+        entity: EntityId,
+        went: &Went,
+        tell_how_far: bool,
+    ) -> Option<Displacement> {
+        let mut pose = self.data.entities().get(entity).map(|entity| entity.pose)?;
+        let position = went.place(pose.position)?;
+        let displacement = pose.position.displacement_to(position);
+        pose.position = position;
+        pose.orientation = went.turn.compose(pose.orientation);
+        self.data.entities_mut().set_pose(entity, pose).ok()?;
+        // (A planet that carries every tick tells how far in `carried_by_rails`: the jump is told of the turn alone.)
+        let told = if tell_how_far {
+            displacement
+        } else {
+            Displacement::NONE
+        };
+        self.note_jump(entity, told, went.turn);
+        Some(displacement)
+    }
+
+    /// Records what moved an entity for whoever keeps a state of its own for it: two moves that nobody has asked about between them are told as one.
+    pub(super) fn note_jump(
+        &mut self,
+        entity: EntityId,
+        displacement: Displacement,
+        turn: Orientation,
+    ) {
+        let jump = match self.jumped.get(&entity) {
+            Some(before) => DateJump {
+                displacement: before.displacement.plus(displacement),
+                turn: turn.compose(before.turn),
+            },
+            None => DateJump { displacement, turn },
+        };
+        self.jumped.insert(entity, jump);
+    }
+
+    /// Moves and turns a ship with a planet, as the planet went: its place and its facing, its speed against the planet (turned) and the planet's own, and its spin.
+    pub(super) fn turn_ship_with(&mut self, ship: GridId, went: &Went) {
+        let Some(grid) = self.data.grids_mut().get_mut(ship) else {
+            return;
+        };
+        let Some(position) = went.place(grid.pose.position) else {
+            return;
+        };
+        grid.pose.position = position;
+        grid.pose.orientation = went.turn.compose(grid.pose.orientation);
+        // (Its speed is the world's: what it goes at against the planet, turned, and the planet's.)
+        let against = turned(
+            went.turn,
+            [0, 1, 2].map(|axis| grid.linear_velocity[axis] - went.speed_before[axis]),
+        );
+        grid.linear_velocity = [0, 1, 2].map(|axis| went.speed_after[axis] + against[axis]);
+        grid.angular_velocity = turned(went.turn, grid.angular_velocity);
     }
 }

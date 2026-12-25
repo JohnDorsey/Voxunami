@@ -349,8 +349,13 @@ fn the_order_the_plugins_are_listed_in_changes_nothing() {
 // 2026-12-11: the stream's hash (not its length, nor the saved world) moved from 2_776_733_469_053_007_262 by the description of `engine:squish_depth` (at most 900, was 500), which every game's package carries. Control, run: with the old text and depth put back, the old pins passed.
 // 2026-12-11 (squishy blocks, phase 5): the declarations of `engine:squish_slow_return`, `squish_firming` and `squish_crumple` make the package 440 bytes longer in every game and move the stream's hash; the saved world's hash did not move. Control, run: with the three taken out, the old pins passed.
 // Rails told once (2026-12-15; protocol 23): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
+// Time warp (2026-12-21; protocol 24): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 23, the old pins passed.
+// The sky's real dates (2026-12-22; protocol 25): only the stream's hash changed, for the version in the welcome. **Control, run:** with the version set back to 24, the old pins passed.
+// The calendar in the welcome (2026-12-22): one byte more a welcome, that this world's sky has none; the saved world's hash did not move. **Control, run:** with the byte taken out of the message, the old pins passed.
+// Protocol 26 (2026-12-22): only the stream's hash changed, for the version in the welcome. **Control, run:** at 25, with the same code, the old pin passed.
+// Bodies seen from far off (2026-12-22; protocol 27): the package ends its screens with the looks of the bodies, which for a game with none is a count of one byte, and the version is in the welcome; the saved world's hash did not move. **Control, run:** with the list taken out of the bytes and the version set back to 26, the old pins passed.
 const PINNED: (u64, usize, u64) = (
-    10_599_446_051_118_749_832,
-    60_693,
+    1_973_425_745_076_609_931,
+    60_695,
     15_563_235_043_056_448_435,
 );

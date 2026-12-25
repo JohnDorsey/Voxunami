@@ -1,13 +1,13 @@
 //! The level `voxunami_cave:cosmos` (`docs/specs/cosmos-spec.md`): the real solar system at its real size, for trying rockets, orbits and the map. A new world has it third, with the Sun, the eight
 //! planets and the Moon in it, on rails, where they were at the start of the year 2000, and players who go there arrive on the Earth.
 //!
-//! The positions are checked against a Kepler's equation of this file's own (Newton's method in `f64`, the elements of the JPL table of mean elements for 1800 to 2050 as it gives them, with
-//! the planes turned by the three angles one after the other), and not against the numbers that made the files: what is tested is that the files put each body where the real one was, in the
-//! hand and the axes the game has (the level's +y is the ecliptic's north, +x the vernal equinox, and the ecliptic's +y is the level's -z).
+//! The positions are checked against where JPL Horizons has the real bodies, and not against the numbers that made the files: what is tested is that the files put each body where the
+//! real one was, in the hand and the axes the game has (the level's +y is the ecliptic's north, +x the vernal equinox, and the ecliptic's +y is the level's -z). The orbits of the files (the
+//! elements of the JPL table of mean elements for 1800 to 2050) say how large each path is and how long it takes; where a body is, its computed series says (`cosmos_series.rs`).
 
 mod common;
 
-use common::{SEED, length, minus, ship_id};
+use common::{SEED, horizons_places, length, minus, ship_id};
 use game_shell::{GameContent, GameDefinition};
 use voxel_space::{GridId, LevelIndex};
 use voxunami_cave::content::{CaveContent, cosmos_id, mini_cosmos_id, overworld_id};
@@ -38,110 +38,6 @@ fn real(name: &str) -> (f64, f64, (f64, f64)) {
         "neptune" => (24_622_000.0, 6.835103145462294e15, (0.0, 14_000.0)),
         _ => unreachable!(),
     }
-}
-
-/// The JPL elements at J2000: the semi-major axis (AU), the eccentricity, the inclination, the mean longitude, the longitude of the perihelion and the longitude of the ascending node
-/// (degrees), about the mean ecliptic and equinox of J2000.
-fn jpl(name: &str) -> [f64; 6] {
-    match name {
-        "mercury" => [
-            0.38709927,
-            0.20563593,
-            7.00497902,
-            252.25032350,
-            77.45779628,
-            48.33076593,
-        ],
-        "venus" => [
-            0.72333566,
-            0.00677672,
-            3.39467605,
-            181.97909950,
-            131.60246718,
-            76.67984255,
-        ],
-        "earth" => [
-            1.00000261,
-            0.01671123,
-            -0.00001531,
-            100.46457166,
-            102.93768193,
-            0.0,
-        ],
-        "mars" => [
-            1.52371034,
-            0.09339410,
-            1.84969142,
-            -4.55343205,
-            -23.94362959,
-            49.55953891,
-        ],
-        "jupiter" => [
-            5.20288700,
-            0.04838624,
-            1.30439695,
-            34.39644051,
-            14.72847983,
-            100.47390909,
-        ],
-        "saturn" => [
-            9.53667594,
-            0.05386179,
-            2.48599187,
-            49.95424423,
-            92.59887831,
-            113.66242448,
-        ],
-        "uranus" => [
-            19.18916464,
-            0.04725744,
-            0.77263783,
-            313.23810451,
-            170.95427630,
-            74.01692503,
-        ],
-        "neptune" => [
-            30.06992276,
-            0.00859048,
-            1.77004347,
-            -55.12002969,
-            44.96476227,
-            131.78422574,
-        ],
-        _ => unreachable!(),
-    }
-}
-
-/// Where a body with these elements is, from what it goes round, in the ecliptic's axes (X to the vernal equinox, Z north), `seconds` after J2000: the elements are
-/// `[a, e, i, node, argument of the nearest point, mean anomaly at J2000]` (metres, degrees) and the mean motion is for `mu`.
-fn ecliptic_position(elements: [f64; 6], mu: f64, seconds: f64) -> [f64; 3] {
-    let [a, e, i, node, argument, anomaly] = elements;
-    let motion = (mu / (a * a * a)).sqrt();
-    let mean = anomaly.to_radians() + motion * seconds;
-    // Newton's method for Kepler's equation.
-    let mut eccentric = mean + e * libm::sin(mean);
-    for _ in 0..60 {
-        eccentric -=
-            (eccentric - e * libm::sin(eccentric) - mean) / (1.0 - e * libm::cos(eccentric));
-    }
-    let (x, y) = (
-        a * (libm::cos(eccentric) - e),
-        a * (1.0 - e * e).sqrt() * libm::sin(eccentric),
-    );
-    let (i, node, w) = (i.to_radians(), node.to_radians(), argument.to_radians());
-    let (cw, sw, ci, si, co, so) = (
-        libm::cos(w),
-        libm::sin(w),
-        libm::cos(i),
-        libm::sin(i),
-        libm::cos(node),
-        libm::sin(node),
-    );
-    [
-        (cw * co - sw * so * ci) * x + (-sw * co - cw * so * ci) * y,
-        (cw * so + sw * co * ci) * x + (-sw * so + cw * co * ci) * y,
-        (sw * si) * x + (cw * si) * y,
-    ]
 }
 
 /// The ecliptic's axes in the level's: +x the vernal equinox, +y north, +z the ecliptic's -Y.
@@ -261,46 +157,32 @@ fn each_body_weighs_what_the_real_one_does_and_pulls_at_its_surface_as_the_real_
 fn the_bodies_are_where_the_real_ones_were_at_the_start_of_the_year_2000_in_the_axes_of_the_level()
 {
     let world = a_world();
-    let (_, sun_mu, _) = real("sun");
     let position_of = |name: &str| world.ship(name).pose.position.in_voxels();
     // The Sun is at the origin of the level.
     assert_eq!(position_of("sun"), [0.0; 3]);
-    let mut earth = [0.0; 3];
-    for name in [
-        "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune",
-    ] {
-        let [a, e, i, mean_longitude, varpi, node] = jpl(name);
-        let elements = [a * AU, e, i, node, varpi - node, mean_longitude - varpi];
-        let wanted = in_the_level(ecliptic_position(elements, sun_mu, 0.0));
-        let found = position_of(name);
+    // Where JPL Horizons has each body at J2000 (the planets from the Sun, the Moon from the Earth), to a ten-thousandth of its distance, which is well under a hundredth of a
+    // degree; and not the least bit of a turn or a mirror image.
+    let real = horizons_places();
+    let earth = position_of("earth");
+    for name in NAMES {
+        if name == "sun" {
+            continue;
+        }
+        let (_, _, place) = real
+            .iter()
+            .find(|(body, day, _)| body == name && *day == 2_451_545.0)
+            .expect("the reference has every body at J2000");
+        let wanted = place.map(|kilometres| kilometres * 1000.0);
+        let found = match name {
+            "moon" => minus(position_of("moon"), earth),
+            _ => position_of(name),
+        };
         let wrong = length(minus(found, wanted));
-        // Where the real one was to a ten-millionth of its distance, and not the least bit of a turn or a mirror image.
         assert!(
-            wrong < a * AU * 1e-7,
+            wrong < length(wanted) * 1e-4,
             "{name}: at {found:?}, where the real one was at {wanted:?} ({wrong} metres out)"
         );
-        if name == "earth" {
-            earth = found;
-        }
     }
-    // The Moon is where its elements about the Earth put it from the Earth (the ecliptic's, Meeus's mean elements at J2000).
-    let moon_elements = [
-        384_400_000.0,
-        0.0549,
-        5.145,
-        125.0445,
-        93.2721 - 134.9634,
-        134.9634,
-    ];
-    let (_, earth_mu, _) = real("earth");
-    let (_, moon_mu, _) = real("moon");
-    let from_the_earth = in_the_level(ecliptic_position(moon_elements, earth_mu + moon_mu, 0.0));
-    let moon = minus(position_of("moon"), earth);
-    // (The orbit's period is the real month, and not the one the Earth's mass alone gives, so the position at time 0 is the one that depends on neither.)
-    assert!(
-        length(minus(moon, from_the_earth)) < 384_400_000.0 * 1e-7,
-        "the Moon is {moon:?} from the Earth, where it was {from_the_earth:?}"
-    );
     // Anchors from the real sky, not from the files: the Earth at J2000 is at a heliocentric longitude of 100.4 degrees (the Sun is seen at 280.4 from the Earth, which is
     // the start of January near the shortest distance of the year, 0.9833 of an astronomical unit), and 23.4 degrees of the pole's tilt to the ecliptic.
     let longitude = libm::atan2(-earth[2], earth[0])
@@ -367,6 +249,13 @@ fn the_poles_and_the_turns_of_the_bodies_are_the_real_ones() {
             spin.axis
         );
         // The turn: a period of 360 degrees over the rate, backward (negative) for a body whose rate is. The angle at time 0 is not a real one (the maps of the bodies are not).
+        // The Earth's is: its period is counted from the equinox, which goes backward round the ecliptic's pole (see `cosmos_series.rs`).
+        let degrees_a_day = if name == "earth" {
+            360.985_647_366_29
+        } else {
+            degrees_a_day
+        };
+        assert_eq!(spin.precession.is_some(), name == "earth", "{name}");
         let wanted_period = 360.0 / degrees_a_day * DAY;
         assert!(
             (spin.period - wanted_period).abs() < wanted_period.abs() * 1e-9,
@@ -379,6 +268,18 @@ fn the_poles_and_the_turns_of_the_bodies_are_the_real_ones() {
     let earth = world.ship("earth").rail.as_ref().unwrap().spin.unwrap();
     assert!((libm::acos(earth.axis[1]).to_degrees() - 23.44).abs() < 0.01);
     assert!((earth.period / 3600.0 - 23.934).abs() < 0.001);
+    // The equinoxes go round in 25,772 years, backward; and against the stars the Earth turns once in 86,164.0989 seconds (the
+    // IERS Earth rotation angle: 1.00273781191135448 turns a day), the equinox's way taken in.
+    let precession = earth.precession.expect("the Earth's axis goes round");
+    assert_eq!(precession.axis, [0.0, 1.0, 0.0]);
+    assert!((precession.period / (365.25 * DAY) + 25_771.6).abs() < 1.0);
+    let against_the_stars = std::f64::consts::TAU
+        / (std::f64::consts::TAU / earth.period
+            + std::f64::consts::TAU / precession.period * earth.axis[1]);
+    assert!(
+        (against_the_stars - DAY / 1.002_737_811_911_354_6).abs() < 0.000_1,
+        "{against_the_stars}"
+    );
     for name in ["venus", "uranus"] {
         assert!(world.ship(name).rail.as_ref().unwrap().spin.unwrap().period < 0.0);
     }
@@ -419,7 +320,8 @@ fn the_orbits_take_the_real_years() {
 }
 
 #[test]
-fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_its_ground() {
+fn level_go_cosmos_takes_a_player_to_the_equator_of_the_earth_at_noon_and_stands_them_on_its_ground()
+ {
     use common::{Scene, player_pose, say, tick_and_follow};
     use voxunami_cave::aboard::in_voxels;
     let mut scene = Scene::in_the_world_of_the_game();
@@ -440,13 +342,13 @@ fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_it
     assert_eq!(pose.grid, ship_id(earth), "aboard the Earth");
     let [x, y, z] = in_voxels(pose.position);
     let distance = (x * x + y * y + z * z).sqrt();
-    // The eyes of a player on the ground of a planet of 6,370 kilometres with hills of up to 10: within 12 kilometres of the mean radius, and on the pole's side (+y).
+    // The eyes of a player on the ground of a planet of 6,370 kilometres with hills of up to 10: within 12 kilometres of the mean radius, and on the equator where Greenwich is (+x).
     assert!(
         (distance - 6_371_000.0).abs() < 12_000.0,
         "{distance} metres from the middle of the Earth"
     );
     assert!(
-        y > 0.99 * distance && x.abs() < 100.0 && z.abs() < 100.0,
+        x > 0.99 * distance && y.abs() < 100.0 && z.abs() < 100.0,
         "{x} {y} {z}"
     );
     // And stands: the same place for the next second, to a ten-thousandth of a millimetre (the number a position of the planet's 6,377 kilometres is exact to is a nanometre; and what pulls
@@ -462,6 +364,130 @@ fn level_go_cosmos_takes_a_player_to_the_pole_of_the_earth_and_stands_them_on_it
         )) < 1e-4,
         "{standing:?} then {later:?}"
     );
+    // And the rest of the solar system is in their sky (the owner, 2026-12-22): every body but the Earth, whose ground is drawn, once it has been.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        tick_and_follow(&mut scene, &mut player, 1);
+        player.update_view();
+        let bodies = player.distant_bodies();
+        if bodies.len() == NAMES.len() - 1 {
+            check_the_sky(&scene, &player, &bodies);
+            check_the_day(&scene, &player);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "gave up waiting for the ground of the Earth: {} bodies painted",
+            bodies.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Twelve hours on, the Earth has turned away from the Sun: it is midnight where they stand, the sky is black and the stars are out, and they are still on their ground.
+    let reply = say(&mut scene, &mut player, "/time set 2000-01-02 00:00");
+    assert!(reply.contains("2 January 2000"), "{reply}");
+    tick_and_follow(&mut scene, &mut player, 20);
+    player.update_view();
+    let night = player.sun_view().expect("the level has a day");
+    assert_eq!(night.daylight, 0.0, "{night:?}");
+    assert_eq!(night.sky_color, [0.0; 3]);
+    assert_eq!(night.heavens.star_light, 1.0);
+    assert!(
+        !(0.1..23.9).contains(&night.hours),
+        "midnight where they stand: {}",
+        night.hours
+    );
+    let still = player_pose(&scene, 1);
+    assert_eq!(still.grid, standing.grid);
+    assert!(
+        length(minus(
+            in_voxels(still.position),
+            in_voxels(standing.position)
+        )) < 0.01,
+        "{standing:?} then {still:?}"
+    );
+}
+
+/// That it is noon where the player stands as a new world begins, lit from the Sun that is a body in the level.
+fn check_the_day(scene: &common::Scene, player: &common::Player) {
+    let world = scene.rig.server.world();
+    let numbers = a_world_like(scene);
+    let sun = world
+        .grids()
+        .get(ship_id(numbers.ship_number("sun")))
+        .expect("the Sun is a ship");
+    let from_the_eye = sun
+        .pose
+        .position
+        .relative_to(player.drawn_camera().position);
+    let distance = length(from_the_eye);
+    let day = player.sun_view().expect("the level has a day");
+    for (axis, part) in from_the_eye.into_iter().enumerate() {
+        assert!(
+            (f64::from(day.direction[axis]) - part / distance).abs() < 1e-3,
+            "the light comes from {:?}, the Sun is {from_the_eye:?}",
+            day.direction
+        );
+    }
+    // (The Sun itself is a ball of ground: it must not be in the way of its own light.)
+    assert_eq!(day.daylight, 1.0, "{day:?}");
+    // (The world begins at 12:00 on 1 January 2000, when the true sun at Greenwich is three minutes short of noon.)
+    assert!((11.9..12.0).contains(&day.hours), "{}", day.hours);
+}
+
+/// That the bodies painted on the sky are where the server has them from the player's eyes, as big as they are, with the Sun the one that shines and lights the rest.
+fn check_the_sky(scene: &common::Scene, player: &common::Player, bodies: &[renderer::DistantBody]) {
+    let world = scene.rig.server.world();
+    let numbers = a_world_like(scene);
+    let place = |name: &str| {
+        let ship = world
+            .grids()
+            .get(ship_id(numbers.ship_number(name)))
+            .expect("the body is a ship");
+        ship.pose
+            .position
+            .relative_to(player.drawn_camera().position)
+    };
+    // The Sun is the farthest of those a player on the Earth sees but for the outer planets, and the only one that shines.
+    let shining: Vec<&renderer::DistantBody> = bodies.iter().filter(|body| body.shines).collect();
+    assert_eq!(shining.len(), 1, "{bodies:?}");
+    for name in NAMES {
+        if name == "earth" {
+            continue;
+        }
+        let from_the_eye = place(name);
+        let distance = length(from_the_eye);
+        let direction = from_the_eye.map(|part| part / distance);
+        let size = libm::asin(real(name).0 / distance);
+        // (The one in its direction: no two bodies are within a thousandth of a radian of each other at this date. The ship of the client and of the server are a tick apart at
+        // most: 30 kilometres a second is nothing at these distances.)
+        let found = bodies
+            .iter()
+            .find(|body| {
+                (0..3).all(|axis| (f64::from(body.direction[axis]) - direction[axis]).abs() < 1e-3)
+            })
+            .unwrap_or_else(|| panic!("{name} is not in the sky: {bodies:?}"));
+        assert!(
+            (f64::from(found.angular_radius) / size - 1.0).abs() < 0.02,
+            "{name}: {} radians, {size} expected",
+            found.angular_radius
+        );
+        assert_eq!(found.shines, name == "sun", "{name}");
+        if name != "sun" {
+            let sun = place("sun");
+            let to_the_sun = minus(sun, from_the_eye);
+            let toward = to_the_sun.map(|part| part / length(to_the_sun));
+            for axis in 0..3 {
+                assert!(
+                    (f64::from(found.toward_light[axis]) - toward[axis]).abs() < 1e-3,
+                    "{name} is lit from {:?}, the Sun is {toward:?}",
+                    found.toward_light
+                );
+            }
+        }
+    }
+    // The Sun that is a body is the sun of the sky: the disc of the day's own sun is not drawn as well.
+    let sky = player.sun_view().expect("the level has a day");
+    assert_eq!(sky.heavens.sun_color, [0.0; 3]);
 }
 
 /// The ships of a scene's world, by what each is the body of.

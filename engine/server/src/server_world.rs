@@ -193,8 +193,14 @@ struct Carriage {
 /// How far the sphere of a planet reaches, in voxels from its middle: one and a half times the reach of its ground (the farthest brick its
 /// terrain makes, from the middle), and no more than [`GREATEST_INFLUENCE`] past the ground. `None` for a ship that is no planet.
 fn sphere_of(planet: &MovingGrid) -> Option<f64> {
-    let reach = coasting::terrain_reach(planet.terrain?.extent);
-    Some((reach * INFLUENCE_PER_REACH).min(reach + GREATEST_INFLUENCE))
+    let terrain = planet.terrain?;
+    let reach = coasting::terrain_reach(terrain.extent);
+    // (And no less than its air: what is in the air goes with the planet.)
+    Some(
+        (reach * INFLUENCE_PER_REACH)
+            .min(reach + GREATEST_INFLUENCE)
+            .max(terrain.atmosphere_radius),
+    )
 }
 
 /// The planet among `carriers` that carries a place of a level: the one whose sphere the place is in, and if it is in several, the smallest (a moon's before its
@@ -305,6 +311,15 @@ pub struct ServerWorld {
     /// What jumps of the date did to entities that nobody has asked about yet, and how many jumps there have been (see [`date_jump`]).
     jumped: BTreeMap<EntityId, DateJump>,
     date_jumps: u64,
+    /// The rate of time that was asked for, the rate of the tick that is going on (the first, or 1 while something holds it back), and what holds it (see [`time_rate`]).
+    requested_rate: u64,
+    rate_in_force: u64,
+    warp_holder: Option<WarpHolder>,
+    /// Whether what holds a rate back is left unasked, and the most a rate may be.
+    holds_ignored: bool,
+    max_time_rate: u64,
+    /// The planets whose carrying has been turned in this tick (what they carry is not turned twice in a tick).
+    turned_this_tick: BTreeSet<GridId>,
     /// The tick of the clock at which each free ship that could coast began to be left alone (see [`coasting`]).
     quiet_since: BTreeMap<GridId, u64>,
     /// The ships that are alone, ride a rail, and have another ship in the way of them as of the last `update_coasting` (see [`ServerWorld::has_a_stranger_near_on_its_rail`]).
@@ -337,6 +352,16 @@ pub struct ServerWorld {
     exit_searches: u64,
     /// How many hand-overs ships have made.
     hand_overs: u64,
+    /// For each ship on a rail, the searches for the instant it comes into the sphere of a body (see [`coasting`]).
+    approaches: BTreeMap<GridId, coasting::Watches>,
+    /// How many looks those searches have taken (see [`ServerWorld::rail_work`]).
+    approach_looks: u64,
+    /// The most looks one ship's searches take in one placing of the rails.
+    most_looks_at_once: u32,
+    /// How right a path asked for must be at its end, in voxels (see [`coasting`]); a test asks for more than the game does.
+    periapsis_accuracy: f64,
+    /// How many widths of a path have been tried (see [`ServerWorld::rail_work`]).
+    width_checks: u64,
 }
 
 /// How much work the rails have cost since the world was made, for measuring and for tests of the savings (see [`ServerWorld::rail_work`]).
@@ -356,8 +381,12 @@ pub struct RailWork {
     pub rails_remembered: usize,
     /// Times the instant a ship leaves a sphere of influence was worked out (about 100 microseconds each): once for an orbit that can leave one, however long it goes on.
     pub exit_searches: u64,
-    /// Hand-overs from one sphere of influence to the next that ships have made.
+    /// Hand-overs from one sphere of influence to the next that ships have made, out of one or into one.
     pub hand_overs: u64,
+    /// Looks at where a ship and a body are, taken to find the instant a ship comes into a sphere (some microseconds each).
+    pub approach_looks: u64,
+    /// Widths tried for a path that was asked for: each is the path worked out twice. Nothing for a ship nobody plans with.
+    pub width_checks: u64,
 }
 
 impl ServerWorld {
@@ -399,6 +428,12 @@ impl ServerWorld {
             carried_entities: BTreeMap::new(),
             jumped: BTreeMap::new(),
             date_jumps: 0,
+            requested_rate: 1,
+            rate_in_force: 1,
+            warp_holder: None,
+            holds_ignored: false,
+            max_time_rate: 1_000_000_000,
+            turned_this_tick: BTreeSet::new(),
             quiet_since: BTreeMap::new(),
             railed_with_a_stranger_near: BTreeSet::new(),
             rails_placed_at_the_start: None,
@@ -413,6 +448,11 @@ impl ServerWorld {
             exits: BTreeMap::new(),
             exit_searches: 0,
             hand_overs: 0,
+            approaches: BTreeMap::new(),
+            approach_looks: 0,
+            most_looks_at_once: coasting::MOST_LOOKS_AT_ONCE,
+            periapsis_accuracy: coasting::PERIAPSIS_ACCURACY,
+            width_checks: 0,
         }
     }
 
@@ -427,6 +467,8 @@ impl ServerWorld {
             rails_remembered: self.rail_memo.remembered(),
             exit_searches: self.exit_searches,
             hand_overs: self.hand_overs,
+            approach_looks: self.approach_looks,
+            width_checks: self.width_checks,
         }
     }
 
@@ -671,6 +713,7 @@ impl ServerWorld {
             self.carried_ships.insert(renumbered, carrier);
         }
         self.exits.remove(&ship);
+        self.approaches.remove(&ship);
         self.rail_memo.keep_only(|grid| grid != ship);
         for woken in &mut self.woken {
             if *woken == ship {
@@ -1824,7 +1867,12 @@ impl ServerWorld {
     fn rails_are_at(&self) -> RailStamp {
         let (elapsed, sky_date) = self.times_for_rails();
         if self.rails_placed_at_the_start.is_some() {
-            (elapsed.saturating_sub(1), sky_date.saturating_sub(1))
+            // (Where the last tick left them: the times went on by the rate of this tick, which is 1 at the pace of play.)
+            let went = self.rate_in_force;
+            (
+                elapsed.saturating_sub(went),
+                sky_date.saturating_sub_unsigned(went),
+            )
         } else {
             (elapsed, sky_date)
         }
@@ -2089,6 +2137,19 @@ impl ServerWorld {
             Some(from.displacement_to(to))
                 .filter(|displacement| *displacement != Displacement::NONE)
         };
+        // The planets that turn what they carry beyond the pace of play (at a rate other than 1), and how.
+        let mut turning: BTreeMap<GridId, date_jump::Went> = BTreeMap::new();
+        for carrier in carriage
+            .carriers
+            .iter()
+            .filter(|carrier| placed(carrier.id))
+        {
+            if let Some(went) = self.went_with(carrier)
+                && went.turn != Orientation::IDENTITY
+            {
+                turning.insert(carrier.id, went);
+            }
+        }
         let entities: Vec<(EntityId, GridId)> = self
             .data
             .entities()
@@ -2106,6 +2167,13 @@ impl ServerWorld {
             .filter(|(_, planet)| placed(*planet))
             .collect();
         for (entity, planet) in entities {
+            if let Some(went) = turning.get(&planet) {
+                // (The displacement is told with `carried_by_rails`; the turn goes with the jump the bodies are told of.)
+                if let Some(displacement) = self.turn_entity_with(entity, went, false) {
+                    self.carried_entities.insert(entity, displacement);
+                }
+                continue;
+            }
             let Some(displacement) = displacement_of(self, planet) else {
                 continue;
             };
@@ -2120,6 +2188,10 @@ impl ServerWorld {
             }
         }
         for (ship, planet) in carriage.ships.iter().copied().filter(|(_, p)| placed(*p)) {
+            if let Some(went) = turning.get(&planet) {
+                self.turn_ship_with(ship, went);
+                continue;
+            }
             let Some(displacement) = displacement_of(self, planet) else {
                 continue;
             };
@@ -2731,8 +2803,10 @@ pub use contact_room::ContactRoom;
 
 mod coasting;
 mod date_jump;
+mod time_rate;
 pub use coasting::{FlightState, NotCoasting, PredictedRail, Prediction, PredictionEnd, RailGroup};
 pub use date_jump::DateJump;
+pub use time_rate::WarpHolder;
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -3,25 +3,31 @@
 
 use std::sync::Arc;
 
+use ephemeris::Ephemeris;
 use namespaced_id::NamespacedId;
 use serde_json::{Map, Value};
 
 use crate::error::PackErrors;
 use crate::family::{FamilyData, FamilyParameters};
+use crate::series::read_series;
 use crate::walk::{Path, Walk, quoted};
 
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 9] = [
     "level",
     "position",
     "terrain",
     "extent_bricks",
     "mass",
     "surface_gravity",
+    "atmosphere_radius",
     "rail",
+    "far_look",
 ];
+const FAR_LOOK_KEYS: [&str; 2] = ["color", "shines"];
 const TERRAIN_KEYS: [&str; 2] = ["family", "parameters"];
-const RAIL_KEYS: [&str; 2] = ["spin", "orbit"];
-const SPIN_KEYS: [&str; 3] = ["axis", "period", "angle"];
+const RAIL_KEYS: [&str; 3] = ["spin", "orbit", "series"];
+const SPIN_KEYS: [&str; 4] = ["axis", "period", "angle", "precession"];
+const PRECESSION_KEYS: [&str; 2] = ["axis", "period"];
 const ORBIT_KEYS: [&str; 8] = [
     "around",
     "normal",
@@ -53,12 +59,40 @@ pub enum Weight {
     SurfaceGravity(f64),
 }
 
+/// How a body is seen from too far off for its ground to be drawn: a ball of one colour in the sky.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyLook {
+    /// Its colour, as sRGB.
+    pub color: [u8; 3],
+    /// Whether it shines by itself, as a star does: it is drawn as bright as its colour from every side, and lights the others.
+    pub shines: bool,
+}
+
+impl Default for BodyLook {
+    /// A plain grey body that does not shine.
+    fn default() -> Self {
+        Self {
+            color: [180; 3],
+            shines: false,
+        }
+    }
+}
+
 /// A steady turn about an axis, as a file says it: seconds and degrees, the axis as written (any direction).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpinData {
     pub axis: [f64; 3],
     pub period: f64,
     pub angle_degrees: f64,
+    /// The slow turn of the axis itself, if it has one.
+    pub precession: Option<PrecessionData>,
+}
+
+/// The slow turn of a spin's axis about another direction, as a file says it: the direction (any length) and the seconds to go once round it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrecessionData {
+    pub axis: [f64; 3],
+    pub period: f64,
 }
 
 /// What an orbit goes round: a point of the level, or another body of the world (by name; that it is there and was made before is for the world to say).
@@ -89,6 +123,8 @@ pub struct OrbitData {
 pub struct BodyRail {
     pub spin: Option<SpinData>,
     pub orbit: Option<OrbitData>,
+    /// The computed series that says where the body is, in place of the ellipse of `orbit`, which still says how large its path is and how long it takes (only with an orbit).
+    pub series: Option<Arc<Ephemeris>>,
 }
 
 /// A body as a file describes it.
@@ -104,8 +140,12 @@ pub struct Body {
     /// How many bricks either way of its centre its ground reaches.
     pub extent_bricks: u32,
     pub weight: Weight,
+    /// How far from its middle its air reaches, in voxels, or nothing (0) for a body with none.
+    pub atmosphere_radius: f64,
     /// How it moves, if it does (a body with an orbit has its place from it, and the position above is where it stands only if it does not).
     pub rail: Option<BodyRail>,
+    /// How it is seen from far off.
+    pub far_look: BodyLook,
 }
 
 /// What a body needs to know about the game it is for.
@@ -225,6 +265,10 @@ fn read_definition(
         })
         .map(|extent| extent as u32);
     let weight = read_weight(walk, object, path);
+    let atmosphere_radius = match object.get("atmosphere_radius") {
+        Some(radius) => walk.positive_number(radius, &path.key("atmosphere_radius")),
+        None => Some(0.0),
+    };
     let rail = match object.get("rail") {
         Some(rail) => read_rail(walk, rail, &path.key("rail")).map(Some),
         None => Some(None),
@@ -239,6 +283,10 @@ fn read_definition(
             "a body that goes round has its place from its orbit",
         );
     }
+    let far_look = match object.get("far_look") {
+        Some(look) => read_far_look(walk, look, &path.key("far_look")),
+        None => Some(BodyLook::default()),
+    };
     let (family, parameters) = terrain?;
     Some(Body {
         level: level?,
@@ -247,8 +295,48 @@ fn read_definition(
         parameters,
         extent_bricks: extent_bricks?,
         weight: weight?,
+        atmosphere_radius: atmosphere_radius?,
         rail: rail?,
+        far_look: far_look?,
     })
+}
+
+fn read_far_look(walk: &mut Walk, value: &Value, path: &Path) -> Option<BodyLook> {
+    let object = walk.object(value, path, &FAR_LOOK_KEYS)?;
+    let plain = BodyLook::default();
+    let color = match object.get("color") {
+        Some(color) => read_color(walk, color, &path.key("color")),
+        None => Some(plain.color),
+    };
+    let shines = match object.get("shines") {
+        Some(shines) => walk.boolean(shines, &path.key("shines")),
+        None => Some(plain.shines),
+    };
+    Some(BodyLook {
+        color: color?,
+        shines: shines?,
+    })
+}
+
+/// Red, green and blue, each from 0 to 255.
+fn read_color(walk: &mut Walk, value: &Value, path: &Path) -> Option<[u8; 3]> {
+    let parts = walk.array(value, path)?;
+    if parts.len() != 3 {
+        walk.fail(
+            path,
+            "a colour is three numbers: red, green and blue".to_owned(),
+        );
+        return None;
+    }
+    let mut color = [0; 3];
+    let mut good = true;
+    for (index, (part, byte)) in parts.iter().zip(&mut color).enumerate() {
+        match walk.integer(part, &path.index(index), 0, 255) {
+            Some(number) => *byte = number as u8,
+            None => good = false,
+        }
+    }
+    good.then_some(color)
 }
 
 fn read_level(
@@ -380,9 +468,23 @@ fn read_rail(walk: &mut Walk, value: &Value, path: &Path) -> Option<BodyRail> {
         Some(orbit) => read_orbit(walk, orbit, &path.key("orbit")).map(Some),
         None => Some(None),
     };
+    let series = match object.get("series") {
+        Some(series) => {
+            let series_path = path.key("series");
+            if !object.contains_key("orbit") {
+                walk.fail(
+                    &series_path,
+                    "a series says where a body that goes round is: give its orbit too, which says how large its path is and how long it takes",
+                );
+            }
+            read_series(walk, series, &series_path).map(|series| Some(Arc::new(series)))
+        }
+        None => Some(None),
+    };
     Some(BodyRail {
         spin: spin?,
         orbit: orbit?,
+        series: series?,
     })
 }
 
@@ -398,10 +500,29 @@ fn read_spin(walk: &mut Walk, value: &Value, path: &Path) -> Option<SpinData> {
         Some(angle) => walk.number(angle, &path.key("angle")),
         None => Some(0.0),
     };
+    let precession = match object.get("precession") {
+        Some(precession) => read_precession(walk, precession, &path.key("precession")).map(Some),
+        None => Some(None),
+    };
     Some(SpinData {
         axis: axis?,
         period: period?,
         angle_degrees: angle?,
+        precession: precession?,
+    })
+}
+
+fn read_precession(walk: &mut Walk, value: &Value, path: &Path) -> Option<PrecessionData> {
+    let object = walk.object(value, path, &PRECESSION_KEYS)?;
+    let axis = walk
+        .require(object, "axis", path)
+        .and_then(|axis| walk.direction(axis, &path.key("axis")));
+    let period = walk
+        .require(object, "period", path)
+        .and_then(|period| walk.period(period, &path.key("period")));
+    Some(PrecessionData {
+        axis: axis?,
+        period: period?,
     })
 }
 

@@ -1,0 +1,17 @@
+[package]
+name = "ephemeris"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Where a natural body is at a time, from a computed series of periodic terms: position and speed, the same to the bit on every machine."
+
+[dependencies]
+binary_codec.workspace = true
+libm = "0.2"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

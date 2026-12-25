@@ -3418,9 +3418,75 @@ What it built is in section 9 of `specs/time-warp-spec.md`. The plan had been to
 
 **Checked:** tests first: `server_world/tests/universe_time.rs` (4 more) and `games/voxunami_cave/tests/date_jumps.rs` (6: a walker on the ground, on a deck, falling, aboard a ship in orbit; a ship resting on the ground; a jointed chain), and a unit test of the physics frame. Nine deliberate breakages, each caught by a test. **Found:** a walker who floats just over an open deck is no longer aboard it a moment after the deck goes on its rail, with no jump at all (seen once while a test was being written, the deck set going by hand; not investigated).
 
-
 ## A walker on an open deck that goes on its rail (2026-12-20)
 
 The thing found and not investigated in the entry above. **It was real, and not the doing of the deck set going by hand:** a deck brought to the speed of a circle by forces alone lost its walker the tick it took its rail. **Cause:** a rail takes the pull of the one planet it goes round and moves with that planet; a walker aboard was told so only inside the sphere in which the planet carries what is near it, and past it felt the pull of everything less the whole acceleration of the ship. Beside the test planet that left the home planet's 0.256 voxels a second a second less the 0.045 the planet's own orbit accelerates at: 0.21, more than the 0.05 under which a walker floats, so their down turned sideways and there was no deck along it. A closed cabin was pushed by it too (0.8 voxels in a tick) and its walls kept the walker in. **It shows only where a planet does not move as the pull of what it goes round would move it** (a pack that gives a period its parent's mass does not: a warning, no more): with the period taken from the mass the walker stayed before the fix. **Fix:** `decisions/players-and-ships.md`, what a ship falls with.
 
 **Checked:** tests first, five, all failing before (`games/voxunami_cave/tests/walkers_on_ships_on_rails.rs`: an open deck, a cabin, a deck with the planet beside its floor, unbuckling in a ship on a rail, a car of a chain that is not the one that holds the rail). Four deliberate breakages of the fix, each caught by a test. **Not changed, and looked at only by reading:** a ship on a rail round a planet that is held (the home planet) takes no other pull, but a walker aboard still feels the others; the first tick aboard a ship still uses the pull of the world alone. Not verified: a window, Linux.
+
+## Time warp, phase 3: air, and rails above it however low (2026-12-20)
+
+What it built is in section 10 of `specs/time-warp-spec.md`. The rule changed from "a path that comes too low is refused" to "a ship that is in the air is refused", which needed the instant a path comes into the air (`wide_kepler`'s `falls_to`).
+
+**Checked:** tests first where the piece stood alone (`wide_kepler/tests/leaves.rs`, `server_world/tests/air.rs`, `voxunami_cave/tests/atmosphere.rs`: a cabin with a walker coming down off its rail without a kink, a ship flown into a station on a low rail). Eleven deliberate breakages, each caught. The whole run: 5,870 passed and 4 failed, one a list of keys and three that watch the physics with something falling from high up, which now rode a rail; their planets were given air, their assertions unchanged, and they passed. **Found on the way:** the planet a ship goes round counted as something near it, because it carries what is in its sphere (the low-orbit test). Older server tests of "too low is refused" now say the new rule.
+
+## Time warp, phase 4: a rate, a command, and what holds it back (2026-12-21)
+
+What it built is in section 11 of `specs/time-warp-spec.md`. The pieces, each tested before it was written: the rate in the clock and the tick (`server_world/time_rate.rs`), carrying by the turn the physics does not do (the jump of phase 2, once a tick), holding the rate at 1 for a free ship or player, protocol 24 (`TimeRateSet`), the client's date at a rate, and `/time` (a new crate, `time_command`).
+
+**Checked:** nineteen deliberate breakages of the new code, two of them found alive at first (a ship settling by the elapsed time instead of play time, and `skip` acting as `set`); a test for each was added and they died. The whole run (no graphics): 5,889 passed and 8 failed, all in the pinned streams of four programs, explained before the pins were moved: protocol 24 changes the welcome (**controls, run:** with the version back at 23 the old pins passed, for Eels, 2048 and the recording of the end-to-end tests), and in Cave `/time` makes the reply to an unknown command 28 bytes longer (control with the command taken out and the version at 23: the old pins). **Not checked:** Linux, graphics tests, a window, the drawing of the sky at a rate.
+
+## Time warp, phase 5: a ship comes into a moon's sphere at the instant it crosses (2026-12-22)
+
+What it built is in section 12 of `specs/time-warp-spec.md`. Order: a probe (`spikes/time_warp/encounter_probe.rs`: conservative advancement against dense sampling, 600 orbits and 40 grazes, none wrong), the search in `wide_kepler` (`tests/meets.rs`), `Approach` and the hand-over down in `world_storage`, then the server (`server_world/tests/encounter_ships.rs`).
+
+**Found on the way, each with a test:** a moon that was out of reach and then grew was searched from the start of the ship's orbit, and took the ship at an instant long past; a light moon whose air reaches past its sphere was entered by a hand-over and then left to the order of two tied instants to bring the ship down. **Found and not fixed:** a hand-over's cost grows with the number of visits (spec section 12, the owner's call).
+
+**Checked:** tests first for the search and the storage pieces; the server's tests were written with its code and run against ten deliberate breakages of it. Eight were caught at once or after four tests were added for those that survived; two are caught only by tests that never finish (both make a ship go to and fro between planet and moon). Clippy (stable and 1.100.0) and rustdoc clean. The whole run without graphics: 5,935 passed, 0 failed, 2 ignored. **Not checked:** Linux, graphics tests, a window, the Cosmos level's Moon in the server (the search was measured with its figures in the library).
+
+## The width of a ship's rail follows what was asked of its path (2026-12-22)
+
+The rule is in `decisions/world-and-sky.md`. **Why it was missing:** the owner asked on 2026-12-22 whether rails had to keep getting wider. They had not to: the owner had said on 2026-11-02 to 04 that the width must follow the path asked for, I had agreed, and the report that said so (`planetary-mass-change.md`) was never acted on, while phase 5 of time warp made the growth costly (a ship can now meet a moon without end). **Built:** a hand-over keeps the width (`world_storage`); `Orbit::with_width` and `Orbit::apart_at_periapsis`; the check, the narrowing and the manoeuvre's 128 bits (`server_world/coasting/width.rs`); `RailWork::width_checks`.
+
+**Found on the way, with a test:** pressing "continue prediction" made the ship's search for moons start again from when it got onto its orbit, which could reach into the past (the fault phase 5 had fixed for a moon that changes).
+
+**Not done:** there is still no client message or button for the prediction; the check runs on the server's thread (costs in the decision); a narrowing check searches for each moon again, though the path it checks already says where they are met.
+
+## Time warp, phase 6: historical dates (2026-12-22)
+
+Built as `specs/time-warp-spec.md` section 13 says. The theories' files (7.7 MB) were downloaded from the IMCCE with the owner's yes; they state no licence, and the trimmed numbers are in `tools/data/series/` (174 KB).
+
+**Found on the way, each with a test:** the published Moon theory is 0.89 degrees out in 3000 BC (six fitted numbers bring it to 0.008); a hand-over at a moon's sphere still took the moon from its ellipse; a world saved after its planets were put in files
+would have forgotten that its sky has a calendar (they are in files after every load).
+
+**Checked:** against JPL Horizons at dates nothing was fitted to, through a new world; the recorded sessions moved for the protocol's number (25, then 26 for the calendar in the welcome) and for the welcome's one byte, each with its control. **Not checked:** Linux, graphics tests, a window.
+
+**The test gate, fixed here:** a `cargo clean` removed built test programs while the gate ran; each of its workers died at the first one missing, and the run passed with 11 programs of 326. A program that cannot be started, or is never run, now fails it (`tools/test_gate_test.py`).
+
+
+## The owner's first try: the hotbar and the way to Cosmos (2026-12-22)
+
+The owner found the hotbar wider than the screen, and `/level go voxunami_cave:cosmos` ending in empty sky. The server had put the player on the Earth; the window was at fault, two ways, both there since the level was built (I had not tried it in a window):
+
+- **Each planet of the level had a mesher, however far off**, at 10 to 37 ms a picture each and nothing drawn: about 4 pictures a second, against 60 before. A planet beyond what is drawn of it has none now.
+- **The camera is carried on between ticks and the meshers compared it with the ship where it was last told to be.** The Earth moves 1.5 km a tick, so the player's place on it jumped about 20 bricks and the ground was made again and again. The session is told where each ship is drawn, and meshing, aiming, entity boxes, the map's focus and the sky's balls go by that.
+
+The hotbar scrolls to the chosen block (`specs/ui-spec.md`), and what is said or typed is above it and not over it.
+
+**Seen in a window** (a throwaway hook, taken out again): 60 pictures a second a few seconds after the change of level, ground to the horizon, the last block chosen and shown. **Not done:** the other planets are still not drawn from the Earth (`specs/cosmos-spec.md`).
+
+## The Sun, the Moon and the planets in the sky (2026-12-22)
+
+The owner said yes to making the other bodies visible from the Earth. They are painted on the sky as balls (`specs/cosmos-spec.md`, "Bodies far off"), not meshed: the far mesher is what made the level run at 4 pictures a
+second the same morning. A body file says its colour (`far_look`), the package carries it by the name of the body, which is the name of its generator, so no world file changed; protocol 27.
+
+**Seen in a window** (a throwaway hook, taken out again), 56 to 58 pictures a second: the Sun 23.4 degrees up on 21 June at the north pole; a waning Moon on 15 December with Jupiter and Saturn near each other; the Earth from
+50,000 km. **Not done:** Linux; the cost of the painting on the integrated GPU (a loop over at most 16 bodies for each pixel of sky).
+
+## The real Sun lights the Cosmos level, and players arrive on the equator (2026-12-22)
+
+The owner said yes to the Sun's light and asked for the start to move to the equator. Described in `specs/cosmos-spec.md`, "The Sun's light".
+
+**Found, with a test:** a player put on a turning planet slid at the ground's speed (the pole had hidden it). **Also caught by reading and not by a test:** my first way of standing the body up passed a quaternion that
+was not of length one, and every test still passed, since a walker's up follows gravity from its next step; it has a test of its own now. **Seen in a window** (a throwaway hook, taken out again), 56 to 60 pictures a
+second: noon on arrival with the Sun 67 degrees up, the Sun low at 17:55, a black sky with stars at midnight, `.time 9`. The sunset's warmth at 2 degrees up is faint; not tuned.

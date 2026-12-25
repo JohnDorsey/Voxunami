@@ -34,6 +34,9 @@ pub struct GridTerrain {
     pub extent: BrickBox,
     /// What the ship weighs in kilograms, declared: a ship whose bricks are not stored has no blocks to add up. The centre of mass is the ship's field of that name.
     pub mass: f64,
+    /// How far from the middle of the planet its air reaches, in voxels, or nothing (0) for a planet with none. **In the air a ship is on no rail**, and above it one may
+    /// be, however low (`docs/specs/time-warp-spec.md`). A planet with no air has the ground's reach and a margin in its place.
+    pub atmosphere_radius: f64,
 }
 
 /// A grid of voxels that is not the terrain of a level: a ship. Its voxels are in its own coordinates, and its pose says where
@@ -854,6 +857,7 @@ mod tests {
             )
             .unwrap(),
             mass: 1.0e20,
+            atmosphere_radius: 0.0,
         };
         let extent = |ship: &MovingGrid| {
             ship.brick_extent()
@@ -1144,6 +1148,7 @@ mod tests {
             generator: terrain::GeneratorId::from_raw(3),
             extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
             mass: 1.0e20,
+            atmosphere_radius: 0.0,
         });
         parked_like(&mut store, parked);
         store.remove(gone);

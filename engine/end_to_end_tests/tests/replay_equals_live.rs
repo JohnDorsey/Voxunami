@@ -245,7 +245,9 @@ fn the_scenario_exercises_every_kind_of_message() {
             | ServerMessage::GridsChanged(_)
             | ServerMessage::GridsDespawned(_)
             | ServerMessage::GridRails(_) => panic!("this scenario has no ships"),
-            ServerMessage::SkyDateSet { .. } => panic!("this scenario sets no clock"),
+            ServerMessage::SkyDateSet { .. } | ServerMessage::TimeRateSet { .. } => {
+                panic!("this scenario sets no clock")
+            }
             ServerMessage::PackageReplaced { .. } => panic!("this scenario replaces no package"),
             ServerMessage::Packs { .. } | ServerMessage::PackChunk { .. } => {
                 panic!("this scenario has no packs")
@@ -360,7 +362,10 @@ fn the_standard_session_makes_the_same_recording_on_every_platform() {
     );
 }
 
-const PINNED_RECORDING_LENGTH: usize = 84_932;
+// The calendar in the welcome (2026-12-22): one byte more, that this world's sky has none (84,932 to 84,933). **Control, run:** with the byte taken out of the message, the old pins passed.
+// The sky's real dates (2026-12-22; protocol 25): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 24, the old pins passed.
+// Time warp (2026-12-21; protocol 24): the checksum changed once, for the protocol version in the welcome; the length did not, and setting the version back to 23 gave the old checksum.
+const PINNED_RECORDING_LENGTH: usize = 84_933;
 // Phase 27c: the checksum changed once, for the protocol version in the welcome (3, was 2); the length did not, and
 // setting the version back to 2 gave the old checksum.
 // Phase 27e: both changed: the challenge is in the stream, the welcome says version 4, and joins take longer, so the game's own
@@ -407,7 +412,9 @@ const PINNED_RECORDING_LENGTH: usize = 84_932;
 // The graphics branch merged into `main` (2026-12-08; protocol 21): the checksum is measured.
 // Looks by name (2026-12-08; protocol 22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 21, the old pins passed.
 // Rails told once (2026-12-15; protocol 23): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 22, the old pins passed.
-const PINNED_RECORDING_CHECKSUM: u32 = 2_318_971_288;
+// Protocol 26 (2026-12-22): only the checksum changed, for the version in the welcome. **Control, run:** at 25, with the same code, the old pin passed.
+// Protocol 27 (2026-12-22): only the checksum changed, for the version in the welcome. **Control, run:** with the version set back to 26, the old pins passed.
+const PINNED_RECORDING_CHECKSUM: u32 = 3_024_017_892;
 
 #[test]
 fn identical_sessions_make_byte_identical_recordings() {

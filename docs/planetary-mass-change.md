@@ -27,6 +27,8 @@ work is not done twice. It is a *feature on hold*, not a plan.
 
 ### The width of a rail (choice 2)
 
+**Settled 2026-12-22** (`decisions/world-and-sky.md`): the owner's rule sets the width by the path a player asked for, and it is built. What follows is the analysis as it was.
+
 Constant width works. The +32 bits per hand-over was not needed for a prediction and the live ship to agree to the bit: both run the same function, so they agree at any constant width. It was added because the E4 work found
 a close flyby loses 22 to 28 bits, and that was never turned into a distance budget.
 

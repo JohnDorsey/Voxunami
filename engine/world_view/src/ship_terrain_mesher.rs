@@ -166,6 +166,8 @@ enum Drawn {
 pub struct ShipTerrainMesher {
     grid: GridId,
     drawn: Drawn,
+    /// Whether it has come to rest since it was made or reset ([`ShipTerrainMesher::has_shown_the_planet`]).
+    rested: bool,
 }
 
 impl std::fmt::Debug for ShipTerrainMesher {
@@ -191,6 +193,7 @@ impl ShipTerrainMesher {
         Self {
             grid,
             drawn: Drawn::Bricks(Box::new(WorldMesher::new(settings, channels, table))),
+            rested: false,
         }
     }
 
@@ -213,6 +216,7 @@ impl ShipTerrainMesher {
                 )),
                 settings: detail,
             },
+            rested: false,
         }
     }
 
@@ -359,6 +363,7 @@ impl ShipTerrainMesher {
             Drawn::Bricks(mesher) => mesher.update(source, viewer.brick()),
             Drawn::Detailed { view, settings } => view.update(self.grid, source, viewer, settings),
         };
+        self.rested = self.rested || self.is_settled();
         self.of_the_ship_all(updates)
     }
 
@@ -390,6 +395,7 @@ impl ShipTerrainMesher {
             Drawn::Bricks(mesher) => mesher.settle(source, viewer.brick()),
             Drawn::Detailed { view, settings } => view.settle(self.grid, source, viewer, settings),
         };
+        self.rested = true;
         self.of_the_ship_all(updates)
     }
 
@@ -415,7 +421,14 @@ impl ShipTerrainMesher {
             Drawn::Bricks(mesher) => mesher.reset(),
             Drawn::Detailed { view, .. } => view.reset(),
         };
+        self.rested = false;
         self.of_the_ship_all(updates)
+    }
+
+    /// Whether everything that was to be made of the planet has been on the screen at some time since this mesher was made or reset: until then there is nothing to see of
+    /// it, or part.
+    pub fn has_shown_the_planet(&self) -> bool {
+        self.rested
     }
 
     /// The block in a voxel of the ship, if its brick is loaded.

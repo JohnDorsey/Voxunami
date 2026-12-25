@@ -53,8 +53,9 @@ pub use shadow::{
     texel_of,
 };
 pub use sky::{
-    Heavens, STAR_CELL_ANGLE, STAR_CELLS_ACROSS, STAR_CHANCE, SUN_DISC_RADIUS, Star, StarCell,
-    star_cell_of, star_hash, star_in_cell,
+    DistantBody, Heavens, LEAST_BODY_PIXELS, MAXIMUM_DISTANT_BODIES, SMALL_BODY_MAGNIFICATION,
+    STAR_CELL_ANGLE, STAR_CELLS_ACROSS, STAR_CHANCE, SUN_DISC_RADIUS, Star, StarCell, star_cell_of,
+    star_hash, star_in_cell,
 };
 pub use sun::{
     FAR_TURNED_FROM, MAXIMUM_SUN_BALLS, MOST_OF_A_BALL, NEAR_UNTURNED_TO, SUN_DISC_SOFTNESS,
@@ -64,5 +65,5 @@ pub use sun::{
 pub use voxel_renderer::{
     AVATAR_COLOR_COUNT, Atmosphere, Avatar, ContactDebug, DEFAULT_CORNER_SHADE,
     DEFAULT_PICTURE_DISTANCE, EntityBox, EntityShape, HeldMesh, MAXIMUM_GAME_MATERIALS,
-    RenderStatistics, VoxelRenderer,
+    RenderStatistics, VoxelRenderer, srgb_to_linear_color,
 };

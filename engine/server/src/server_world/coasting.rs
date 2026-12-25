@@ -43,10 +43,18 @@ use world_storage::rail::{Centre, Orbit, Rail, RailError, RailTime};
 
 use super::*;
 
+mod air;
+mod encounters;
 pub(super) mod neighbours;
 mod prediction;
+mod width;
+use air::state_of_an_orbit;
+pub(crate) use air::top_of_the_air;
+use encounters::{Ahead, Enterable, FEWEST_LOOKS_A_SHIP};
+pub(super) use encounters::{MOST_LOOKS_AT_ONCE, Watches};
 use neighbours::{Body, ShipsInTheWay, ground_in_the_way, is_in_the_way};
 pub use prediction::{PredictedRail, Prediction, PredictionEnd};
+pub(super) use width::PERIAPSIS_ACCURACY;
 
 /// Seconds a ship has to be undisturbed before it goes on a rail.
 pub const QUIET_SECONDS: u64 = 1;
@@ -76,12 +84,26 @@ const SPHERE_SLACK: f64 = 1.0e-9;
 /// round each other in a loop, which a rail cannot make: a planet goes round one with a lower number.)
 const MOST_HAND_OVERS_AT_ONCE: usize = 64;
 
-/// When a ship on a rail leaves the sphere of influence of the planet it goes round: worked out once for an orbit and a sphere, and kept until either changes.
+/// What ends a rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RailEnd {
+    /// The ship leaves the sphere of influence of the planet it goes round, and goes round what that goes round.
+    LeavesTheSphere,
+    /// The ship comes down into the air of the planet it goes round, and is on no rail.
+    ComesDown,
+    /// The ship comes into the sphere of this body, which goes round what the ship goes round, and goes round it.
+    Enters(GridId),
+    /// The ship comes into the air of this body, which reaches past its sphere, and is on no rail.
+    ComesDownAt(GridId),
+}
+
+/// When and how a ship's rail ends: worked out once for an orbit, a sphere and the air, and kept until one of them changes.
 #[derive(Debug)]
 pub(super) struct ExitPlan {
     orbit: Orbit,
-    sphere: f64,
-    at: Option<RailTime>,
+    sphere: Option<f64>,
+    air: f64,
+    end: Option<(RailTime, RailEnd)>,
 }
 
 /// The instant an orbit leaves a sphere of this radius, if it does, and whether the closed form had to be worked out for it (an orbit that stays well inside the sphere needs none: a comparison
@@ -101,6 +123,56 @@ pub(super) fn search_for_exit(
         None
     };
     (at, can_leave)
+}
+
+/// How a rail ends that comes to `body`, one of `bodies`.
+fn entry_into(bodies: &[Enterable], body: GridId) -> RailEnd {
+    if bodies
+        .iter()
+        .any(|known| known.id() == body && known.is_come_to_in_its_air())
+    {
+        RailEnd::ComesDownAt(body)
+    } else {
+        RailEnd::Enters(body)
+    }
+}
+
+/// The first of the ends of a rail round a planet whose sphere of influence reaches `sphere` (if it has one) and whose air reaches `air`, and whether the closed form of
+/// the sphere had to be worked out (see [`search_for_exit`]). Coming down is looked for only on an orbit whose nearest point is in the air.
+pub(super) fn end_of_a_rail(
+    orbit: &Orbit,
+    sphere: Option<f64>,
+    air: f64,
+    time: RailTime,
+) -> (Option<(RailTime, RailEnd)>, bool) {
+    let (leaves, searched) =
+        sphere.map_or((None, false), |sphere| search_for_exit(orbit, sphere, time));
+    let comes_down = if orbit.nearest_distance() <= air {
+        orbit
+            .falls_to(air, orbit.since.unwrap_or(time))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let end = match (leaves, comes_down) {
+        (Some(leaves), Some(down)) if leaves.compare(down) == Ordering::Less => {
+            Some((leaves, RailEnd::LeavesTheSphere))
+        }
+        (_, Some(down)) => Some((down, RailEnd::ComesDown)),
+        (leaves, None) => leaves.map(|leaves| (leaves, RailEnd::LeavesTheSphere)),
+    };
+    (end, searched)
+}
+
+/// Whether a place `distance` from the middle of `planet` is above its air, where a ship may be on a rail.
+fn is_above_the_air(distance: f64, planet: &MovingGrid) -> Result<(), NotCoasting> {
+    let top = top_of_the_air(planet);
+    if distance > top {
+        Ok(())
+    } else {
+        Err(NotCoasting::InTheAir { distance, top })
+    }
 }
 
 /// How a ship is flying against the planet that pulls it most: where it is and how it goes against the planet, and the orbit that state is on with the planet's pull now (the one a rail
@@ -134,8 +206,8 @@ pub enum NotCoasting {
     NoPlanetPulls,
     /// The place and the speed are on no orbit round the planet (see [`world_storage::rail::Orbit::from_place`]).
     NoOrbit(RailError),
-    /// The orbit comes nearer the planet's middle than its ground and what it carries.
-    TooLow { lowest: f64, least: f64 },
+    /// The ship is in the air of the planet, `distance` from its middle where the air reaches `top` (for a planet with none, the reach of its ground and a margin).
+    InTheAir { distance: f64, top: f64 },
     /// The ship is outside the planet's sphere of influence already (`farthest` is how far out it is), where what the planet goes round pulls more.
     PastTheSphere { farthest: f64, sphere: f64 },
     /// Another ship or planet is near, or the ship is in what a planet on a rail carries.
@@ -535,7 +607,7 @@ impl ServerWorld {
             time,
         )
         .map_err(NotCoasting::NoOrbit)?;
-        self.is_not_too_low(&orbit, parent, planet, time)?;
+        is_above_the_air(size(place), planet)?;
         // A ship that is out of the planet's sphere already goes round what the planet goes round; one that is in it and goes out of it later is handed over when it does.
         if let Some(sphere) = self.sphere_of_influence(parent) {
             let distance = size(place);
@@ -547,23 +619,6 @@ impl ServerWorld {
             }
         }
         Ok(orbit)
-    }
-
-    /// Whether an orbit round `planet` stays above its ground and what it carries, from `time` on.
-    fn is_not_too_low(
-        &self,
-        orbit: &Orbit,
-        parent: GridId,
-        planet: &MovingGrid,
-        time: RailTime,
-    ) -> Result<(), NotCoasting> {
-        let lowest = orbit.nearest_distance();
-        let least = self.least_to_go_round(parent, planet);
-        // (A hyperbola that is going away has passed its nearest point: it is behind the ship, and a rail is where the ship goes.)
-        if lowest < least && orbit.periapsis_ahead(time) {
-            return Err(NotCoasting::TooLow { lowest, least });
-        }
-        Ok(())
     }
 
     /// `G M` of a planet, in voxels cubed a second squared: what it pulls with, which is nothing if it weighs less than what pulls.
@@ -626,15 +681,6 @@ impl ServerWorld {
             }
         }
         best.map(|(_, id, planet, place)| (id, planet, place))
-    }
-
-    /// How near to the middle of a planet an orbit round it may come, in voxels: past the reach of its ground by the margin, and past what it carries if it is on a rail.
-    fn least_to_go_round(&self, planet: GridId, ground: &MovingGrid) -> f64 {
-        let ground_reach = ground
-            .terrain
-            .map_or(0.0, |terrain| terrain_reach(terrain.extent));
-        let carried = self.influence_radius(planet).map_or(0.0, kept_out_to);
-        (ground_reach + NEAR_MARGIN).max(carried)
     }
 
     /// How far from the middle of a planet what it pulls is pulled by it more than by what it goes round, in voxels (the sphere of influence, `a (m / M)^(2/5)` of its orbit
@@ -709,8 +755,8 @@ impl ServerWorld {
         self.sphere_or_carrier_in_the_way(known, ship, &chain, factor)
     }
 
-    /// The part of [`ServerWorld::near_with_group`] that is not about other ships: a planet whose sphere of influence the ship is in (not counting `chain`), or a planet on a rail
-    /// that carries it.
+    /// The part of [`ServerWorld::near_with_group`] that is not about other ships: a planet whose sphere of influence the ship is in, or a planet on a rail that carries it, not
+    /// counting `chain` (what the ship goes round may carry it: a low orbit is a rail above the air, inside what the planet carries).
     fn sphere_or_carrier_in_the_way(
         &self,
         known: Option<&Neighbours>,
@@ -745,7 +791,7 @@ impl ServerWorld {
         }
         carriers
             .iter()
-            .filter(|carrier| carrier.level == ship.level)
+            .filter(|carrier| carrier.level == ship.level && !chain.contains(&carrier.id))
             .find(|carrier| {
                 let limit = if factor > 1.0 {
                     kept_out_to(carrier.radius)
@@ -812,7 +858,7 @@ impl ServerWorld {
             .collect()
     }
 
-    /// Hands over every ship on a rail of this module that has left the sphere of influence of the planet it goes round, at an instant at or before `time`: the ship goes on the orbit
+    /// Takes off its rail every ship that has come down into the air of the planet it goes round ([`ServerWorld::come_down`]), and hands over every ship on a rail of this module that has left the sphere of influence of the planet it goes round, at an instant at or before `time`: the ship goes on the orbit
     /// round what the planet goes round that its state is on **at the instant of the crossing**, and again for each sphere it has crossed since, so that it is where its path puts it at
     /// `time` whatever the rate of the ticks is and however long it was not looked at. A ship whose new orbit is no orbit a rail may have (it comes lower than the ground it now goes round,
     /// or what it now goes round pulls nothing) comes off its rail where it is.
@@ -828,10 +874,23 @@ impl ServerWorld {
             })
             .map(|(id, _)| id)
             .collect();
+        let bodies = if ships.is_empty() {
+            Vec::new()
+        } else {
+            self.bodies_that_can_be_entered()
+        };
+        let share = u32::try_from(ships.len().max(1))
+            .map_or(1, |ships| self.most_looks_at_once / ships)
+            .max(FEWEST_LOOKS_A_SHIP.min(self.most_looks_at_once));
         for ship in ships {
-            self.hand_over(ship, time);
+            self.hand_over(ship, time, &bodies, share);
         }
         let grids = self.data.grids();
+        self.approaches.retain(|id, _| {
+            grids
+                .get(*id)
+                .is_some_and(|ship| ship.rail.as_ref().is_some_and(is_a_coasting_rail))
+        });
         self.exits.retain(|id, _| {
             grids
                 .get(*id)
@@ -839,13 +898,29 @@ impl ServerWorld {
         });
     }
 
-    /// The hand-overs of one ship (see [`ServerWorld::hand_over_what_has_left_its_sphere`]).
-    fn hand_over(&mut self, grid: GridId, time: RailTime) {
+    /// The hand-overs of one ship (see [`ServerWorld::hand_over_what_has_left_its_sphere`]), out of spheres and into them, and its coming down.
+    fn hand_over(&mut self, grid: GridId, time: RailTime, bodies: &[Enterable], mut looks: u32) {
         for _ in 0..MOST_HAND_OVERS_AT_ONCE {
-            let Some((orbit, instant)) = self.due_exit(grid, time) else {
+            let Some((orbit, instant, end)) = self.due_end(grid, time, bodies, &mut looks) else {
                 return;
             };
-            match self.handed_over(grid, &orbit, instant) {
+            if end == RailEnd::ComesDown {
+                self.come_down(grid, &orbit, instant);
+                return;
+            }
+            if let RailEnd::ComesDownAt(body) = end {
+                // (Down on the body: by the path it has round the body from there.)
+                match self.orbit_into(&orbit, body, instant) {
+                    Ok(around_it) => self.come_down(grid, &around_it, instant),
+                    Err(_) => self.come_down(grid, &orbit, instant),
+                }
+                return;
+            }
+            let made = match end {
+                RailEnd::Enters(body) => self.handed_down(grid, &orbit, body, instant),
+                _ => self.handed_over(grid, &orbit, instant),
+            };
+            match made {
                 Ok(()) => self.hand_overs += 1,
                 Err(_) => {
                     self.quiet_since.remove(&grid);
@@ -856,42 +931,129 @@ impl ServerWorld {
         }
     }
 
-    /// The orbit of a ship and the instant it left the sphere of the planet it goes round, if that is at or before `time`. The instant is worked out when the orbit or the sphere is not
-    /// the one it was worked out for, and not otherwise (see [`ExitPlan`]).
-    fn due_exit(&mut self, grid: GridId, time: RailTime) -> Option<(Orbit, RailTime)> {
+    /// The orbit of a ship, and the instant and the way its rail ends, if that is at or before `time`: it leaves the sphere it is in or comes down into the air
+    /// (found in closed form: worked out when the orbit, the sphere or the air is not the one it was worked out for, and not otherwise, see [`ExitPlan`]), or
+    /// sooner than that it comes into the sphere of a body (searched for, see [`encounters`]). `None` also while that search has not got as far.
+    fn due_end(
+        &mut self,
+        grid: GridId,
+        time: RailTime,
+        bodies: &[Enterable],
+        looks: &mut u32,
+    ) -> Option<(Orbit, RailTime, RailEnd)> {
         let orbit = self.data.grids().get(grid)?.rail.as_ref()?.orbit.as_ref()?;
         let Centre::Grid(parent) = orbit.around else {
             return None;
         };
-        let Some(sphere) = self.sphere_of_influence(parent) else {
+        let Some(air) = self.data.grids().get(parent).map(top_of_the_air) else {
             self.exits.remove(&grid);
             return None;
         };
+        let sphere = self.sphere_of_influence(parent);
         let cached = self
             .exits
             .get(&grid)
-            .filter(|plan| plan.sphere == sphere && plan.orbit == *orbit)
-            .map(|plan| plan.at);
-        let (at, plan) = match cached {
-            Some(at) => (at, None),
+            .filter(|plan| plan.sphere == sphere && plan.air == air && plan.orbit == *orbit)
+            .map(|plan| plan.end);
+        let (end, plan) = match cached {
+            Some(end) => (end, None),
             None => {
-                let (at, can_leave) = search_for_exit(orbit, sphere, time);
+                let (end, searched) = end_of_a_rail(orbit, sphere, air, time);
                 let plan = ExitPlan {
                     orbit: orbit.clone(),
                     sphere,
-                    at,
+                    air,
+                    end,
                 };
-                (at, Some((plan, can_leave)))
+                (end, Some((plan, searched)))
             }
         };
-        let found = at
-            .filter(|instant| instant.compare(time) != Ordering::Greater)
-            .map(|instant| (orbit.clone(), instant));
+        let found = end
+            .filter(|(instant, _)| instant.compare(time) != Ordering::Greater)
+            .map(|(instant, end)| (orbit.clone(), instant, end));
         if let Some((plan, searched)) = plan {
             self.exits.insert(grid, plan);
             self.exit_searches += u64::from(searched);
         }
-        found
+        // An entry that comes first is looked for as far as the end of the rail, if that is here, and else as far as now.
+        let orbit = self.data.grids().get(grid)?.rail.as_ref()?.orbit.clone()?;
+        let level = self.data.grids().get(grid)?.level;
+        let until = found.as_ref().map_or(time, |(_, instant, _)| *instant);
+        let ahead = self.sky_ahead();
+        let mut watches = self
+            .approaches
+            .remove(&grid)
+            .filter(|watches| watches.are_for(&orbit, ahead))
+            .unwrap_or_else(|| Watches::new(orbit.clone(), ahead, self.search_from(&orbit, time)));
+        let before = *looks;
+        let ahead_of_it = watches.first_entry(
+            bodies,
+            parent,
+            level,
+            until,
+            self.rail_ticks_per_second,
+            looks,
+        );
+        self.approach_looks += u64::from(before - *looks);
+        self.approaches.insert(grid, watches);
+        match ahead_of_it {
+            Ahead::Enters(body, instant) => Some((orbit, instant, entry_into(bodies, body))),
+            Ahead::Nothing => found,
+            Ahead::NotKnownYet => None,
+        }
+    }
+
+    /// Puts a ship on the orbit round `body`, into whose sphere it has come at `instant`, that its state is on there. One that is in the body's air or on its way into it
+    /// is brought down by the rail that is made (see [`end_of_a_rail`]).
+    fn handed_down(
+        &mut self,
+        grid: GridId,
+        orbit: &Orbit,
+        body: GridId,
+        instant: RailTime,
+    ) -> Result<(), NotCoasting> {
+        let handed_down = self.orbit_into(orbit, body, instant)?;
+        let handed_down = self.narrowed(grid, handed_down);
+        let _ = self.set_grid_rail(
+            grid,
+            Some(Rail {
+                spin: None,
+                orbit: Some(handed_down),
+            }),
+        );
+        Ok(())
+    }
+
+    /// The orbit round `body` that a ship on `orbit` is on at `instant`, when it comes into the body's sphere. Nothing changes: the hand-over of a ship and a
+    /// prediction of its path both ask this.
+    pub(super) fn orbit_into(
+        &self,
+        orbit: &Orbit,
+        body: GridId,
+        instant: RailTime,
+    ) -> Result<Orbit, NotCoasting> {
+        let entered = self
+            .data
+            .grids()
+            .get(body)
+            .ok_or(NotCoasting::NoPlanetPulls)?;
+        let path = entered
+            .rail
+            .as_ref()
+            .and_then(|rail| rail.orbit.as_ref())
+            .ok_or(NotCoasting::NoPlanetPulls)?;
+        // (The body goes by the sky date and the ship by the elapsed time, as in [`ServerWorld::orbit_after`].)
+        let bodys_time = instant.moved_by_ticks(self.sky_ahead(), self.rail_ticks_per_second);
+        orbit
+            .handed_down_between(
+                body,
+                path,
+                bodys_time,
+                self.mass_parameter_of(entered),
+                instant,
+                self.rail_settings.widest_rail_bits,
+            )
+            .map_err(NotCoasting::NoOrbit)
     }
 
     /// Puts a ship on the orbit round what its planet goes round that its state is on at `instant`, if that orbit is one a rail may have.
@@ -902,6 +1064,7 @@ impl ServerWorld {
         instant: RailTime,
     ) -> Result<(), NotCoasting> {
         let handed_over = self.orbit_after(orbit, instant)?;
+        let handed_over = self.narrowed(grid, handed_over);
         let _ = self.set_grid_rail(
             grid,
             Some(Rail {
@@ -939,11 +1102,7 @@ impl ServerWorld {
             .ok_or(NotCoasting::NoPlanetPulls)?;
         // (The planet goes by the sky date, and the ship, and so the instant it leaves at, by the elapsed time: the planet's time at that instant is as far from it as the
         // sky date is from the elapsed time.)
-        let sky_ahead = i128::from(self.data.sky_date()) - i128::from(self.data.elapsed_time());
-        let planets_time = instant.moved_by_ticks(
-            sky_ahead.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
-            self.rail_ticks_per_second,
-        );
+        let planets_time = instant.moved_by_ticks(self.sky_ahead(), self.rail_ticks_per_second);
         let handed_over = orbit
             .handed_over_between(
                 centre,
@@ -953,7 +1112,9 @@ impl ServerWorld {
                 self.rail_settings.widest_rail_bits,
             )
             .map_err(NotCoasting::NoOrbit)?;
-        self.is_not_too_low(&handed_over, grand_parent, grand, instant)?;
+        if let Some((arm, _)) = state_of_an_orbit(&handed_over, instant) {
+            is_above_the_air(size(arm), grand)?;
+        }
         Ok(handed_over)
     }
 
@@ -977,7 +1138,14 @@ impl ServerWorld {
         // (No ship is in the way of a ship or a group that rides a rail: the contact ghost has what is near it, and a touch takes it off its rail. **Except for a ship that is alone
         // and frozen**: it has no body, so no frame of its own to be hit in, and a stranger would meet it as a fixed wall that goes round at the speed of its rail; it comes off its
         // rail for a ship that is near, as every ship did.)
-        let in_the_way = if members.len() == 1 && ship.frozen {
+        // (A ship whose search for an entry has not got as far as now may be in a sphere it is about to be handed to: it is not taken off its rail for that.)
+        let in_the_way = if self
+            .approaches
+            .get(&grid)
+            .is_some_and(|watches| watches.behind)
+        {
+            None
+        } else if members.len() == 1 && ship.frozen {
             self.near_group(known, &members, Some(parent), 1.0)
         } else {
             self.ground_near_group(known, &members, Some(parent), 1.0)
@@ -1051,6 +1219,8 @@ impl ServerWorld {
     /// as it is, to go on as the bodies have it.
     fn answer_a_change_of_mass(&mut self, grid: GridId, ticks_per_second: u32) {
         let now = self.data.elapsed_time();
+        // (The ticks of the elapsed time that this tick brought: one at the pace of play.)
+        let went = self.rate_in_force;
         let Some(ship) = self.data.grids().get(grid) else {
             return;
         };
@@ -1070,7 +1240,10 @@ impl ServerWorld {
         }
         let answers_now = orbit.eccentricity() < NEARLY_A_CIRCLE || {
             let passed = orbit.apsides_passed(
-                RailTime::of_half_ticks((2 * now).saturating_sub(1), ticks_per_second),
+                RailTime::of_half_ticks(
+                    (2 * now).saturating_sub(2 * went).saturating_add(1),
+                    ticks_per_second,
+                ),
                 RailTime::of_half_ticks(2 * now + 1, ticks_per_second),
             );
             if orbit.is_a_hyperbola() {
@@ -1122,6 +1295,7 @@ impl ServerWorld {
     /// The orbit is made from the state of a ship (the costly part) only when its second is up: see the notes at the top of this module.
     pub(crate) fn update_coasting(&mut self, ticks_per_second: u32) {
         let now = self.data.elapsed_time();
+        let play = self.data.clock();
         let time = RailTime::of_tick(now, ticks_per_second);
         self.kick_rails_by_forces(time, ticks_per_second);
         let wait = QUIET_SECONDS * u64::from(ticks_per_second);
@@ -1171,8 +1345,9 @@ impl ServerWorld {
                 Some(false) => {}
                 None => match self.may_be_put_on_a_rail(Some(&known), id) {
                     Ok(()) => {
-                        let since = *self.quiet_since.entry(id).or_insert(now);
-                        if now.saturating_sub(since) >= wait {
+                        // (A second of play, and not of the elapsed time: a ship settles in the same time at any rate.)
+                        let since = *self.quiet_since.entry(id).or_insert(play);
+                        if play.saturating_sub(since) >= wait {
                             // The second is up: only now is the orbit made from the state, to see whether it is one the ship may have. If it is not, the second begins again.
                             self.quiet_since.remove(&id);
                             if let Ok(rail) = self.coasting_rail_with(Some(&known), id, time) {
@@ -1336,6 +1511,8 @@ impl ServerWorld {
         let change = force.map(|part| part / mass * seconds);
         let orbit = orbit
             .with_speed_changed_at(time, change, self.mass_parameter_of(planet))
+            // (A new path, of which nothing is asked yet: see [`width`].)
+            .and_then(|orbit| orbit.with_width(0))
             .ok()?;
         Some(Rail {
             spin: None,

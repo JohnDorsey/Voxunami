@@ -78,6 +78,7 @@ fn world_with_a_moon(content: &CaveContent) -> WorldData {
             generator,
             extent: BrickBox::around(BrickCoordinate::ORIGIN, MOON_REACH_BRICKS),
             mass,
+            atmosphere_radius: 0.0,
         }),
         rail: None,
         sections: Vec::new(),

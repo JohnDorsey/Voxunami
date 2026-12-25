@@ -18,6 +18,7 @@ coarse_streaming = { path = "engine/coarse_streaming" }
 content_registry = { path = "engine/content_registry" }
 data_packs = { path = "engine/data_packs" }
 entities = { path = "engine/entities" }
+ephemeris = { path = "engine/ephemeris" }
 game_shell = { path = "engine/game_shell" }
 grid_bodies = { path = "engine/grid_bodies" }
 grid_lifecycle = { path = "engine/grid_lifecycle" }
@@ -37,6 +38,7 @@ script_host = { path = "engine/script_host" }
 secret_derivation = { path = "engine/secret_derivation" }
 server = { path = "engine/server" }
 terrain = { path = "engine/terrain" }
+time_command = { path = "engine/time_command" }
 transport = { path = "engine/transport" }
 ui = { path = "engine/ui" }
 voxel_grid = { path = "engine/voxel_grid" }

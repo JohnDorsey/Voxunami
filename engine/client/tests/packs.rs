@@ -123,6 +123,7 @@ impl Rig {
                     ticks_per_second: 20,
                     tick: Tick::new(4),
                     sky_date: 1_004,
+                    sky_calendar: None,
                     world_description: game.new_world().describe(&game.registries()).unwrap(),
                     package: Vec::new(),
                 })

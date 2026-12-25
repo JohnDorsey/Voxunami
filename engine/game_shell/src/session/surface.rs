@@ -71,11 +71,12 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .iter()
             .filter(move |(_, ship)| ship.level == level)
             .filter_map(move |(id, ship)| {
-                let start = ship.pose.world_to_local(self.camera.position)?;
+                let pose = self.drawn_grid_pose(id, ship.pose);
+                let start = pose.world_to_local(self.camera.position)?;
                 Some(AimedGrid {
                     grid: id,
                     start,
-                    direction: ship.pose.direction_to_local(forward),
+                    direction: pose.direction_to_local(forward),
                     source: match self.planets.get(&id) {
                         Some(planet) => VoxelSource::Planet(planet),
                         None => VoxelSource::Ship(&ship.voxels),

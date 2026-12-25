@@ -163,8 +163,7 @@ fn a_walker_who_walks_off_a_deck_near_a_planet_that_goes_round_goes_on_beside_it
 }
 
 /// A deck of 6 by 1 by 6 in a circle round the wanderer, `DISTANCE` from its middle, going at the speed of the circle against it (and the planet's own), with a walker
-/// aboard. It is a body of the solver's in a frame that goes with the planet: a ship does not go on a rail where a planet carries what is near it
-/// (`ServerWorld::least_to_go_round`), however slowly the planet goes. The walker and the deck's number.
+/// aboard. The wanderer has no air, so after a second of quiet the deck rides a rail in its low orbit, inside what the planet carries. The walker and the deck's number.
 fn a_walker_on_a_deck_in_orbit(scene: &mut Scene) -> (Player, u64) {
     let (mut player, deck) = a_walker_on_a_held_deck(scene);
     let speed = circular_speed(scene, WANDERER, DISTANCE);
@@ -188,6 +187,8 @@ fn a_walker_on_a_deck_in_orbit(scene: &mut Scene) -> (Player, u64) {
     // Six seconds: more than the second after which a ship is put on a rail where one may be.
     tick_and_follow(scene, &mut player, 120);
     assert_eq!(player_pose(scene, 1).grid, ship_id(deck), "still aboard");
+    let ship = scene.rig.server.world().grids().get(ship_id(deck));
+    assert!(ship.is_some_and(|ship| ship.rail.is_some()), "on a rail");
     (player, deck)
 }
 

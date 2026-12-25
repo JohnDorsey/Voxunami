@@ -36,6 +36,8 @@ mod contact_grids;
 mod contact_shapes;
 #[path = "gpu_rendering/contact_trace.rs"]
 mod contact_trace;
+#[path = "gpu_rendering/distant_bodies.rs"]
+mod distant_bodies;
 #[path = "gpu_rendering/emission.rs"]
 mod emission;
 #[path = "gpu_rendering/engine_shaders.rs"]

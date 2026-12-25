@@ -100,13 +100,39 @@ fn a_date_that_was_set_is_in_the_file_as_how_far_it_is_from_play_time() {
             decode_universe_time(&section.payload).unwrap(),
             (
                 i64::try_from(elapsed).unwrap() - i64::try_from(play).unwrap(),
-                sky_date - i64::try_from(elapsed).unwrap()
+                sky_date - i64::try_from(elapsed).unwrap(),
+                0
             )
         );
         let (loaded, _) = game.load(&bytes).unwrap();
         assert_eq!(loaded.times(), times(play, elapsed, sky_date));
         assert_eq!(game.save(&loaded), bytes);
     }
+}
+
+#[test]
+fn when_the_sky_was_last_set_back_is_the_elapsed_time_of_then_and_is_kept() {
+    let mut game = Game::new(&ALL_PLUGINS);
+    let mut world = sample_world(&game);
+    world.set_times(times(10, 1_000, 500));
+    assert_eq!(world.sky_set_back_at(), 0);
+    world.set_date(900);
+    assert_eq!(world.sky_set_back_at(), 0, "forward");
+    world.set_date(900);
+    assert_eq!(world.sky_set_back_at(), 0, "to where it is");
+    world.set_date(100);
+    assert_eq!(world.sky_set_back_at(), 1_400);
+    let bytes = game.save(&world);
+    let (loaded, _) = game.load(&bytes).unwrap();
+    assert_eq!(loaded.sky_set_back_at(), 1_400);
+    assert_eq!(game.save(&loaded), bytes);
+    // Set forward again, so that the three times are as they were before anything was set: what was set back is still said.
+    let mut level = sample_world(&game);
+    level.set_clock(50);
+    level.set_date(10);
+    level.set_times(times(50, 50, 50));
+    let (loaded, _) = game.load(&game.save(&level)).unwrap();
+    assert_eq!(loaded.sky_set_back_at(), 50);
 }
 
 #[test]
@@ -121,12 +147,15 @@ fn a_description_for_a_client_has_no_times_in_it() {
 #[test]
 fn a_damaged_section_or_one_of_a_newer_version_is_refused() {
     for offsets in [(0, 0), (1, -1), (i64::MAX, i64::MIN), (-7, 1 << 40)] {
-        assert_eq!(
-            decode_universe_time(&encode_universe_time(offsets.0, offsets.1)).unwrap(),
-            offsets
-        );
+        for set_back_at in [0, 1, u64::MAX] {
+            assert_eq!(
+                decode_universe_time(&encode_universe_time(offsets.0, offsets.1, set_back_at))
+                    .unwrap(),
+                (offsets.0, offsets.1, set_back_at)
+            );
+        }
     }
-    let bytes = encode_universe_time(300, -300);
+    let bytes = encode_universe_time(300, -300, 0);
     assert!(decode_universe_time(&bytes[..bytes.len() - 1]).is_err());
     let mut longer = bytes.clone();
     longer.push(0);
@@ -156,6 +185,7 @@ fn planet_and_ship(game: &Game) -> (WorldData, GridId, GridId) {
         generator: terrain::GeneratorId::from_raw(0),
         extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
         mass: 1.0e20,
+        atmosphere_radius: 0.0,
     });
     let planet = world.grids_mut().create(planet);
     let ship = game.sample_ship(&world, 0);
@@ -226,5 +256,27 @@ fn a_rail_is_followed_back_before_the_world_began() {
     assert!(
         apart.iter().all(|part| part.abs() < 1.0e-3),
         "a whole year apart: {apart:?}"
+    );
+}
+
+#[test]
+fn a_sky_date_is_said_from_the_day_the_world_began_and_claims_no_calendar() {
+    use world_storage::describe_sky_date;
+    assert_eq!(describe_sky_date(0, 20), "the day the world began");
+    assert_eq!(
+        describe_sky_date(20, 20),
+        "1.0 seconds after the day the world began"
+    );
+    assert_eq!(
+        describe_sky_date(-20 * 3_600 * 5, 20),
+        "5.0 hours before the day the world began"
+    );
+    assert_eq!(
+        describe_sky_date(631_152_000 * 3, 20),
+        "3.0 years after the day the world began"
+    );
+    assert_eq!(
+        describe_sky_date(20 * 86_400 * 10, 20),
+        "10.0 days after the day the world began"
     );
 }

@@ -12,7 +12,7 @@ use namespaced_id::NamespacedId;
 use protocol::ClientId;
 use renderer::{Avatar, GraphicsContext, RenderStatistics, VoxelRenderer, describe, new_instance};
 use transport::Connection;
-use voxel_space::GridId;
+use voxel_space::{GridId, GridPose};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{
@@ -549,6 +549,7 @@ impl<G: GameDefinition> Viewer<G> {
                     ViewMode::Map => status.push("map".to_owned()),
                     ViewMode::Fly => status.push("camera detached".to_owned()),
                 }
+                status.extend(self.session.time_line());
                 status.extend(self.session.hud_lines());
             }
             Mode::Replaying => status.push(format!(
@@ -780,6 +781,12 @@ impl<G: GameDefinition> Viewer<G> {
                         Err(error) => return Err(error),
                     }
                 }
+                // (Carried on as a player's own camera is, for the ships are: otherwise a recording on a planet shakes by the planet's travel in a tick.)
+                let seen = self.tick_seen(now);
+                if let Some(pose) = self.session.own_server_pose() {
+                    self.session.camera.position =
+                        self.follower.view_position_seen(pose.position, seen, now);
+                }
             }
         }
         Ok(())
@@ -916,21 +923,23 @@ impl<G: GameDefinition> Viewer<G> {
         self.tick_clock.seen(tick, now)
     }
 
-    /// Puts each ship where the server says it is and carries it on between ticks as the camera is (see `grid_followers`), over where the updates of the view put
-    /// it, which is where it was last told.
-    fn carry_ships_on(&mut self, now: Instant) {
+    /// Carries each ship on between ticks as the camera is (see `grid_followers`) and tells the session where that puts it. **Before the view is updated**: the session compares
+    /// ships with the camera, which has been carried on already, and a planet that goes round a star is 1.5 kilometres on by the next tick.
+    fn carry_ships_on(&mut self, now: Instant) -> Vec<(GridId, GridPose)> {
         let seen = self.tick_seen(now);
-        let world = self.session.client().world();
-        let grids = world.grids();
+        let grids = self.session.client().world().grids();
         self.grid_followers.retain(|id, _| grids.get(*id).is_some());
-        for (id, ship) in grids.iter() {
-            let pose = self
-                .grid_followers
-                .entry(id)
-                .or_default()
-                .view_pose_seen(ship.pose, seen, now);
-            self.renderer.set_grid_pose(id, pose);
+        let carried: Vec<(GridId, GridPose)> = grids
+            .iter()
+            .map(|(id, ship)| {
+                let follower = self.grid_followers.entry(id).or_default();
+                (id, follower.view_pose_seen(ship.pose, seen, now))
+            })
+            .collect();
+        for &(id, pose) in &carried {
+            self.session.set_drawn_grid_pose(id, pose);
         }
+        carried
     }
 
     /// Draws the other players where the server says they are, carried on between ticks as the camera is.
@@ -984,10 +993,14 @@ impl<G: GameDefinition> Viewer<G> {
         for text in self.session.take_chat_lines() {
             self.say(text, now);
         }
+        let carried = self.carry_ships_on(now);
         let updates = self.session.update_view();
         apply_updates(&mut self.renderer, updates);
         apply_occupancy(&mut self.renderer, &mut self.session);
-        self.carry_ships_on(now);
+        // (Over where the updates of the view put the ships, which is where they were last told to be.)
+        for (id, pose) in carried {
+            self.renderer.set_grid_pose(id, pose);
+        }
         // The light of the picture: the terrain of the level the player is in may be drawn farther than the last one (the level of space is drawn out past the universe), so
         // the fog moves; the sun moves with the clock of the world, and the sky is a colour for where the camera is.
         light_the_scene(&mut self.renderer, &self.session);

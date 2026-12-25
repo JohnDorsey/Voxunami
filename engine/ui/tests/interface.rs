@@ -294,7 +294,17 @@ proptest! {
             None => return Err(TestCaseError::fail("no panel was drawn")),
         };
         let ids = interface.button_ids();
-        prop_assert_eq!(laid.buttons.len(), ids.len());
+        // A row that is too wide shows only the run of its parts round a chosen swatch or the focused button: otherwise every button is drawn.
+        let may_be_scrolled = interface.root.direction == Direction::Row
+            && interface.root.children.iter().any(|child| matches!(child, Node::Swatch { selected: true, .. }));
+        if !may_be_scrolled {
+            prop_assert_eq!(laid.buttons.len(), ids.len());
+        }
+        // Whatever is left out, the button with the keyboard focus is not.
+        for &id in &ids {
+            let focused = layout(std::slice::from_ref(&interface), (1280, 720), scale, Some(id));
+            prop_assert!(focused.buttons.iter().any(|button| button.id == id), "{} is not drawn", id);
+        }
         for button in &laid.buttons {
             prop_assert!(ids.contains(&button.id));
             let corner_inside = |x: i32, y: i32| panel_area.contains(x, y);
@@ -412,6 +422,88 @@ fn each_anchor_puts_the_panel_at_its_edge_or_corner_with_a_margin() {
             (expected(anchor).0, expected(anchor).1, width, height),
             "{anchor:?}"
         );
+    }
+}
+
+/// A row of `count` swatches along the bottom, the one at `chosen` marked. Each is its own shade of red, to be told apart.
+fn row_of_swatches(count: u8, chosen: Option<u8>) -> Ui {
+    let swatches = (0..count)
+        .map(|index| Node::Swatch {
+            color: Color([index, 0, 0]),
+            count: None,
+            selected: chosen == Some(index),
+        })
+        .collect();
+    let mut interface = ui(Anchor::Bottom, false, swatches);
+    interface.root.direction = Direction::Row;
+    interface
+}
+
+/// Which swatches of [`row_of_swatches`] are drawn, from the left, and that every rectangle drawn is on the screen.
+fn swatches_drawn(laid: &ui::Layout, screen: (i32, i32)) -> Vec<u8> {
+    let mut drawn = Vec::new();
+    for draw in &laid.draws {
+        if let Draw::Rect { area, color } = draw {
+            assert!(
+                area.x >= 0
+                    && area.y >= 0
+                    && area.x + area.width <= screen.0
+                    && area.y + area.height <= screen.1,
+                "{area:?} is not on the screen"
+            );
+            if let [shade, 0, 0, 255] = *color {
+                drawn.push((area.x, shade));
+            }
+        }
+    }
+    drawn.sort();
+    drawn.into_iter().map(|(_, shade)| shade).collect()
+}
+
+#[test]
+fn a_row_too_wide_for_the_screen_shows_the_part_of_it_round_the_chosen_swatch() {
+    // 200 pixels have room for 8 swatches: 8 of 16 units and 7 gaps of 4 are 156 of the 174 units inside the margins, the border and the padding.
+    let screen = (200, 100);
+    let shown = |chosen: u8| {
+        let laid = layout(&[row_of_swatches(20, Some(chosen))], screen, 1, None);
+        swatches_drawn(&laid, screen)
+    };
+    let from = |first: u8| (first..first + 8).collect::<Vec<u8>>();
+    // At the start of the row it does not scroll, in the middle the chosen one is in the middle, and it stops at the end.
+    assert_eq!(shown(0), from(0));
+    assert_eq!(shown(3), from(0));
+    assert_eq!(shown(10), from(6));
+    assert_eq!(shown(19), from(12));
+    for chosen in 0..20 {
+        assert!(shown(chosen).contains(&chosen), "{chosen}");
+        assert_eq!(shown(chosen).len(), 8, "{chosen}");
+    }
+    // A row that fits is left whole, and so is one in which nothing is chosen: there is nothing to say which part of it to show.
+    let fits = layout(&[row_of_swatches(8, Some(7))], screen, 1, None);
+    assert_eq!(swatches_drawn(&fits, screen), from(0));
+    let unchosen = layout(&[row_of_swatches(20, None)], (600, 100), 1, None);
+    assert_eq!(swatches_drawn(&unchosen, (600, 100)).len(), 20);
+}
+
+#[test]
+fn a_row_of_buttons_too_wide_for_the_screen_follows_the_keyboard_focus() {
+    let mut interface = ui(
+        Anchor::Center,
+        true,
+        (0..12).map(|id| button(id, "press")).collect(),
+    );
+    interface.root.direction = Direction::Row;
+    let screen = (200, 100);
+    for focused in 0..12 {
+        let laid = layout(std::slice::from_ref(&interface), screen, 1, Some(focused));
+        let drawn: Vec<u32> = laid.buttons.iter().map(|found| found.id).collect();
+        assert!(drawn.contains(&focused), "{focused}: {drawn:?}");
+        for found in &laid.buttons {
+            assert!(
+                found.area.x >= 0 && found.area.x + found.area.width <= screen.0,
+                "{focused}: {found:?}"
+            );
+        }
     }
 }
 

@@ -218,6 +218,7 @@ pub fn a_planet_under_the_patch(scene: &mut Scene) -> f64 {
                     generator,
                     extent: voxel_space::BrickBox::around(BrickCoordinate::ORIGIN, 2000),
                     mass: (10.0 * 63_710.0f64 * 63_710.0 / 6.674e-11),
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();

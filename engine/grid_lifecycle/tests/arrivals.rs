@@ -907,6 +907,7 @@ fn world_with_a_ship_and_a_planet(
             generator: world.main().terrain.default_generator(),
             extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
             mass: 1.0e20,
+            atmosphere_radius: 0.0,
         });
         vec![ship, world.grids_mut().create(planet)]
     }

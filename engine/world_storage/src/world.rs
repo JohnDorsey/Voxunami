@@ -14,6 +14,7 @@ use terrain::{
 use voxel_grid::{Brick, ChannelDefinition, ChannelValueKind, Grid, GridLayout, GridLayoutError};
 use voxel_space::{BrickCoordinate, EntityPose, GridId, LevelIndex, WorldPosition};
 
+use crate::calendar::SkyCalendar;
 use crate::container::{ContainerError, Section, read_container, write_container};
 use crate::engine_sections::{
     self as sections, ChannelRecord, GeneratorRecipe, GeneratorsRecord, GridRecord, GridsRecord,
@@ -48,6 +49,33 @@ pub struct WorldTimes {
     pub elapsed: u64,
     /// Where the planets, moons and sun are: set to any date, forward or back.
     pub sky_date: i64,
+}
+
+/// A sky date as it is said: a day and time of the calendar where the sky has one, and else [`describe_sky_date`].
+pub fn describe_date(date: i64, ticks_per_second: u32, calendar: Option<SkyCalendar>) -> String {
+    calendar.map_or_else(
+        || describe_sky_date(date, ticks_per_second),
+        |calendar| calendar.describe(date, ticks_per_second),
+    )
+}
+
+/// A sky date as an amount of time from the day the world began, in the unit that reads best ("3.0 years after the day the world began"), for a sky that has no calendar.
+pub fn describe_sky_date(date: i64, ticks_per_second: u32) -> String {
+    if date == 0 {
+        return "the day the world began".to_owned();
+    }
+    let seconds = date as f64 / f64::from(ticks_per_second.max(1));
+    let (number, unit) = [
+        (31_557_600.0, "years"),
+        (86_400.0, "days"),
+        (3_600.0, "hours"),
+        (60.0, "minutes"),
+    ]
+    .into_iter()
+    .find(|(size, _)| seconds.abs() >= 2.0 * size)
+    .map_or((seconds, "seconds"), |(size, unit)| (seconds / size, unit));
+    let way = if number < 0.0 { "before" } else { "after" };
+    format!("{:.1} {unit} {way} the day the world began", number.abs())
 }
 
 impl WorldTimes {
@@ -89,6 +117,10 @@ pub struct WorldData {
     elapsed_time: u64,
     /// See [`WorldTimes::sky_date`] (see `engine:universe_time`).
     sky_date: i64,
+    /// The calendar the world's file said its sky has (see [`WorldData::sky_calendar`] and `engine:sky_calendar`).
+    remembered_calendar: Option<SkyCalendar>,
+    /// See [`WorldData::sky_set_back_at`] (see `engine:universe_time`).
+    sky_set_back_at: u64,
     /// The terrain generators that are data, in the order they were added (see `engine:generator_recipes`). Each is in the table of generators of every level.
     recipes: Vec<GeneratorRecipe>,
     /// What the world has of the secrets of its materials (see `private_world`).
@@ -446,6 +478,22 @@ impl LevelData {
 }
 
 impl WorldData {
+    /// The calendar of the world's sky, if it has one: that of the computed series its bodies go by, and of those it was last saved with (a body that is in a file is not asked).
+    pub fn sky_calendar(&self) -> Option<SkyCalendar> {
+        self.grids
+            .iter()
+            .filter_map(|(_, ship)| {
+                let series = &ship.rail.as_ref()?.orbit.as_ref()?.series.as_ref()?.0;
+                // (The range of a series is a number of seconds; one past what an `i64` holds is held to it.)
+                Some(SkyCalendar {
+                    first: series.valid[0] as i64,
+                    last: series.valid[1] as i64,
+                })
+            })
+            .chain(self.remembered_calendar)
+            .reduce(SkyCalendar::and)
+    }
+
     /// A world with one level, its main level, named `main_level`.
     pub fn new(world_seed: u64, main_level: NamespacedId, level: LevelData) -> Self {
         Self {
@@ -458,6 +506,8 @@ impl WorldData {
             clock: 0,
             elapsed_time: 0,
             sky_date: 0,
+            sky_set_back_at: 0,
+            remembered_calendar: None,
             recipes: Vec::new(),
             secrets: Secrets::default(),
             placed: PlacedMaterials::default(),
@@ -830,6 +880,14 @@ impl WorldData {
         self.sky_date = self.sky_date.saturating_add_unsigned(ticks);
     }
 
+    /// Lets a tick of play pass at a rate: play time goes on by one, and the elapsed time and the sky date by `rate` (a time warp; nothing at a rate of nothing). A time
+    /// stops at the greatest number it can hold.
+    pub fn advance_at_rate(&mut self, rate: u64) {
+        self.clock = self.clock.saturating_add(1);
+        self.elapsed_time = self.elapsed_time.saturating_add(rate);
+        self.sky_date = self.sky_date.saturating_add_unsigned(rate);
+    }
+
     /// Sets the sky to `date` (a tick of the sky date). **Forward**, the elapsed time goes on by as much, so what grows has grown; **back**, only the sky moves, so that
     /// nothing un-grows (the owner, 2026-12-20). Play time is not touched.
     pub fn set_date(&mut self, date: i64) {
@@ -838,7 +896,16 @@ impl WorldData {
                 .elapsed_time
                 .saturating_add(date.abs_diff(self.sky_date));
         }
+        if date < self.sky_date {
+            self.sky_set_back_at = self.elapsed_time;
+        }
         self.sky_date = date;
+    }
+
+    /// The elapsed time the sky was last set back at, or nothing if it never was. From then on the natural bodies have been where the ships' time says they are **less
+    /// what was taken from the sky**; before it they were not, so what looks back along a ship's path (when it came into a moon's sphere) looks no farther than this.
+    pub fn sky_set_back_at(&self) -> u64 {
+        self.sky_set_back_at
     }
 
     pub fn opaque_sections(&self) -> &[Section] {
@@ -1080,6 +1147,8 @@ impl WorldData {
         files: &mut dyn ShipFiles,
         format: &ShipFormat,
     ) -> Result<(), ShipParkError> {
+        // A body that goes into a file is not asked for its series again: the sky's calendar is taken first.
+        self.remembered_calendar = self.sky_calendar();
         let ship = self.grids.get(id).ok_or(ShipParkError::NotLoaded(id))?;
         let level = self
             .level_id(ship.level)
@@ -1315,13 +1384,23 @@ impl WorldData {
         }
         // And the two other times only of a world whose date has been set (or warped): as how far each is from the one before it, so that a build that does not know the
         // section keeps it as it is and the times stay as far apart as they were.
-        if with_contents && self.times() != WorldTimes::starting_at(self.clock) {
+        if with_contents
+            && (self.times() != WorldTimes::starting_at(self.clock) || self.sky_set_back_at != 0)
+        {
             written.push(Self::section(
                 sections::universe_time_id(),
                 sections::encode_universe_time(
                     clamped(i128::from(self.elapsed_time) - i128::from(self.clock)),
                     clamped(i128::from(self.sky_date) - i128::from(self.elapsed_time)),
+                    self.sky_set_back_at,
                 ),
+            ));
+        }
+        // The calendar of a sky that has one, since the bodies that say it may be in files when it is asked for.
+        if with_contents && let Some(calendar) = self.sky_calendar() {
+            written.push(Self::section(
+                sections::sky_calendar_id(),
+                sections::encode_sky_calendar(calendar.first, calendar.last),
             ));
         }
         // The fingerprints of the world's secrets are contents (a client is told nothing of them), and a world that never had materials does
@@ -1505,7 +1584,8 @@ pub struct ParsedWorld {
     grids: Option<GridsRecord>,
     clock: u64,
     /// How far the elapsed time is from play time, and the sky date from the elapsed time.
-    time_offsets: Option<(i64, i64)>,
+    time_offsets: Option<(i64, i64, u64)>,
+    sky_calendar: Option<SkyCalendar>,
     recipes: Vec<GeneratorRecipe>,
     secret_fingerprints: Vec<Fingerprint>,
     opaque_sections: Vec<Section>,
@@ -1524,6 +1604,7 @@ impl ParsedWorld {
         let mut grids = None;
         let mut clock = 0;
         let mut time_offsets = None;
+        let mut sky_calendar = None;
         let mut recipes = Vec::new();
         let mut secret_fingerprints = Vec::new();
         let mut opaque_sections = Vec::new();
@@ -1539,6 +1620,7 @@ impl ParsedWorld {
                 sections::grids_id(),
                 sections::clock_id(),
                 sections::universe_time_id(),
+                sections::sky_calendar_id(),
                 sections::generator_recipes_id(),
                 sections::secret_fingerprints_id(),
             ]
@@ -1575,6 +1657,9 @@ impl ParsedWorld {
                 clock = sections::decode_clock(payload).map_err(wrap)?;
             } else if section.identifier == sections::universe_time_id() {
                 time_offsets = Some(sections::decode_universe_time(payload).map_err(wrap)?);
+            } else if section.identifier == sections::sky_calendar_id() {
+                let (first, last) = sections::decode_sky_calendar(payload).map_err(wrap)?;
+                sky_calendar = Some(SkyCalendar { first, last });
             } else if section.identifier == sections::generator_recipes_id() {
                 recipes = sections::decode_generator_recipes(payload).map_err(wrap)?;
             } else if section.identifier == sections::secret_fingerprints_id() {
@@ -1608,6 +1693,7 @@ impl ParsedWorld {
             grids,
             clock,
             time_offsets,
+            sky_calendar,
             recipes,
             secret_fingerprints,
             opaque_sections,
@@ -1970,7 +2056,7 @@ impl ParsedWorld {
             .collect();
         let times = match self.time_offsets {
             None => WorldTimes::starting_at(self.clock),
-            Some((elapsed_ahead, sky_ahead)) => {
+            Some((elapsed_ahead, sky_ahead, _)) => {
                 let elapsed = self.clock.saturating_add_signed(elapsed_ahead);
                 WorldTimes {
                     play: self.clock,
@@ -1989,6 +2075,8 @@ impl ParsedWorld {
             clock: times.play,
             elapsed_time: times.elapsed,
             sky_date: times.sky_date,
+            sky_set_back_at: self.time_offsets.map_or(0, |(.., set_back_at)| set_back_at),
+            remembered_calendar: self.sky_calendar,
             recipes: self.recipes,
             // (Until its private file is opened, a world with materials makes none.)
             secrets: Secrets::from_world_file(self.secret_fingerprints),

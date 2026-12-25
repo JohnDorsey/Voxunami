@@ -12,8 +12,10 @@ use world_storage::{GridTerrain, LevelData};
 
 use super::*;
 
+mod air;
 mod alone_groups;
 mod coasting_ships;
+mod encounter_ships;
 mod exit_ships;
 mod far_ships;
 mod group_ships;
@@ -24,6 +26,7 @@ mod renumbering;
 mod ships_near_a_group;
 mod structure_changes;
 mod universe_time;
+mod width_ships;
 
 /// A generator that counts how many bricks it is asked for.
 #[derive(Debug)]
@@ -1291,6 +1294,7 @@ fn planet_on(world: &mut ServerWorld, reach: u32, mass: f64, rail: Option<Rail>)
         generator: world.data().main().terrain.default_generator(),
         extent: BrickBox::around(BrickCoordinate::ORIGIN, reach),
         mass,
+        atmosphere_radius: 0.0,
     };
     world.set_grid_terrain(planet, terrain).unwrap();
     world.set_grid_rail(planet, rail).unwrap();
@@ -1938,6 +1942,7 @@ fn a_level_can_have_a_pull_of_its_own_and_a_planet_in_one_in_space_pulls_toward_
         generator: world.data().main().terrain.default_generator(),
         extent: BrickBox::around(BrickCoordinate::ORIGIN, 2000),
         mass,
+        atmosphere_radius: 0.0,
     };
     world.set_grid_terrain(planet, terrain).unwrap();
     let ship = world.data().grids().get(planet).unwrap();
@@ -2249,6 +2254,7 @@ fn a_split_that_is_not_one_changes_nothing() {
         generator: world.data().main().terrain.default_generator(),
         extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
         mass: 1.0e20,
+        atmosphere_radius: 0.0,
     });
     assert_eq!(
         world.split_grid(ship, halves()),
@@ -2600,6 +2606,7 @@ fn world_with_a_planet() -> (ServerWorld, GridId, ChannelIndex, Arc<AtomicUsize>
         generator,
         extent: BrickBox::around(BrickCoordinate::ORIGIN, 3),
         mass: 1.0e20,
+        atmosphere_radius: 0.0,
     });
     (world, ship, block, calls)
 }
@@ -2906,6 +2913,7 @@ fn a_planet_whose_generator_is_missing_cannot_be_read_and_says_which() {
         generator,
         extent: BrickBox::around(BrickCoordinate::ORIGIN, 3),
         mass: 1.0e20,
+        atmosphere_radius: 0.0,
     });
     let at = VoxelCoordinate::new(5, 2, 3);
     assert_eq!(
@@ -2949,6 +2957,7 @@ fn a_planet_is_told_of_with_its_generator_and_extent_and_sent_only_the_bricks_th
         generator,
         extent: BrickBox::around(BrickCoordinate::ORIGIN, 3),
         mass: 1.0e20,
+        atmosphere_radius: 0.0,
     });
     let ship = world
         .create_grid(LevelIndex::MAIN, GridPose::identity())

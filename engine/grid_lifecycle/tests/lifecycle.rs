@@ -314,6 +314,7 @@ fn a_planet_is_frozen_when_no_player_is_near_but_is_never_put_away_so_that_it_ca
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -352,6 +353,7 @@ fn a_planet_in_a_level_that_nobody_is_in_is_frozen_once_and_is_let_go_when_a_pla
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -402,6 +404,7 @@ fn a_planet_that_is_in_a_file_is_brought_back_whatever_the_distance_and_an_ordin
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();

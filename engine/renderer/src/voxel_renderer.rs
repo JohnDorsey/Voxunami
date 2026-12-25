@@ -38,7 +38,10 @@ use crate::shadow::{
     sky_half_widths,
 };
 use crate::shadow_maps::{ShadowPipelines, ShadowTarget, comparison_sampler, shadow_frame_layout};
-use crate::sky::{Heavens, SUN_DISC_RADIUS};
+use crate::sky::{
+    DistantBody, Heavens, LEAST_BODY_PIXELS, MAXIMUM_DISTANT_BODIES, SMALL_BODY_MAGNIFICATION,
+    SUN_DISC_RADIUS,
+};
 use crate::sun::{
     MAXIMUM_SUN_BALLS, SUN_DISC_SOFTNESS, SunOccluder, TWILIGHT_SOFTNESS, balls_and_ground,
     length_and_direction, zenith,
@@ -513,6 +516,18 @@ pub enum ContactDebug {
     Answer { cells: u32 },
 }
 
+/// A [`DistantBody`] as the shader has it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BodyUniform {
+    /// xyz: the unit direction to it, w: its angular radius.
+    place: [f32; 4],
+    /// rgb: its linear colour, w: 1 if it shines.
+    color: [f32; 4],
+    /// xyz: the unit direction from it to what lights it.
+    light: [f32; 4],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniform {
@@ -546,6 +561,9 @@ struct FrameUniform {
     pictures: [f32; 4],
     /// x: how much one level of the shade of the corners of a face darkens it (`SHADE_PER_LEVEL`'s place, [`VoxelRenderer::set_corner_shade`]).
     shade: [f32; 4],
+    /// The bodies painted on the sky ([`VoxelRenderer::set_distant_bodies`]), and in x of `body_count` how many of them there are.
+    bodies: [BodyUniform; MAXIMUM_DISTANT_BODIES],
+    body_count: [f32; 4],
 }
 
 /// How much a level of the shade of the corners of a face darkens its ambient light, unless [`VoxelRenderer::set_corner_shade`] says another: a fifth, so that the darkest corner
@@ -1201,6 +1219,8 @@ pub struct VoxelRenderer {
     box_meshes: HashMap<(u32, [u8; 3], EntityShape), GpuBrick>,
     atmosphere: Atmosphere,
     sun_occluders: Vec<SunOccluder>,
+    /// The bodies the sky is painted with, farthest first.
+    distant_bodies: Vec<DistantBody>,
     /// How many times the terrain held changed (a brick or node came, went or was replaced), and the things that move (ships, avatars, boxes): what a kept map is held
     /// against, to know that it is out of date.
     terrain_version: u64,
@@ -1236,7 +1256,7 @@ pub(crate) fn srgb_to_linear(value: f32) -> f32 {
     }
 }
 
-fn srgb_to_linear_color(color: [f32; 3]) -> [f32; 3] {
+pub fn srgb_to_linear_color(color: [f32; 3]) -> [f32; 3] {
     color.map(srgb_to_linear)
 }
 
@@ -1515,6 +1535,7 @@ impl VoxelRenderer {
             box_meshes: HashMap::new(),
             atmosphere: Atmosphere::default(),
             sun_occluders: Vec::new(),
+            distant_bodies: Vec::new(),
             terrain_version: 0,
             dynamic_version: 0,
             shadow_frame: 0,
@@ -1948,6 +1969,14 @@ impl VoxelRenderer {
     /// ([`crate::sun_visibility`] is the rule, with a soft edge); with none set the sun reaches everywhere. Only the nearest [`MAXIMUM_SUN_BALLS`] balls are used.
     pub fn set_sun_occluders(&mut self, occluders: &[SunOccluder]) {
         self.sun_occluders = occluders.to_vec();
+    }
+
+    /// Sets the bodies painted on the sky, replacing what was set: the ones too far off for their ground to be drawn, **farthest first** (a later one covers an earlier
+    /// one). Whatever is drawn covers them all. Only the last [`MAXIMUM_DISTANT_BODIES`] are painted.
+    pub fn set_distant_bodies(&mut self, bodies: &[DistantBody]) {
+        let dropped = bodies.len().saturating_sub(MAXIMUM_DISTANT_BODIES);
+        self.distant_bodies.clear();
+        self.distant_bodies.extend_from_slice(&bodies[dropped..]);
     }
 
     /// Puts a mesh in the store it belongs to, as drawn if it is new and `new_is_drawn`, as hidden if it is new and not, and where it is if it is there already. An empty
@@ -3425,7 +3454,7 @@ impl VoxelRenderer {
                 pass.draw(0..6, 0..mesh.detailed_count);
             }
             // The sky last, over the pixels nothing was drawn at (the depth is still the clear value, 0): what is drawn is a few of the pixels, where drawing it first was all of them.
-            if !self.atmosphere.heavens.is_empty() {
+            if !self.atmosphere.heavens.is_empty() || !self.distant_bodies.is_empty() {
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 pass.set_pipeline(&self.sky_pipeline);
                 pass.draw(0..3, 0..1);
@@ -3742,6 +3771,26 @@ impl VoxelRenderer {
                 [0.0; 4]
             },
             shade: [self.corner_shade, 0.0, 0.0, 0.0],
+            bodies: std::array::from_fn(|index| {
+                self.distant_bodies
+                    .get(index)
+                    .map_or_else(Zeroable::zeroed, |body| {
+                        let [x, y, z] = body.direction;
+                        let [red, green, blue] = body.color;
+                        let [light_x, light_y, light_z] = body.toward_light;
+                        BodyUniform {
+                            place: [x, y, z, body.angular_radius],
+                            color: [red, green, blue, f32::from(u8::from(body.shines))],
+                            light: [light_x, light_y, light_z, 0.0],
+                        }
+                    })
+            }),
+            body_count: [
+                self.distant_bodies.len() as f32,
+                LEAST_BODY_PIXELS,
+                SMALL_BODY_MAGNIFICATION,
+                0.0,
+            ],
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));

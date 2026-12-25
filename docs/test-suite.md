@@ -21,7 +21,9 @@ run are in `target/test-gate-times.json`; with no file, as on a fresh checkout, 
 of Cave's and 2048's) run one at a time in a lane of their own beside the pool, at above normal priority on Windows: the GPU tests take turns
 because devices used at once have hung this machine twice (`GPU_TURN`). A program that opens a device and is not in the list is found in its
 source, run in the lane, and reported, so the list cannot go stale quietly. Arguments after `--` go to cargo (`-- --exclude renderer`).
-Do not read a time from it as a test's own: the tests of a program run beside the others of the pool.
+Do not read a time from it as a test's own: the tests of a program run beside the others of the pool. A program that cannot be started, or was
+never run, fails the gate (`tools/test_gate_test.py`): until 2026-12-22 a program removed after the build ended its worker, and a run of 11
+programs of 326 passed.
 
 ## Where the time was
 

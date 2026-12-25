@@ -70,10 +70,10 @@ fn source_folder() -> PathBuf {
 #[test]
 fn the_text_of_every_kind_of_voxel_shader_is_what_it_was_before_the_parts_were_made_replaceable() {
     // (The 36 texts of before the parts were a struct were the same to the byte after it; the 40 of now were taken when the shade of faces was merged in, and are what its code
-    // made.)
+    // made.) Moved on 2026-12-22 (from 12_501_583_373_592_185_547) by the bodies painted on the sky, in `voxel.wgsl`.
     let texts = every_text(|| None);
     assert_eq!(texts.len(), 10 * 4);
-    assert_eq!(fingerprint(&texts), 12_501_583_373_592_185_547);
+    assert_eq!(fingerprint(&texts), 9_312_008_077_030_349_979);
 }
 
 #[test]

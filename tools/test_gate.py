@@ -172,16 +172,23 @@ def main():
         # The output goes to a file and the wait is for the process, not for the end of a pipe: a test that leaves a process behind (a server it
         # started) would hold a pipe open and keep the gate waiting, which cargo, giving the program the terminal, does not suffer.
         with tempfile.TemporaryFile() as output_file:
-            process = subprocess.Popen([program["executable"], *threads], cwd=program["directory"], stdout=output_file, stderr=subprocess.STDOUT,
-                                       start_new_session=(os.name != "nt"), creationflags=priority)
             note = ""
             try:
-                code = process.wait(timeout=options.timeout)
-            except subprocess.TimeoutExpired:
-                kill_tree(process)
-                process.wait()
-                note = f"\n[gate] killed after {options.timeout} s\n"
+                process = subprocess.Popen([program["executable"], *threads], cwd=program["directory"], stdout=output_file,
+                                           stderr=subprocess.STDOUT, start_new_session=(os.name != "nt"), creationflags=priority)
+            except OSError as error:
+                # The program may be gone since the build (a `cargo clean` while the gate ran, 2026-12-22). Raised from here the error ended
+                # the worker thread, and the run passed with most of its programs never started.
+                note = f"[gate] could not be started: {error}\n"
                 code = -1
+            else:
+                try:
+                    code = process.wait(timeout=options.timeout)
+                except subprocess.TimeoutExpired:
+                    kill_tree(process)
+                    process.wait()
+                    note = f"\n[gate] killed after {options.timeout} s\n"
+                    code = -1
             output_file.seek(0)
             output = output_file.read().decode("utf-8", errors="replace") + note
         seconds = time.time() - started
@@ -205,6 +212,7 @@ def main():
             run(program)
 
     pool_lock = threading.Lock()
+    to_run = sum(len(queue) for queue in lanes.values())
     workers = [threading.Thread(target=work, args=(lanes[True], threading.Lock()))]
     workers += [threading.Thread(target=work, args=(lanes[False], pool_lock)) for _ in range(max(1, options.workers))]
     for worker in workers:
@@ -212,6 +220,9 @@ def main():
     for worker in workers:
         worker.join()
     ran = time.time()
+    # Whatever else ends a worker early: a run that left programs out has not passed.
+    if len(results) != to_run:
+        failures.append(("the gate itself", f"{to_run - len(results)} of {to_run} test programs were never run"))
 
     doc_seconds = 0
     if not options.no_doc and not options.only_gpu and not any(argument in ("--test", "--lib", "--bins") for argument in options.cargo_arguments):

@@ -152,6 +152,7 @@ fn planet_ship(layout: &Arc<GridLayout>, generator: terrain::GeneratorId) -> Mov
             generator,
             extent: BrickBox::around(BrickCoordinate::ORIGIN, 4),
             mass: 1.0e9,
+            atmosphere_radius: 0.0,
         }),
         rail: None,
         sections: Vec::new(),

@@ -424,3 +424,124 @@ proptest! {
         );
     }
 }
+
+/// Whether the body is no farther than `distance` at a time.
+fn is_within(elements: &Elements, distance: f64, time: Time) -> bool {
+    let limit = wide(distance, at(256)).square();
+    distance_squared(elements, time).compare(&limit).is_le()
+}
+
+fn falls(elements: &Elements, distance: f64, after: Time) -> Option<Time> {
+    elements
+        .falls_to(&wide(distance, at(128)), after, at(128))
+        .unwrap()
+}
+
+/// The instant is the first of the grid at which the body is within: it is in at it and beyond the step before.
+#[track_caller]
+fn assert_first_within(elements: &Elements, distance: f64, found: Time) {
+    assert!(is_within(elements, distance, found), "out at {found:?}");
+    assert!(
+        !is_within(elements, distance, on_the_grid(found.units - 1)),
+        "in before {found:?}"
+    );
+}
+
+#[test]
+fn an_ellipse_falls_to_a_distance_as_long_before_its_nearest_point_as_it_leaves_it_after() {
+    // The hand-worked ellipse: 1,200 voxels out 242.5 seconds after the nearest point, and so again 242.5 seconds before the next, at 1,000 seconds.
+    for period in [1000.0, -1000.0] {
+        let elements = orbit(1000.0, 0.5, 0.0, period, 0.0, [0.0, 0.0, 1.0]);
+        let out = elements
+            .leaves_at(&wide(1200.0, at(128)), tick(0), at(128))
+            .unwrap()
+            .unwrap();
+        let found = falls(&elements, 1200.0, out_of(&out)).expect("it comes back");
+        assert!(
+            (seconds_of(found) - (1000.0 - seconds_of(out))).abs() < 1e-6,
+            "{} against {}",
+            seconds_of(found),
+            1000.0 - seconds_of(out)
+        );
+        assert_first_within(&elements, 1200.0, found);
+    }
+}
+
+/// A few instants after one, so that the body is out for certain.
+fn out_of(instant: &Time) -> Time {
+    on_the_grid(instant.units + 1_000)
+}
+
+#[test]
+fn a_body_that_is_in_already_is_in_at_the_time_asked_and_one_that_never_comes_in_is_not() {
+    let elements = orbit(1000.0, 0.5, 0.0, 1000.0, 0.0, [0.0, 0.0, 1.0]);
+    let asked = tick(7);
+    // At the nearest point, 500 out; the whole ellipse is within 1,500.
+    for distance in [501.0, 1200.0, 1500.0, 9000.0] {
+        assert_eq!(
+            falls(&elements, distance, asked),
+            Some(on_the_grid(grid_units_after(asked))),
+            "{distance}"
+        );
+    }
+    // Touching the nearest point is not coming in.
+    for distance in [500.0, 499.0, 1.0] {
+        assert_eq!(falls(&elements, distance, asked), None, "{distance}");
+    }
+}
+
+#[test]
+fn a_hyperbola_falls_in_on_its_way_to_the_nearest_point_and_never_after_it_has_gone_out() {
+    // |a| = 1000, e = 2: nearest 1,000, the nearest point at 1 s (a phase of -1 radian at a radian a second), 5,000 out 3.894 s either side of it.
+    for period in [std::f64::consts::TAU, -std::f64::consts::TAU] {
+        let phase = if period > 0.0 { -10.0 } else { 10.0 };
+        let elements = orbit(1000.0, -1.0, 0.0, period, phase, [0.0, 0.0, 1.0]);
+        let anomaly = libm::acosh(3.0);
+        let mean = 2.0 * libm::sinh(anomaly) - anomaly;
+        let found = falls(&elements, 5000.0, tick(0)).expect("it is on its way in");
+        assert!(
+            (seconds_of(found) - (10.0 - mean)).abs() < 1e-6,
+            "{period}: {} against {}",
+            seconds_of(found),
+            10.0 - mean
+        );
+        assert_first_within(&elements, 5000.0, found);
+        assert_eq!(falls(&elements, 1000.0, tick(0)), None, "nearest");
+        // Twenty seconds on it has passed and gone out again.
+        assert_eq!(falls(&elements, 5000.0, tick(20 * 20)), None, "{period}");
+        // At the nearest point it is in.
+        assert_eq!(
+            falls(&elements, 5000.0, tick(200)),
+            Some(on_the_grid(grid_units_after(tick(200))))
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Over orbits of every shape: an instant given is one at which the body is in, the step before it is not unless the body was in when asked.
+    #[test]
+    fn the_instant_of_a_fall_is_the_first_at_which_the_body_is_within(
+        radius in 10.0..1.0e9_f64,
+        ratio in prop_oneof![0.001..1.0_f64, -3.0..-0.001_f64],
+        period in prop_oneof![10.0..1.0e5_f64, -1.0e5..-10.0_f64],
+        phase in -3.0..3.0_f64,
+        part in 0.01..0.99_f64,
+        asked in -100_000..100_000_i128,
+    ) {
+        let elements = orbit(radius, ratio, 0.4, period, phase, [0.0, 0.0, 1.0]);
+        let nearest = radius * ratio.abs();
+        let farthest = if ratio > 0.0 { radius * (2.0 - ratio) } else { nearest * 20.0 };
+        let distance = nearest + (farthest - nearest) * part;
+        if let Some(found) = falls(&elements, distance, tick(asked)) {
+            prop_assert!(found.units >= grid_units_after(tick(asked)));
+            prop_assert!(is_within(&elements, distance, found));
+            if found.units > grid_units_after(tick(asked)) {
+                prop_assert!(!is_within(&elements, distance, on_the_grid(found.units - 1)));
+            }
+        } else {
+            prop_assert!(!is_within(&elements, distance, tick(asked)));
+        }
+    }
+}

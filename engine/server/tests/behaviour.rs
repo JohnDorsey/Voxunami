@@ -4827,6 +4827,7 @@ mod rails {
                     generator,
                     extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                     mass: 1.0e20,
+                    atmosphere_radius: 0.0,
                 },
             )
             .unwrap();
@@ -5015,6 +5016,7 @@ mod rails {
                         generator,
                         extent: BrickBox::around(BrickCoordinate::ORIGIN, 1),
                         mass: 1.0e18,
+                        atmosphere_radius: 0.0,
                     },
                 )
                 .unwrap();
@@ -5118,6 +5120,119 @@ mod rails {
             .map(|(tick, _)| *tick)
             .collect();
         assert_eq!(ticks_told, vec![6, 8]);
+    }
+
+    #[test]
+    fn the_rate_of_time_is_told_when_it_changes_and_the_date_that_follows_it_is_not_told() {
+        let (mut harness, mut client) =
+            ship_harness(ServerConfig::new(game_id()), |tick, world| {
+                match tick.get() {
+                    5 => world.set_time_rate(10),
+                    9 => world.set_time_rate(1),
+                    12 => world.set_time_rate(0),
+                    _ => {}
+                }
+            });
+        let mut rates = Vec::new();
+        for tick in 3..=15u64 {
+            harness.server.step();
+            let messages = client.received();
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| matches!(message, ServerMessage::SkyDateSet { .. })),
+                "tick {tick}: the date goes by the rate, and is not told"
+            );
+            for message in &messages {
+                if let ServerMessage::TimeRateSet { rate } = message {
+                    // The first message of the tick.
+                    assert!(matches!(messages[0], ServerMessage::TimeRateSet { .. }));
+                    rates.push((tick, *rate));
+                }
+            }
+        }
+        // A rate set in a tick takes hold at the start of the next.
+        assert_eq!(rates, vec![(6, 10), (10, 1), (13, 0)]);
+        // And the world's sky date is where the rates took it: 3 ticks at 1 (to tick 5), 4 at 10, 3 at 1, then nothing.
+        assert_eq!(harness.server.time_rate_in_force(), 0);
+    }
+
+    #[test]
+    fn everyone_is_told_when_a_free_ship_holds_a_time_warp_back_and_when_it_lets_go() {
+        let (mut harness, mut client) =
+            ship_harness(ServerConfig::new(game_id()), |tick, world| {
+                match tick.get() {
+                    3 => {
+                        make_planet(world, a_planets_rail(2.0e6));
+                        // A free ship that nothing carries: the second grid of the world.
+                        world.create_grid(LevelIndex::MAIN, ship_pose(40)).unwrap();
+                        world.set_time_rate(1_000);
+                    }
+                    10 => world.set_grid_held(a_ship_id(1), true).unwrap(),
+                    14 => world.set_time_rate(1),
+                    _ => {}
+                }
+            });
+        let mut said = Vec::new();
+        for tick in 3..=18u64 {
+            harness.server.step();
+            for message in client.received() {
+                if let ServerMessage::Chat {
+                    speaker: None,
+                    text,
+                } = message
+                {
+                    said.push((tick, text));
+                }
+            }
+        }
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0].0, 4);
+        assert!(
+            said[0].1.contains("held at the pace of play")
+                && said[0].1.contains("is free in space"),
+            "{said:?}"
+        );
+        assert_eq!(said[1].0, 11);
+        assert_eq!(said[1].1, "the time warp goes at 1000 again");
+        assert_eq!(harness.server.time_rate_in_force(), 1);
+    }
+
+    #[test]
+    fn a_client_that_joins_during_a_time_warp_is_told_the_rate_right_after_the_welcome() {
+        let game = Game::new(&ALL_PLUGINS);
+        let logic = ScriptedLogic::new().on_tick(|tick, world| {
+            if tick.get() == 2 {
+                world.set_time_rate(1_000);
+            }
+        });
+        let mut harness =
+            Harness::with_logic(&game, game.new_world(), ServerConfig::new(game_id()), logic);
+        for _ in 0..5 {
+            harness.server.step();
+        }
+        let mut client = harness.connect();
+        client.hello();
+        harness.server.step();
+        client.prove();
+        harness.server.step();
+        let messages = client.received();
+        let welcome = messages
+            .iter()
+            .position(|message| matches!(message, ServerMessage::Welcome(_)))
+            .expect("welcomed");
+        assert_eq!(
+            messages[welcome + 1],
+            ServerMessage::TimeRateSet { rate: 1_000 }
+        );
+        // Nothing more of it, and the date it is welcomed with is the date of the end of the last tick.
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| matches!(message, ServerMessage::TimeRateSet { .. }))
+                .count(),
+            1
+        );
     }
 
     #[test]

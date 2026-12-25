@@ -12,6 +12,8 @@
 //!   verbatim.
 //! - Terrain the generator can reproduce is not stored; only bricks that differ from it are.
 
+mod approach;
+mod calendar;
 pub mod container;
 pub mod engine_sections;
 mod exact_offset;
@@ -32,6 +34,7 @@ pub mod test_support;
 mod translation;
 mod world;
 
+pub use calendar::{CalendarTime, SkyCalendar};
 pub use container::{ContainerError, Section};
 pub use engine_sections::GeneratorRecipe;
 pub use grid_frame::GridFrame;
@@ -56,5 +59,5 @@ pub use voxel_space::LevelIndex;
 pub use world::{
     BrickSource, FarFileMaker, LevelData, LevelError, LoadContext, LoadError, LoadReport,
     ParsedWorld, RecipeError, SaveError, SavedShip, ShipLoadError, ShipParkError, WorldData,
-    WorldSave, WorldTimes,
+    WorldSave, WorldTimes, describe_date, describe_sky_date,
 };

@@ -73,7 +73,8 @@ const PINNED_NAMES: &[&str] = &[
 /// Squishy blocks (2026-12-10): the engine declares the four `engine:squish_*` properties, so the package is 596 bytes longer, 2,094 to 2,690, and so is the stream of `golden_session.rs`; the saved world's hash and what the table says of the blocks did not move. Control: with the declarations alone taken out, every pin of the three games was the old one again.
 // 2026-12-11: the package moved from 7_606_336_788_428_604_168 by the description of `engine:squish_depth` (at most 900, was 500), which every game's package carries. Control, run: with the old text and depth put back, the old pins passed.
 // 2026-12-11 (squishy blocks, phase 5): the declarations of `engine:squish_slow_return`, `squish_firming` and `squish_crumple` make the package 440 bytes longer in every game and move the stream's hash; the saved world's hash did not move. Control, run: with the three taken out, the old pins passed.
-const PINNED_PACKAGE: (usize, u64) = (3130, 8_015_154_606_117_688_487);
+// Bodies seen from far off (2026-12-22): one byte more, the count of the bodies' looks (none). **Control, run:** with the list taken out of the bytes, the old pins passed.
+const PINNED_PACKAGE: (usize, u64) = (3131, 9_026_520_914_730_424_261);
 
 /// Moved on 2026-11-09 by the new word `joint none` in every line (the dev ball joint, `decisions/joints-and-cars.md`, step 2): the behaviour digests are of text that has the word, and
 /// the control is that the old text, with the word taken out, has the old digest for every block (5 of 5) and the palette line is as it was.

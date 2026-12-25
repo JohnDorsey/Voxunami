@@ -1,0 +1,16 @@
+[package]
+name = "time_command"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The command /time: the date of the sky and the rate of time."
+
+[dependencies]
+namespaced_id.workspace = true
+plugin_host.workspace = true
+server.workspace = true
+world_storage.workspace = true
+
+[lints]
+workspace = true

@@ -19,7 +19,7 @@ use plugin_host::{
     FormId, HoleAnswer, HoleRequest, Prompt, PromptClosed, UiAction, UiClose, UiResponse, UiShow,
 };
 use protocol::{ClientId, Message, PlayerKey, ShownMaterial};
-use renderer::{Camera, SunOccluder};
+use renderer::{Camera, DistantBody, SunOccluder};
 use transport::Connection;
 use voxel_grid::Grid;
 use voxel_space::{
@@ -42,11 +42,12 @@ use crate::client_plugin::{
 };
 use crate::coarse_overrides::CoarseOverrides;
 use crate::definition::{CoarseDetail, GameContent, GameDefinition, MaterialTraits};
+use crate::distant;
 use crate::host::{COARSE_WATCH_MARGIN_BRICKS, WATCH_MARGIN_BRICKS};
 use crate::orthographic_cut::{MapPicture, orthographic_cut};
 use crate::pack_check::{PackCheck, differences};
 use crate::package_data::{PackageData, PackageError, check_materials};
-use crate::sun::{SunView, position_of_voxels, sun_view};
+use crate::sun::{SunView, in_a_sunset, position_of_voxels, sun_view, sun_view_from};
 use protocol::PackListing;
 
 mod view_modes;
@@ -79,6 +80,32 @@ pub enum Mode {
 
 /// How many bricks of ships are meshed in one update of the view: a ship is meshed on the thread that asks, so this bounds the time.
 const SHIP_BRICKS_PER_UPDATE: usize = 16;
+
+/// How many times farther than anything of a planet is drawn the viewer must be from its ground before the planet is let go of: more than once, so that a viewer who stays
+/// about that far off does not have it made and dropped again and again.
+const PLANET_LET_GO_BEYOND: f64 = 1.25;
+
+/// How far a place in a planet's own coordinates is from the box of bricks the planet's ground may be in, in voxels (0 inside it).
+fn voxels_from(extent: BrickBox, place: WorldPosition) -> f64 {
+    let edge = voxel_space::BRICK_EDGE_LENGTH as f64;
+    let (brick, offset) = (place.brick(), place.offset());
+    let (at, low, high) = (
+        [brick.x(), brick.y(), brick.z()],
+        [extent.min().x(), extent.min().y(), extent.min().z()],
+        [extent.max().x(), extent.max().y(), extent.max().z()],
+    );
+    let squared: f64 = [0, 1, 2]
+        .map(|axis| {
+            let voxel = at[axis] as f64 * edge + offset[axis];
+            let outside = (low[axis] as f64 * edge - voxel)
+                .max(voxel - (high[axis] as f64 + 1.0) * edge)
+                .max(0.0);
+            outside * outside
+        })
+        .iter()
+        .sum();
+    libm::sqrt(squared)
+}
 
 /// How the terrain around the camera is drawn.
 #[derive(Debug)]
@@ -200,6 +227,10 @@ pub struct Session<C: Connection, G: GameDefinition> {
     /// The bricks around the camera of each planet (a ship with terrain), which the client generates, and the nodes beyond them if the game asks for that; the
     /// stored bricks of such a ship are not meshed by `grid_mesher`.
     planets: BTreeMap<GridId, ShipTerrainMesher>,
+    /// What the planets that were let go of since the renderer last asked said of the sun's occluders: that they are gone.
+    let_go_occupancy: Vec<(GridId, BrickCoordinate, OccupancyChange)>,
+    /// Where each ship and planet is drawn, by what carries it on between the ticks ([`Session::set_drawn_grid_pose`]).
+    drawn_grid_poses: BTreeMap<GridId, GridPose>,
     /// How far, and how fine, the terrain of a planet is drawn beyond its bricks, if the game says.
     grid_detail: Option<CoarseDetail>,
     /// How many bytes of pictures of nodes that have left the screen each view of terrain keeps, hidden, to show again without making them again (0: none).
@@ -401,6 +432,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             viewport_width: None,
             grid_mesher,
             planets: BTreeMap::new(),
+            let_go_occupancy: Vec::new(),
+            drawn_grid_poses: BTreeMap::new(),
             grid_detail: None,
             held_picture_budget: 0,
             warm_places: BTreeMap::new(),
@@ -562,6 +595,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .into_iter()
             .map(|(coordinate, change)| (root, coordinate, change))
             .collect();
+        changes.append(&mut self.let_go_occupancy);
         for (&id, planet) in &mut self.planets {
             changes.extend(
                 planet
@@ -1406,7 +1440,16 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .filter_map(|entity| {
                 let appearance = self.client_host.appearance_of(entity)?;
                 // (Aboard a ship an entity is where the ship puts it; a box or a ball stays upright in the world, and a cylinder, which has a length, is turned as its ship and it are.)
-                let (_, position, orientation) = self.client.world().entity_in_the_world(entity)?;
+                let (position, orientation) = match self.drawn_grid_poses.get(&entity.pose.grid) {
+                    Some(pose) => {
+                        pose.place_in_world(entity.pose.position, entity.pose.orientation)?
+                    }
+                    None => {
+                        let (_, position, orientation) =
+                            self.client.world().entity_in_the_world(entity)?;
+                        (position, orientation)
+                    }
+                };
                 Some(renderer::EntityBox {
                     position: position.translated(appearance.centre_offset),
                     size: appearance.size,
@@ -1640,6 +1683,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             self.sent_poses.remove(&id);
             self.sent_ground.remove(&id);
             self.sent_far.remove(&id);
+            self.drawn_grid_poses.remove(&id);
             // (A ship that changed tier had its bricks forgotten as the events came in, and those that came after are the new ones.)
             if ships.get(id).is_none() {
                 self.grid_mesher.forget_grid(id);
@@ -1677,9 +1721,40 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             if ship.terrain.is_none() && (ship.far.is_none() || detail.is_none()) {
                 continue;
             }
-            let Some(local) = ship.pose.world_to_local(drawn.position) else {
+            // (Where the ship is drawn and not where it was last told to be: the camera it is compared with is carried on between the ticks too.)
+            let pose = self.drawn_grid_poses.get(&id).copied().unwrap_or(ship.pose);
+            let Some(local) = pose.world_to_local(drawn.position) else {
                 continue;
             };
+            // A planet too far off for anything of it to be drawn has no mesher: the work of one is the same however far it is.
+            if let Some(terrain) = ship.terrain {
+                let nearest = warm
+                    .get(&id)
+                    .into_iter()
+                    .chain([&local])
+                    .map(|&place| voxels_from(terrain.extent, place))
+                    .fold(f64::INFINITY, f64::min);
+                let drawn_to = detail
+                    .map_or(0.0, |(detail, _)| detail.maximum_distance)
+                    .max(
+                        (self.view_radius_bricks + 1) as f64
+                            * voxel_space::BRICK_EDGE_LENGTH as f64,
+                    );
+                let held = self.planets.contains_key(&id);
+                let out_of_reach = drawn_to * if held { PLANET_LET_GO_BEYOND } else { 1.0 };
+                if nearest > out_of_reach {
+                    if let Some(mut planet) = self.planets.remove(&id) {
+                        updates.extend(planet.reset());
+                        self.let_go_occupancy.extend(
+                            planet
+                                .take_occupancy_updates()
+                                .into_iter()
+                                .map(|(coordinate, change)| (id, coordinate, change)),
+                        );
+                    }
+                    continue;
+                }
+            }
             // (No brick of a far ship is ever drawn: the ball of bricks round the viewer has no radius. And it is meshed from nodes the server made, a few at a time: one
             // thread, not a pool for each of up to sixteen ships.)
             let view_settings = if ship.far.is_some() {
@@ -1805,6 +1880,17 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             }
             std::thread::sleep(Duration::from_micros(200));
         }
+    }
+
+    /// Says where a ship (or a planet) is drawn, which while a window carries it on between the ticks ([`crate::following`]) is not where the server last said it was. What is
+    /// compared with the camera, which is carried on too, goes by it: what the crosshair meets, where the bricks and nodes of a planet are made from, what the map goes round.
+    pub fn set_drawn_grid_pose(&mut self, grid: GridId, pose: GridPose) {
+        self.drawn_grid_poses.insert(grid, pose);
+    }
+
+    /// Where a ship is drawn: where it was said to be (`told`), if nothing carries it on.
+    fn drawn_grid_pose(&self, grid: GridId, told: GridPose) -> GridPose {
+        self.drawn_grid_poses.get(&grid).copied().unwrap_or(told)
     }
 
     /// Tells the server where the player is, if that changed since the last time.
@@ -1951,17 +2037,27 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .grids()
             .iter()
             .filter(|(_, grid)| grid.level == level)
-            .filter_map(|(_, grid)| {
+            .filter_map(|(id, grid)| {
                 let terrain = grid.terrain?;
-                let generator = world
+                let entry = world
                     .world()
                     .main()
                     .terrain
                     .generators()
-                    .entry(terrain.generator)
-                    .and_then(|entry| entry.content().cloned())?;
-                let core = generator.solid_core()?;
-                let centre = grid.pose.local_to_world(position_of_voxels(core.centre))?;
+                    .entry(terrain.generator)?;
+                // (A star is not in the way of its own light.)
+                if self
+                    .package
+                    .body_looks
+                    .get(entry.identifier())
+                    .is_some_and(|look| look.shines)
+                {
+                    return None;
+                }
+                let core = entry.content()?.solid_core()?;
+                let centre = self
+                    .drawn_grid_pose(id, grid.pose)
+                    .local_to_world(position_of_voxels(core.centre))?;
                 Some(SunOccluder::Ball {
                     centre,
                     radius: core.radius as f32,
@@ -1970,20 +2066,97 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             .collect()
     }
 
-    /// What the sun does to the next picture, if the game has a sun in this level: its direction by the world's clock (or the time the player pinned with `.time`), the
-    /// colour of the sky for where the camera is, and what is in the sun's way.
+    /// The bodies of the level watched, as they are drawn now: the ships with terrain whose generator is that of a body the server told of.
+    fn bodies_of_the_level(&self) -> Vec<distant::Body> {
+        let level = self.level();
+        let world = self.client.world();
+        let generators = world.world().main().terrain.generators();
+        world
+            .grids()
+            .iter()
+            .filter(|(_, grid)| grid.level == level)
+            .filter_map(|(id, grid)| {
+                let terrain = grid.terrain?;
+                let entry = generators.entry(terrain.generator)?;
+                let look = *self.package.body_looks.get(entry.identifier())?;
+                let core = entry.content()?.solid_core()?;
+                let pose = self.drawn_grid_pose(id, grid.pose);
+                let centre = pose.local_to_world(position_of_voxels(core.centre))?;
+                // Where a point one radius along its +y is, from its middle: the way its axis points.
+                let [x, y, z] = core.centre;
+                let along = pose
+                    .local_to_world(position_of_voxels([x, y + core.radius, z]))?
+                    .relative_to(centre)
+                    .map(|part| part / core.radius);
+                Some(distant::Body {
+                    centre,
+                    axis: along,
+                    radius: core.radius,
+                    look,
+                    ground_is_drawn: self
+                        .planets
+                        .get(&id)
+                        .is_some_and(ShipTerrainMesher::has_shown_the_planet),
+                })
+            })
+            .collect()
+    }
+
+    /// The bodies to paint on the sky of the next picture, farthest first: those of the level whose ground is not drawn. None in a view without perspective, where every
+    /// pixel looks the same way.
+    pub fn distant_bodies(&self) -> Vec<DistantBody> {
+        let camera = self.drawn_camera();
+        if camera.is_orthographic() {
+            return Vec::new();
+        }
+        let view = self.sun_view();
+        let sun = view.as_ref().map_or([0.0, 1.0, 0.0], |view| view.direction);
+        let mut painted = distant::to_paint(camera.position, &self.bodies_of_the_level(), sun);
+        let sunset = view.map_or(0.0, |view| view.sunset);
+        for body in painted.iter_mut().filter(|body| body.shines) {
+            body.color = in_a_sunset(body.color, sunset);
+        }
+        painted
+    }
+
+    /// What the sun does to the next picture, if the game has a sun in this level: the colour of the sky for where the camera is, what is in the sun's way, and its
+    /// direction. In a level with a star among its bodies the light comes from the star; else from where the world's clock has the level's sun. Either way the player may
+    /// have pinned the time with `.time`.
     pub fn sun_view(&self) -> Option<SunView> {
         let (sun, by_the_clock) = self.sun_by_the_clock()?;
-        let hours = self
+        let pinned = self
             .settings
             .pinned_time
-            .map_or(by_the_clock, |minutes| f64::from(minutes) / 60.0);
-        Some(sun_view(
+            .map(|minutes| f64::from(minutes) / 60.0);
+        let camera = self.drawn_camera().position;
+        let bodies = self.bodies_of_the_level();
+        let Some(light) = distant::starlight(camera, &bodies, pinned) else {
+            let hours = pinned.unwrap_or(by_the_clock);
+            return Some(sun_view(&sun, hours, camera, self.planet_cores()));
+        };
+        let mut view = sun_view_from(
             &sun,
-            hours,
-            self.drawn_camera().position,
+            // (In space there is no time of day, and nothing is worked out from the number.)
+            light.hours.unwrap_or(12.0),
+            light.direction.map(|part| part as f32),
+            // (The stars stand still in the level: it is the planet that turns under them.)
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            camera,
             self.planet_cores(),
-        ))
+        );
+        // (The star is painted in the sky as a body: no second disc is drawn where the light comes from.)
+        view.heavens.sun_color = [0.0; 3];
+        Some(view)
+    }
+
+    /// The time of day for `.time` to tell, from 0 up to 24: that of the world's clock, or in a level with a star, that of the place the camera is at (none in space).
+    fn time_of_day(&self) -> Option<f64> {
+        let (_, by_the_clock) = self.sun_by_the_clock()?;
+        let camera = self.drawn_camera().position;
+        match distant::starlight(camera, &self.bodies_of_the_level(), None) {
+            Some(light) => light.hours,
+            None => Some(by_the_clock),
+        }
     }
 
     /// How many payloads of messages the client plugins handle did not decode, and were ignored.
@@ -2002,8 +2175,8 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         let tick = self.client.world().tick();
         let own_client = self.client.world().server_info().client;
         self.settings.time_of_day = self
-            .sun_by_the_clock()
-            .map(|(_, hours)| (hours * 60.0) as u16 % (24 * 60));
+            .time_of_day()
+            .map(|hours| (hours * 60.0) as u16 % (24 * 60));
         let drawn = self.drawn_camera();
         let mut context = ClientContext::new(SessionView {
             camera: &drawn,
@@ -2294,6 +2467,25 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
     /// The HUD lines of the client plugins, joined; the old place for them was the window title.
     pub fn hud_text(&mut self) -> String {
         self.with_client_context(|host, context| host.hud(context))
+    }
+
+    /// The line that says the sky is not going at the pace of play, while it is not: the rate and the date. It is on the screen so that no one is left to wonder why the
+    /// planets go round (`docs/specs/time-warp-spec.md`).
+    pub fn time_line(&self) -> Option<String> {
+        let world = self.client.world();
+        let rate = world.sky_rate();
+        if rate == 1 {
+            return None;
+        }
+        let date = world_storage::describe_date(
+            world.sky_date(),
+            world.server_info().ticks_per_second,
+            world.sky_calendar(),
+        );
+        Some(match rate {
+            0 => format!("the sky stands | {date}"),
+            _ => format!("time x{rate} | {date}"),
+        })
     }
 
     /// Leaves the server politely.
@@ -2598,6 +2790,7 @@ mod package_tests {
             ticks_per_second: 20,
             tick: Tick::new(0),
             sky_date: 0,
+            sky_calendar: None,
             world_description: description,
             package: package.encode(),
         })

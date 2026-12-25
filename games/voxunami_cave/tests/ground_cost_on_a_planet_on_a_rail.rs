@@ -25,7 +25,9 @@
 mod common;
 
 use common::chains::chain_over;
-use common::moving_planet::{WANDERER, orbit_with_period, reporting_scene_with, wanderer_pack};
+use common::moving_planet::{
+    WANDERER, in_air, orbit_with_period, reporting_scene_with, wanderer_pack,
+};
 use common::{Scene, minus, raft_over, ship_over, ship_voxels, top_of_the_ground};
 use grid_bodies::BodiesReport;
 use voxel_space::GridId;
@@ -60,8 +62,12 @@ struct Outcome {
 
 /// A scene with the wanderer going round the home planet once in `period` seconds, a tick on.
 fn the_wanderer_going_round_in(period: f64) -> Wanderer {
-    let (mut scene, report) =
-        reporting_scene_with(&wanderer_pack(&orbit_with_period(period), 340, 8.0));
+    // (In air: what hangs over the ground is the physics' to move, and goes on no rail.)
+    let (mut scene, report) = reporting_scene_with(&wanderer_pack(
+        &in_air(&orbit_with_period(period)),
+        340,
+        8.0,
+    ));
     scene.ticks(1);
     let surface = top_of_the_ground(&mut scene, WANDERER, 3, 3, 9_900..10_100) as f64;
     Wanderer {

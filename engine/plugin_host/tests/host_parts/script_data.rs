@@ -66,6 +66,7 @@ pub(super) fn plugin_with_things() -> Box<dyn Plugin> {
                                 // (a planet carries out to one and a half times the farthest brick its terrain makes)
                                 extent: BrickBox::around(brick, 4),
                                 mass: 9000.0,
+                                atmosphere_radius: 0.0,
                             },
                         )
                         .unwrap();
@@ -81,6 +82,7 @@ pub(super) fn plugin_with_things() -> Box<dyn Plugin> {
                         axis: [0.0, 1.0, 0.0],
                         period: 1.0e12,
                         angle: std::f64::consts::FRAC_PI_2,
+                        precession: None,
                     }),
                     orbit: None,
                 };

@@ -67,6 +67,10 @@ pub const POSES_VERSION: u32 = 4;
 /// the plain sections, [`SUPPORTED_VERSION`], then).
 pub const TERRAIN_VERSION: u32 = 3;
 
+/// The version of `engine:grid_terrain` for a planet that has air: [`TERRAIN_VERSION`] with the radius the air reaches to after the mass, an `f64`. A planet with none is
+/// written at [`TERRAIN_VERSION`], as before there was air.
+pub const TERRAIN_WITH_AIR_VERSION: u32 = 4;
+
 /// The version of a ship file's `engine:rail` that this program writes and reads: 3, in which the elements of an orbit (the normal's three numbers, the radius, the period, the
 /// phase, the ratio and the periapsis) are wide numbers of any width from 128 bits, each in the one saved form of `wide_float` (2 had them `f64`s, and 1 had circles only; neither
 /// is read: there is no upgrade, so when the first release makes this the first version the numbering can start again).
@@ -115,6 +119,9 @@ pub fn clock_id() -> NamespacedId {
 }
 pub fn universe_time_id() -> NamespacedId {
     engine_id("universe_time")
+}
+pub fn sky_calendar_id() -> NamespacedId {
+    engine_id("sky_calendar")
 }
 pub fn generator_recipes_id() -> NamespacedId {
     engine_id("generator_recipes")
@@ -213,21 +220,52 @@ pub fn decode_clock(payload: &[u8]) -> Result<u64, DecodeError> {
     Ok(ticks)
 }
 
-/// The payload of `engine:universe_time`: how many ticks the elapsed time is ahead of play time, and the sky date ahead of the elapsed time.
-pub fn encode_universe_time(elapsed_ahead: i64, sky_ahead: i64) -> Vec<u8> {
+/// The payload of `engine:sky_calendar`: the first and the last second from time 0 that the sky's computed series are good for.
+pub fn encode_sky_calendar(first: i64, last: i64) -> Vec<u8> {
     let mut writer = ByteWriter::new();
-    writer.write_signed_varint(elapsed_ahead);
-    writer.write_signed_varint(sky_ahead);
+    writer.write_signed_varint(first);
+    writer.write_signed_varint(last);
     writer.into_bytes()
 }
 
-/// `(elapsed_ahead, sky_ahead)`: see [`encode_universe_time`].
-pub fn decode_universe_time(payload: &[u8]) -> Result<(i64, i64), DecodeError> {
+/// `(first, last)`: see [`encode_sky_calendar`].
+pub fn decode_sky_calendar(payload: &[u8]) -> Result<(i64, i64), DecodeError> {
+    let mut reader = ByteReader::new(payload);
+    let first = reader.read_signed_varint()?;
+    let last = reader.read_signed_varint()?;
+    reader.finish()?;
+    Ok((first, last))
+}
+
+/// The payload of `engine:universe_time`: how many ticks the elapsed time is ahead of play time, the sky date ahead of the elapsed time, and, only if the sky has ever
+/// been set back, the elapsed time it was last set back at.
+pub fn encode_universe_time(elapsed_ahead: i64, sky_ahead: i64, sky_set_back_at: u64) -> Vec<u8> {
+    let mut writer = ByteWriter::new();
+    writer.write_signed_varint(elapsed_ahead);
+    writer.write_signed_varint(sky_ahead);
+    if sky_set_back_at != 0 {
+        writer.write_varint(sky_set_back_at);
+    }
+    writer.into_bytes()
+}
+
+/// `(elapsed_ahead, sky_ahead, sky_set_back_at)`: see [`encode_universe_time`].
+pub fn decode_universe_time(payload: &[u8]) -> Result<(i64, i64, u64), DecodeError> {
     let mut reader = ByteReader::new(payload);
     let elapsed_ahead = reader.read_signed_varint()?;
     let sky_ahead = reader.read_signed_varint()?;
+    let mut sky_set_back_at = 0;
+    if !reader.remaining().is_empty() {
+        sky_set_back_at = reader.read_varint()?;
+        // (Nothing is not written, so a nought here is not what a world writes.)
+        if sky_set_back_at == 0 {
+            return Err(DecodeError::Invalid(
+                "a sky that was never set back says nothing of when",
+            ));
+        }
+    }
     reader.finish()?;
-    Ok((elapsed_ahead, sky_ahead))
+    Ok((elapsed_ahead, sky_ahead, sky_set_back_at))
 }
 
 /// Whether a world's entities are worth a section: it has some, or has had some (the counter says so).

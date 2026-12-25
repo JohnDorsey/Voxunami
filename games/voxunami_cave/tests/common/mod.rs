@@ -1280,3 +1280,24 @@ pub fn faces_drawn_with_the_picture_of(
         })
         .count()
 }
+
+/// Where JPL Horizons has the bodies of the solar system at thirteen dates from 3000 BC to 3000 AD (`data/horizons.txt`): the body, the Julian day and where it is in km on the ecliptic of J2000 (a planet from the Sun, the Moon from the Earth), in the level's axes.
+pub fn horizons_places() -> Vec<(String, f64, [f64; 3])> {
+    include_str!("../data/horizons.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let name = words.next().expect("a body").to_owned();
+            let mut number = || -> f64 {
+                words
+                    .next()
+                    .and_then(|word| word.parse().ok())
+                    .expect("a number")
+            };
+            let day = number();
+            let (x, y, z) = (number(), number(), number());
+            (name, day, [x, z, -y])
+        })
+        .collect()
+}

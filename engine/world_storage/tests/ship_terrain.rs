@@ -426,3 +426,51 @@ fn the_world_file_says_which_of_its_ships_are_planets_whether_they_were_in_memor
     let again = other.save_with_ships(&mut loaded);
     assert_eq!(listed(&again.world), [(planet, true), (ship, false)]);
 }
+
+/// A planet with air is written at a version of its own with the radius after the mass, and comes back with it; one with none is written as it was before there was air
+/// (the pinned bytes above).
+#[test]
+fn a_planet_with_air_keeps_how_far_its_air_reaches() {
+    let game = Game::new(&ALL_PLUGINS);
+    let world = game.new_world();
+    let mut planet = game.sample_planet(&world, 0);
+    let mut terrain = planet.terrain.unwrap();
+    terrain.atmosphere_radius = 1_234.5;
+    planet.terrain = Some(terrain);
+    let format = game.ship_format(&world);
+    let bytes = format.encode(&planet, &main_level_id()).unwrap();
+    assert_eq!(format.decode(&bytes).unwrap().terrain, planet.terrain);
+    let version = read_container(&bytes)
+        .unwrap()
+        .iter()
+        .find(|section| section.identifier == terrain_id())
+        .unwrap()
+        .version;
+    assert_eq!(version, WITH_AIR);
+}
+
+const WITH_AIR: u32 = world_storage::engine_sections::TERRAIN_WITH_AIR_VERSION;
+
+#[test]
+fn air_that_reaches_no_distance_is_found_not_believed() {
+    let game = Game::new(&ALL_PLUGINS);
+    let world = game.new_world();
+    let read = |version, radius: Option<f64>| {
+        let mut payload = terrain_payload([[-20; 3], [20; 3]], 6.07e20, false);
+        if let Some(radius) = radius {
+            payload.extend(radius.to_bits().to_le_bytes());
+        }
+        let bytes = file_with_terrain_section(&game, &world, version, payload);
+        ParsedShip::parse(&bytes).map(|parsed| parsed.world_seed())
+    };
+    for radius in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let error = read(WITH_AIR, Some(radius)).expect_err("no air");
+        assert!(
+            matches!(error, ShipFileError::Section { .. }),
+            "{radius}: {error}"
+        );
+    }
+    // A version with air that has no radius, and the version with none that has one.
+    assert!(read(WITH_AIR, None).is_err());
+    assert!(read(CURRENT, Some(100.0)).is_err());
+}

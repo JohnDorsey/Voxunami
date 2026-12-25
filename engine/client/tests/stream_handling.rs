@@ -37,6 +37,7 @@ fn welcome(game: &Game, tick: u64) -> ServerMessage {
         ticks_per_second: 20,
         tick: Tick::new(tick),
         sky_date: (1_000 + tick).cast_signed(),
+        sky_calendar: None,
         world_description: game
             .new_world()
             .describe(&game.registries())
@@ -150,6 +151,37 @@ fn the_client_knows_the_clock_of_the_world_from_the_welcome_and_counts_it_a_tick
     rig.tick(12);
     assert!(rig.client.poll_tick().is_err());
     assert_eq!(rig.client.world().sky_date(), 1_009);
+}
+
+#[test]
+fn the_client_counts_the_sky_date_by_the_rate_the_server_set_and_takes_a_date_that_is_set() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.client.world().sky_rate(), 1);
+    // A rate takes hold at the end of the tick it is told in.
+    rig.send(ServerMessage::TimeRateSet { rate: 1_000 });
+    rig.tick(5);
+    rig.client.poll_tick().unwrap().unwrap();
+    assert_eq!(rig.client.world().sky_rate(), 1_000);
+    assert_eq!(rig.client.world().sky_date(), 1_004 + 1_000);
+    rig.tick(6);
+    rig.client.poll_tick().unwrap().unwrap();
+    assert_eq!(rig.client.world().sky_date(), 1_004 + 2_000);
+    // A date that is set in a tick is the date of the end of it, and the rate goes on from there.
+    rig.send(ServerMessage::SkyDateSet { sky_date: -50 });
+    rig.tick(7);
+    rig.client.poll_tick().unwrap().unwrap();
+    assert_eq!(rig.client.world().sky_date(), -50);
+    rig.tick(8);
+    rig.client.poll_tick().unwrap().unwrap();
+    assert_eq!(rig.client.world().sky_date(), 950);
+    // Nothing: the sky stands.
+    rig.send(ServerMessage::TimeRateSet { rate: 0 });
+    rig.tick(9);
+    rig.client.poll_tick().unwrap().unwrap();
+    rig.tick(10);
+    rig.client.poll_tick().unwrap().unwrap();
+    assert_eq!(rig.client.world().sky_date(), 950);
+    assert_eq!(rig.client.world().sky_rate(), 0);
 }
 
 #[test]
@@ -975,6 +1007,7 @@ impl Rig {
                     ticks_per_second: 20,
                     tick: Tick::new(4),
                     sky_date: 1_004,
+                    sky_calendar: None,
                     world_description: world.describe(&server_game.registries()).unwrap(),
                     package: Vec::new(),
                 })

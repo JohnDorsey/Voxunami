@@ -225,28 +225,26 @@ fn a_planet_made_after_a_ship_is_not_what_it_goes_round() {
 }
 
 #[test]
-fn an_orbit_that_comes_lower_than_the_ground_and_a_margin_is_refused() {
+fn a_ship_lower_than_the_ground_and_a_margin_is_refused_and_one_above_it_is_not_however_low_its_orbit_comes()
+ {
     let (mut world, _) = space();
     // The ground reaches 3,200 and the margin is 64: a circle at 3,250 is in the ground's margin, one at 3,300 is not.
     let low = ship_in_a_circle(&mut world, 3_250.0);
     match refused(&world, low) {
-        NotCoasting::TooLow { lowest, least } => {
-            assert!((lowest / 3_250.0 - 1.0).abs() < 1e-9, "{lowest}");
-            assert_eq!(least, REACH + 64.0);
+        NotCoasting::InTheAir { distance, top } => {
+            assert!((distance / 3_250.0 - 1.0).abs() < 1e-9, "{distance}");
+            assert_eq!(top, REACH + 64.0);
         }
         other => panic!("{other:?}"),
     }
     let (mut fine, _) = space();
     let clear = ship_in_a_circle(&mut fine, 3_300.0);
     assert!(fine.coasting_rail(clear, time(0)).is_ok());
-    // A thin ellipse from far out whose nearest point is in the ground is refused though the ship is far from it now.
+    // A thin ellipse from far out whose nearest point is in the ground is a rail: the ship is far from there now, and comes off it when it gets there (`air.rs`).
     let (mut falling, _) = space();
     let speed = circular_speed(1.0e22, 20_000.0) * 0.3;
     let ship = ship_at(&mut falling, [20_000.0, 0.0, 0.0], [0.0, 0.0, speed]);
-    assert!(matches!(
-        refused(&falling, ship),
-        NotCoasting::TooLow { .. }
-    ));
+    assert!(falling.coasting_rail(ship, time(0)).is_ok());
 }
 
 #[test]
@@ -873,8 +871,8 @@ fn rails_that_are_not_an_orbit_round_a_planet_are_left_alone_and_so_are_planets(
 #[test]
 fn a_frozen_ship_on_a_rail_goes_on_round_and_one_that_is_not_loses_its_speed() {
     let (mut world, ship) = a_circle_at_the_start_of_the_clock();
-    // (Too slow for an orbit that does not come to the ground: it is not put on a rail.)
-    let drifting = ship_at(&mut world, [0.0, 30_000.0, 0.0], [5.0, 0.0, 0.0]);
+    // (Going straight away from the planet: that is no orbit, so it is not put on a rail.)
+    let drifting = ship_at(&mut world, [0.0, 30_000.0, 0.0], [0.0, 5.0, 0.0]);
     run_ticks(&mut world, 1, 25);
     assert!(rail_of(&world, ship).is_some());
     let speed = world.data().grids().get(ship).unwrap().linear_velocity;

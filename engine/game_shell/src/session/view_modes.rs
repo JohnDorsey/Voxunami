@@ -317,7 +317,7 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
         for (id, ship) in self.client.world().grids().iter() {
             if ship.terrain.is_some()
                 && ship.level == self.level
-                && let Some(local) = ship.pose.world_to_local(position)
+                && let Some(local) = self.drawn_grid_pose(id, ship.pose).world_to_local(position)
             {
                 places.insert(id, local);
             }
@@ -362,12 +362,13 @@ impl<C: Connection, G: GameDefinition> Session<C, G> {
             (max.z() - min.z() + 1) as f64 * edge,
         ];
         let middle = WorldPosition::new(min, [0.0; 3]).translated(size.map(|length| length / 2.0));
-        let Some(centre) = ship.pose.local_to_world(middle) else {
+        let pose = self.drawn_grid_pose(id, ship.pose);
+        let Some(centre) = pose.local_to_world(middle) else {
             return body;
         };
         FocusFrame {
             centre,
-            orientation: ship.pose.orientation,
+            orientation: pose.orientation,
             radius: libm::sqrt(size.iter().map(|length| length * length).sum::<f64>()) / 2.0,
         }
     }

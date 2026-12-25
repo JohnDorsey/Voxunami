@@ -505,6 +505,34 @@ impl Screen {
             };
             rest.truncate(index);
         }
+        // What is said and what is typed go above what a game keeps along the bottom (a hotbar, which may be as wide as the window), and not over it.
+        let along_the_bottom: Vec<Ui> = rest
+            .iter()
+            .zip(&self.sources)
+            .filter(|(ui, source)| {
+                !ui.modal && ui.anchor == Anchor::Bottom && matches!(source, Source::Overlay(_))
+            })
+            .map(|(ui, _)| ui.clone())
+            .collect();
+        let drawn: Vec<ui::Rect> = ui::layout(&along_the_bottom, size, scale, None)
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                ui::Draw::Rect { area, .. } => Some(*area),
+                ui::Draw::Text { .. } => None,
+            })
+            .collect();
+        let top = drawn.iter().map(|area| area.y).min();
+        let bottom = drawn.iter().map(|area| area.y + area.height).max();
+        if let (Some(y), Some(bottom)) = (top, bottom) {
+            let area = ui::Rect {
+                x: 0,
+                y,
+                width: size.0,
+                height: bottom - y,
+            };
+            taken.push((Anchor::BottomLeft, area));
+        }
         let mut laid = ui::layout_beside(&rest, size, scale, focus, &taken);
         laid.buttons.retain(|button| {
             let button = button.area;
@@ -1177,6 +1205,47 @@ mod tests {
         );
         let mut focus = None;
         assert_eq!(screen.key(&mut focus, ScreenKey::Number(1)), None);
+    }
+
+    #[test]
+    fn what_is_said_and_what_is_typed_are_above_a_panel_along_the_bottom_and_not_over_it() {
+        // A hotbar as wide as the window has its chosen block at the left as often as not, which the messages of the bottom left corner covered (2026-12-22).
+        let hotbar = Ui {
+            modal: false,
+            anchor: Anchor::Bottom,
+            root: Panel {
+                title: None,
+                color: Color::BLACK,
+                title_color: Color::WHITE,
+                border: Color::BORDER,
+                direction: Way::Row,
+                children: vec![Node::Space(700)],
+            },
+        };
+        let screen = build(
+            &[],
+            &[],
+            &[hotbar],
+            &text(&[], Some("/x"), Some("you are now somewhere")),
+        );
+        let laid = screen.layout((800, 600), 1, None, &[]);
+        let borders: Vec<ui::Rect> = laid
+            .draws
+            .iter()
+            .filter_map(|draw| match draw {
+                ui::Draw::Rect { area, color } if *color == ui::BORDER_COLOR => Some(*area),
+                _ => None,
+            })
+            .collect();
+        let hotbar = borders
+            .iter()
+            .find(|area| area.width > 700)
+            .expect("the hotbar is laid out");
+        assert_eq!(hotbar.y + hotbar.height, 600 - 8, "on the bottom margin");
+        assert_eq!(borders.len(), 3);
+        for area in borders.iter().filter(|area| *area != hotbar) {
+            assert!(area.y + area.height < hotbar.y, "{area:?} over {hotbar:?}");
+        }
     }
 
     /// The message that shows buttons asking for these, as another player's when `from` names one.

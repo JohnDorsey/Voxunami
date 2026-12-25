@@ -16,7 +16,8 @@ pub struct ClientSettings {
     pub default_ambient_light: u8,
     /// The time of day the player has pinned the sun to, in minutes from midnight (`.time`), instead of the world's clock.
     pub pinned_time: Option<u16>,
-    /// The time of day by the world's clock in the level the player is in, in minutes from midnight, if the game has a sun there. The session keeps it, for `.time` to say.
+    /// The time of day by the world's clock in the level the player is in, in minutes from midnight, if the game has a sun there; in a level with a star among its bodies, the
+    /// time where the player is by where that star is over them, and none in space. The session keeps it, for `.time` to say.
     pub time_of_day: Option<u16>,
     /// Whether the terrain casts shadows in the pictures (`.shadows`). On by default; it costs a second drawing of what is near the sun's way, so a slow GPU may want it off.
     pub shadows: bool,
@@ -291,7 +292,7 @@ pub(crate) fn register(registrar: &mut ClientRegistrar<'_>) {
             let settings = context.settings_mut();
             if !arguments.present(0) {
                 return Ok(match (settings.pinned_time, settings.time_of_day) {
-                    (_, None) => "there is no sun in this level".to_owned(),
+                    (_, None) => "there is no time of day here".to_owned(),
                     (None, Some(now)) => {
                         format!("it is {} by the world's clock", clock_text(now))
                     }
