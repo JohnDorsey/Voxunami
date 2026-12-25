@@ -517,8 +517,8 @@ fn how_far_a_walker_who_left_a_floor_on_a_rail_goes(change: Option<Change>) -> f
         .rig
         .join_walking([place[0], place[1] + 3.0, place[2]], 0.0, 0.0);
     scene.ticks(3);
-    // A voxel from the side they will walk off (toward -z).
-    put_aboard(&mut scene, 1, [12.0, 2.6, 1.5]);
+    // A voxel from the side they will walk off (toward -z), standing on the floor: in free fall nothing presses them down onto it, so they are put where their feet touch it.
+    put_aboard(&mut scene, 1, [12.0, 2.65, 1.5]);
     tick_and_follow(&mut scene, &mut player, 30);
     assert_eq!(player_pose(&scene, 1).grid, ship, "aboard");
     player.hold(&[KeyCode::KeyW]);

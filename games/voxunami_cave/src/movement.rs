@@ -709,6 +709,8 @@ fn agree_with(player: &mut PlayerBody, placement: &Placement, carried: Option<Ca
     player.level = placement.level;
     player.departure = None;
     player.put = true;
+    // (How a ship went when the body was last aboard it says nothing of how it has gone since.)
+    player.motion = None;
 }
 
 /// Turns a body in a level about its own eyes, with what it faces and what it goes at (against the planet that carries it): a jump of the date has turned the ground under it.
@@ -1187,8 +1189,11 @@ struct Felt {
 ///
 /// **What a ship falls with** (see [`Fall`]; as `step_in_a_level` has it for a carried body, and `ServerWorld::gravity_in_the_free_fall_of`): the pull is everything's but that of
 /// what that planet goes round, and the acceleration that is taken off is the ship's less the planet's own, so the planet's rail, which is not a force, is nothing to a ship that
-/// falls with it. The first tick aboard has nothing to measure from and is moved by the field and the spin alone. The tick in which the ship comes to fall with another planet,
-/// or with none, has nothing to measure from either (the speed of the one before is not known): the body is moved in it as in the tick before.
+/// falls with it. The tick in which the ship comes to fall with another planet, or with none, has nothing to measure from (the speed of the one before is not known), and nor has
+/// a tick across a jump of the date (where a rail has taken the ship in it, and where that has the pull of the world, are no push; every tick of a time warp is one): the body is
+/// moved in it as in the tick before (in the ship's axes, which turn with a ship that a jump turns). Where there is no tick before either (a body that has just come aboard, or
+/// was put there, or was buckled), a ship that goes round a planet on a rail is taken to fall as its rail has it, by the pull at its centre of mass, and any other to neither
+/// accelerate nor change its turn.
 fn felt_aboard(player: &mut PlayerBody, world: &ServerWorld, id: GridId) -> Felt {
     let fallback = Felt {
         pull: [0.0, -player.body.settings().gravity, 0.0],
@@ -1209,22 +1214,19 @@ fn felt_aboard(player: &mut PlayerBody, world: &ServerWorld, id: GridId) -> Felt
         eyes,
         before.and_then(|motion| motion.fall.carried_by),
     );
-    // Nothing is measured across a jump of the date (where a rail has taken the ship in it, and where that has the pull of the world, are no push), nor across a change of
-    // what the ship falls with (as when it goes on a rail). In such a tick the body is moved as it was in the tick before (in the ship's axes, which turn with a ship that
-    // a jump turns).
     let unmeasurable = before.filter(|before| {
         before.date_jumps != world.date_jumps() || before.fall.planet() != fall.planet()
     });
     player.motion = Some(Motion::of(id, ship, fall, world.date_jumps()));
-    let field = ship.pose.direction_to_local(match fall.planet() {
-        Some(planet) => world.gravity_in_the_free_fall_of(planet, eyes),
-        None => world.gravity_at(ship.level, eyes),
-    });
+    let pull_at = |place| match fall.planet() {
+        Some(planet) => world.gravity_in_the_free_fall_of(planet, place),
+        None => world.gravity_at(ship.level, place),
+    };
+    let field = ship.pose.direction_to_local(pull_at(eyes));
     // Where the body is from the centre of mass, in the ship's axes.
     let centre = WorldPosition::new(BrickCoordinate::ORIGIN, ship.centre_of_mass);
     let arm = place.relative_to(centre).map(f64::from);
-    // Without a tick to measure from the ship is taken to neither accelerate nor change its turn; it turns as it does.
-    let measured = before.filter(|before| before.fall.planet() == fall.planet());
+    let measured = before.filter(|_| unmeasurable.is_none());
     let (acceleration, spin_before) = match measured {
         Some(before) => {
             let (planet_speed, before_planet) = (fall.speed(), before.fall.speed());
@@ -1237,7 +1239,13 @@ fn felt_aboard(player: &mut PlayerBody, world: &ServerWorld, id: GridId) -> Felt
                 before.spin,
             )
         }
-        None => ([0.0; 3], ship.angular_velocity),
+        None => {
+            let falling = world
+                .planet_its_rail_goes_round(id)
+                .and_then(|_| ship.pose.local_to_world(centre))
+                .map_or([0.0; 3], pull_at);
+            (falling, ship.angular_velocity)
+        }
     };
     if let Some(stored) = player.motion.as_mut() {
         stored.acceleration = acceleration;

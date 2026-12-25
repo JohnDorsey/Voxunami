@@ -197,8 +197,10 @@ Entities on the wire, who a player is, players as entities, ships a player can m
   (the rail of a group is on its first ship, `ServerWorld::planet_its_rail_goes_round`). The pull must leave out what that planet goes round, and the planet's own acceleration
   must be taken off the ship's, so that a ship on a rail is a place to float wherever it is. Before, a walker on an open deck was pushed off it the moment it took a rail round a
   planet whose orbit does not match its parent's mass. In the tick in which what the ship falls with changes, the walker must be moved as in the tick before: there is no speed of
-  the new planet from the tick before to measure against, and one tick of an unmeasured pull turns their down. While buckled it is kept track of, so that the tick they are let
-  go is measured. With no carrier and no rail nothing changes.
+  the new planet from the tick before to measure against, and one tick of an unmeasured pull turns their down. Nothing must be measured across a jump of the date (every tick of a
+  time warp is one), nor against how the ship went before the walker was last away from it. While buckled it is kept track of, so that the tick they are let go is measured.
+  Where there is no tick before at all (just come aboard, or put there), a ship that goes round a planet on a rail must be taken to fall as its rail has it, by the pull at its
+  centre of mass (2026-12-24: a walker put aboard a ship in orbit was dropped off it).
 - **The picture carries every moving thing on between ticks the same way** (2026-11-04): the camera, ships and planets, the room the camera's angles are measured in, and the other players are carried on at the speed (and turn) of the last two
   things told, with the times of the beat of the server's ticks (`TickClock`) and not of the frames that saw them, and a change of speed that is too big to be travel is a jump and is shown at once. They must be carried on *together*: a camera carried
   on that looks at a ship shown where it was last told shakes by the speed times a tick. The clock creeps toward a later beat at 5 ms a second (so that speeds stay steady) but takes the beat of the last 10 to 20 ticks at once when all of them came more

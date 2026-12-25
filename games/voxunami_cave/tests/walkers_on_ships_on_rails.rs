@@ -8,13 +8,19 @@ mod common;
 use common::chains::chain_over;
 use common::moving_planet::{WANDERER, a_scene};
 use common::{
-    Player, Scene, carried_through, circular_speed, eyes_in_their_frame, length, make_ship, minus,
-    player_pose, pose_at, put_aboard, say, ship_id, ship_over, ship_voxels, tick_and_follow,
+    Player, PlayerExt, Scene, carried_through, circular_speed, eyes_in_their_frame, length,
+    make_ship, minus, player_pose, pose_at, put_aboard, say, ship_id, ship_over, ship_voxels,
+    tick_and_follow,
 };
-use voxel_space::{GridPose, Orientation};
+
+use game_shell::KeyCode;
+use voxel_space::{EntityPose, GridId, GridPose, Orientation};
 
 /// From the middle of the wanderer: past the 16,320 voxels it carries.
 const DISTANCE: f64 = 30_000.0;
+
+/// From the middle of the wanderer: over its ground and inside what it carries, where a ship rides a rail as well.
+const LOW: f64 = 12_000.0;
 
 /// Ticks in which a ship that was let go has gone on its rail (a second of quiet) and has been on it for a while.
 const TICKS_TO_THE_RAIL_AND_ON: usize = 60;
@@ -200,4 +206,181 @@ fn a_walker_on_a_car_that_rides_the_rail_of_its_chain_stays_on_it() {
     stays_put(&mut scene, &mut player, second, stood);
     assert!(is_on_a_rail(&scene, second - 1), "the chain rides a rail");
     assert!(!is_on_a_rail(&scene, second), "held by its first car alone");
+}
+
+/// A deck turned on its side that has gone on its rail, going round the wanderer `distance` from its middle, with nobody aboard. Its number.
+fn a_deck_on_its_rail(scene: &mut Scene, player: &mut Player, distance: f64) -> u64 {
+    let deck = ship_over(
+        scene,
+        WANDERER,
+        [-3.0, distance, -3.0],
+        true,
+        [0.0; 3],
+        [6, 1, 6],
+    );
+    let speed = circular_speed(scene, WANDERER, distance);
+    scene.run(move |world| {
+        let mut velocity = world
+            .data()
+            .grids()
+            .get(ship_id(WANDERER))
+            .expect("the wanderer is there")
+            .linear_velocity;
+        velocity[0] += speed;
+        world.set_grid_held(ship_id(deck), false).unwrap();
+        turn_on_its_side(world, deck);
+        world
+            .set_grid_velocity(ship_id(deck), velocity, [0.0; 3])
+            .unwrap();
+    });
+    tick_and_follow(scene, player, TICKS_TO_THE_RAIL_AND_ON);
+    assert!(is_on_a_rail(scene, deck), "the deck rides a rail");
+    deck
+}
+
+/// Where the eyes of a walker are who floats just over the floor of a deck, in its own coordinates.
+const OVER_THE_DECK: [f64; 3] = [3.0, 2.65, 3.0];
+
+/// As a walker is who logs in again, or is sent there: the record says they are aboard, and nothing is known of how the ship went before.
+#[test]
+fn a_walker_put_aboard_a_ship_that_is_on_its_rail_is_not_pushed() {
+    for distance in [LOW, DISTANCE] {
+        let mut scene = a_scene(None);
+        let mut player = a_walker_out_there(&mut scene);
+        let deck = a_deck_on_its_rail(&mut scene, &mut player, distance);
+        put_aboard(&mut scene, deck, OVER_THE_DECK);
+        stays_put(&mut scene, &mut player, deck, OVER_THE_DECK);
+    }
+}
+
+/// What the ship did while they were away is no push to them when they are aboard it again.
+#[test]
+fn a_walker_put_aboard_again_after_being_away_is_not_pushed() {
+    let mut scene = a_scene(None);
+    let mut player = a_walker_out_there(&mut scene);
+    let deck = a_deck_on_its_rail(&mut scene, &mut player, DISTANCE);
+    put_aboard(&mut scene, deck, OVER_THE_DECK);
+    tick_and_follow(&mut scene, &mut player, 5);
+    scene.run(move |world| {
+        let level = world
+            .data()
+            .grids()
+            .get(ship_id(deck))
+            .expect("the deck is there")
+            .level;
+        let entity = world
+            .entities()
+            .iter()
+            .next()
+            .expect("the walker has an entity")
+            .id;
+        let place = world
+            .data()
+            .grids()
+            .get(ship_id(WANDERER))
+            .expect("the wanderer is there")
+            .pose
+            .position
+            .translated([0.0, DISTANCE + 40.0, 0.0]);
+        world
+            .set_entity_pose(
+                entity,
+                EntityPose::new(GridId::root(level), place, Orientation::IDENTITY),
+            )
+            .unwrap();
+    });
+    // (The deck goes round a good part of a degree: its speed is some voxels a second another.)
+    tick_and_follow(&mut scene, &mut player, 100);
+    assert!(player_pose(&scene, 1).grid.root_level().is_some(), "away");
+    put_aboard(&mut scene, deck, OVER_THE_DECK);
+    stays_put(&mut scene, &mut player, deck, OVER_THE_DECK);
+}
+
+/// While time is warped a ship goes a long way in a tick, and its speed is another by as much: nothing of that is felt.
+#[test]
+fn a_walker_unbuckled_in_a_ship_on_its_rail_while_time_is_warped_is_not_pushed() {
+    let mut scene = a_scene(None);
+    let mut player = a_walker_out_there(&mut scene);
+    let deck = a_deck(&mut scene);
+    put_aboard(&mut scene, deck, [3.0, 3.5, 3.0]);
+    tick_and_follow(&mut scene, &mut player, 40);
+    let reply = say(&mut scene, &mut player, "/ship buckle");
+    assert!(reply.contains("you are buckled"), "{reply}");
+    let go = let_go_into_orbit(&scene, vec![deck]);
+    scene.run(move |world| {
+        go(world, 0);
+        turn_on_its_side(world, deck);
+    });
+    tick_and_follow(&mut scene, &mut player, TICKS_TO_THE_RAIL_AND_ON);
+    assert!(is_on_a_rail(&scene, deck), "the deck rides a rail");
+    let stood = eyes_in_their_frame(&scene, 1);
+    scene.run(|world| world.set_time_rate(100));
+    tick_and_follow(&mut scene, &mut player, 5);
+    assert_eq!(
+        scene.rig.server.time_rate_in_force(),
+        100,
+        "nothing holds it"
+    );
+    let reply = say(&mut scene, &mut player, "/ship unbuckle");
+    assert!(reply.starts_with("you are let go"), "{reply}");
+    stays_put(&mut scene, &mut player, deck, stood);
+}
+
+/// A ship that falls freely and is not on its rail yet has no rail to say how it falls: it is measured while the walker is buckled, so that there is a tick to measure from
+/// when they let go.
+#[test]
+fn a_walker_unbuckled_in_a_ship_that_falls_low_and_is_not_on_a_rail_yet_is_not_pushed() {
+    let mut scene = a_scene(None);
+    let mut player = a_walker_out_there(&mut scene);
+    let deck = ship_over(
+        &mut scene,
+        WANDERER,
+        [-3.0, LOW, -3.0],
+        true,
+        [0.0; 3],
+        [6, 1, 6],
+    );
+    put_aboard(&mut scene, deck, [3.0, 3.5, 3.0]);
+    tick_and_follow(&mut scene, &mut player, 40);
+    let reply = say(&mut scene, &mut player, "/ship buckle");
+    assert!(reply.contains("you are buckled"), "{reply}");
+    let speed = circular_speed(&scene, WANDERER, LOW);
+    scene.run(move |world| {
+        let mut velocity = world
+            .data()
+            .grids()
+            .get(ship_id(WANDERER))
+            .expect("the wanderer is there")
+            .linear_velocity;
+        velocity[0] += speed;
+        world.set_grid_held(ship_id(deck), false).unwrap();
+        turn_on_its_side(world, deck);
+        world
+            .set_grid_velocity(ship_id(deck), velocity, [0.0; 3])
+            .unwrap();
+    });
+    tick_and_follow(&mut scene, &mut player, 2);
+    let stood = eyes_in_their_frame(&scene, 1);
+    let reply = say(&mut scene, &mut player, "/ship unbuckle");
+    assert!(reply.starts_with("you are let go"), "{reply}");
+    assert!(!is_on_a_rail(&scene, deck), "not yet on a rail");
+    stays_put(&mut scene, &mut player, deck, stood);
+}
+
+/// What logs in again where they stood is on their feet there, though nothing presses them down: they walk.
+#[test]
+fn a_walker_put_aboard_where_their_feet_touch_the_floor_of_a_ship_on_its_rail_walks() {
+    let mut scene = a_scene(None);
+    let mut player = a_walker_out_there(&mut scene);
+    let deck = a_deck_on_its_rail(&mut scene, &mut player, DISTANCE);
+    put_aboard(&mut scene, deck, [3.0, 2.65, 4.5]);
+    tick_and_follow(&mut scene, &mut player, 5);
+    player.hold(&[KeyCode::KeyW]);
+    tick_and_follow(&mut scene, &mut player, 6);
+    player.hold(&[]);
+    tick_and_follow(&mut scene, &mut player, 10);
+    assert_eq!(player_pose(&scene, 1).grid, ship_id(deck), "aboard");
+    let now = eyes_in_their_frame(&scene, 1);
+    assert!(now[2] < 4.0, "walked toward -z: {now:?}");
+    assert!((now[1] - 2.65).abs() < 0.01, "on the floor: {now:?}");
 }
